@@ -1,0 +1,20 @@
+sequenceDiagram
+    participant C as agtermctl
+    participant S as ControlServer
+    participant M as Daemon main / MuxState
+    participant P as PtySession / platform adapter
+    participant A as Child process
+    C->>S: agterm-x.shutdown
+    S->>M: Set stopping flag
+    S-->>C: Success response
+    M->>S: stop listeners and queued work
+    S->>S: Flush briefly, shutdown active sockets, join workers
+    S->>M: Cancel deferred jobs on disconnect
+    M->>M: Destroy model, release pane owners
+    M->>P: stop()
+    P->>P: Stop bounded input writer
+    P->>A: Platform termination and console close
+    A-->>P: Remaining output / process exit
+    P->>P: Join I/O threads, close handles, free VT
+    M->>M: Exit daemon
+

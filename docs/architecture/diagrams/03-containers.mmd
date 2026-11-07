@@ -1,0 +1,21 @@
+flowchart TD
+    user["Developer | Person"]
+    shell["Shells and terminal programs | Child processes"]
+    subgraph system["agterm-x | Software system"]
+        gui["agterm | C++23 / Qt 6.8 GUI process"]
+        ctl["agtermctl | C++23 / CLI11 process"]
+        hooks["Hook adapters | Python / JS / TS in agent lifecycle"]
+        mux["agterm-muxd | C++23 detached process, model, PTYs, Ghostty VT, jobs, events"]
+        disk[("Private state directory | Layout JSON, token, readiness, lock and log files")]
+    end
+    user -->|"Keyboard and window actions"| gui
+    gui -->|"NDJSON: commands and frame snapshots"| mux
+    hooks -->|"Invokes session status"| ctl
+    ctl -->|"NDJSON: ordinary requests and deferred wait"| mux
+    mux -->|"Owns PTY and launches"| shell
+    shell -->|"Output and exit"| mux
+    shell -->|"Agent lifecycle callbacks"| hooks
+    mux -->|"Writes layout, token and readiness"| disk
+    gui -->|"Reads readiness and token, launches daemon if absent"| disk
+    ctl -->|"Reads optional TCP token"| disk
+

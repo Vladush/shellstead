@@ -1,0 +1,21 @@
+flowchart TD
+    agent["Claude Code, Codex, Pi or OpenCode | External process"]
+    config[("Agent configuration files")]
+    daemon["agterm-muxd | Control endpoint"]
+    subgraph tools["agterm-x | Control and hook code"]
+        install["install_hooks.py | Preflight, merge, backup and atomic file writes"]
+        adapter["Pi / OpenCode adapters and Claude / Codex commands"]
+        emitter["emit.py / reporter.mjs | Advisory status, bounded subprocess waits"]
+        parser["CLI11 parsers | agtermctl_main / cli_extended"]
+        transport["rpc and platform helpers | Resolve endpoint, read token and NDJSON I/O"]
+        output["Result formatting | Text, JSON and process exit code"]
+    end
+    install -->|"Installs configuration and adapters"| config
+    config -->|"Loaded by"| agent
+    agent -->|"Lifecycle event"| adapter
+    adapter -->|"Mapped status"| emitter
+    emitter -->|"agtermctl session status"| parser
+    parser -->|"Request object"| transport
+    transport -->|"One request per connection"| daemon
+    transport -->|"Response object"| output
+

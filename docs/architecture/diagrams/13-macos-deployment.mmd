@@ -1,0 +1,16 @@
+flowchart TD
+    subgraph mac["macOS workstation | User account"]
+        gui["agterm | Qt Quick process"]
+        native["Native desktop | Qt platform integration, Metal, Carbon hotkey"]
+        mux["agterm-muxd | Detached process"]
+        ctl["agtermctl | Short-lived CLI"]
+        child["Login-independent interactive shell | forkpty child"]
+        files[("User state directory | Socket, layout, lock and readiness")]
+        gui -->|"Window, rendering and hotkey APIs"| native
+        gui -->|"AF_UNIX NDJSON"| mux
+        ctl -->|"AF_UNIX NDJSON"| mux
+        mux -->|"PTY input/output and resize"| child
+        mux -->|"Atomic layout replacement"| files
+        gui -->|"Probe and detached launch"| mux
+    end
+

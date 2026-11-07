@@ -1,0 +1,23 @@
+flowchart TD
+    daemon["agterm-muxd | External container"]
+    desktop["Desktop and graphics driver | External dependency"]
+    subgraph gui["agterm | GUI container"]
+        launch["main | Daemon probe, detached launch and QML setup"]
+        bridge["Bridge | Network worker, command queue and model cache"]
+        qml["Main.qml / SessionView.qml | Sidebar, panes, dialogs, Quick and dashboard"]
+        item["TerminalItem | QQuickRhiItem, input, selection and resize"]
+        renderer["TerminalRenderer | Glyph atlas, dirty rows and QRhi buffers"]
+        hotkey["GlobalHotkey | Win32 / Carbon / optional X11"]
+    end
+    launch -->|"Creates"| bridge
+    launch -->|"Loads"| qml
+    bridge -->|"Commands and snapshots over NDJSON"| daemon
+    qml -->|"Commands and dialog answers"| bridge
+    bridge -->|"Properties and frameReceived signal"| item
+    bridge -->|"stateChanged properties"| qml
+    qml -->|"Instantiates TerminalSurface"| item
+    item -->|"synchronize, immutable render state"| renderer
+    renderer -->|"Baked shaders and QRhi commands"| desktop
+    hotkey -->|"toggleQuick"| bridge
+    desktop -->|"Native shortcut event"| hotkey
+

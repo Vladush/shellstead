@@ -1,0 +1,17 @@
+sequenceDiagram
+    participant A as Agent process
+    participant H as Installed adapter
+    participant E as Reporter / emit.py
+    participant C as agtermctl
+    participant M as agterm-muxd
+    A->>H: Lifecycle / permission / completion event
+    H->>H: Map event and session ownership
+    H->>E: active / blocked / completed / idle
+    E->>C: session status STATE with explicit target
+    C->>M: session.status via inherited endpoint
+    M->>M: Update status, publish event, bump revision
+    M-->>C: Normal JSON response
+    C-->>E: Exit status
+    Note over A,E: Transport errors are advisory and suppressed
+    Note over M: Next GUI snapshot changes sidebar glyph
+

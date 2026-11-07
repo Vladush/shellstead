@@ -1,0 +1,50 @@
+classDiagram
+    direction TB
+    class ServerOptions {
+        +socket_path
+        +optional tcp_port
+        +token_path
+        +unix_enabled
+    }
+    class ControlServer {
+        +start()
+        +stop()
+        +tcp_port() uint16
+    }
+    class ServerImpl["ControlServer::Impl"] {
+        -handler
+        -acceptor
+        -workers
+        -pending
+        -active
+        -stopping
+        +worker()
+    }
+    class ControlReply {
+        +Json response
+        +shared_future completion
+        +function cancel
+    }
+    class EventRingBuffer {
+        +capacity = 4096
+        -run_
+        -head_
+        -ring_
+        -mutex_
+        +publish(kind, session, payload)
+        +read(cursor, kinds, limit) Json
+    }
+    class Rpc["rpc(endpoint, request, timeout)"] {
+        <<function>>
+    }
+    class MuxState {
+        +dispatch(Json) ControlReply
+    }
+    ControlServer "1" *-- "1" ServerImpl : pimpl
+    ServerImpl "1" *-- "1" ServerOptions : options
+    ServerImpl --> MuxState : handler callback
+    MuxState ..> ControlReply : returns
+    ServerImpl ..> ControlReply : waits or sends
+    Rpc ..> ControlServer : socket protocol
+    MuxState ..> EventRingBuffer : implementation owns
+

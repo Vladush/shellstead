@@ -1,0 +1,32 @@
+sequenceDiagram
+    participant C as agtermctl
+    participant S as ControlServer worker
+    participant M as MuxState / Job
+    participant G as GUI / Bridge
+    participant U as Developer
+    C->>S: ask.open or pick.open
+    S->>M: Validate viewer availability, create promise
+    M-->>C: Job ID, first connection closes
+    C->>S: agterm-x.wait with job ID
+    S->>M: Obtain future and cancellation callback
+    G->>M: Periodic snapshot
+    M-->>G: Pending dialog arguments
+    G-->>U: Display prompt or fuzzy picker
+    alt Developer answers
+        U->>G: Choose / enter text / Escape
+        G->>M: agterm-x.answer with viewer lease
+        M->>M: Resolve once, retain result
+        M-->>S: Future ready
+        S-->>C: One response, wait connection closes
+    else Waiting caller disconnects
+        C--xS: EOF / Ctrl+C disconnect
+        S->>M: cancel callback
+        M->>M: Resolve cancelled and remove UI job
+        G->>M: Next snapshot
+        M-->>G: Dialog removed
+    else Last viewer disappears
+        M->>M: Tick expires lease, presentation-lost
+        M-->>S: Future ready with cancelled result
+        S-->>C: Cancellation result, CLI exits 130
+    end
+

@@ -16,6 +16,20 @@ This is an engineering prototype with a **documented compatibility subset**, not
 [architecture](docs/architecture.md), and [actual validation](docs/validation.md).
 Native Windows/macOS runtime verification and production packaging remain open.
 
+## Engineering handoff
+
+The source, tests, hooks, CI and documentation are now organized as a local Git
+repository. Start with [what remains](docs/remaining-work.md), the
+[32-diagram architecture atlas](docs/architecture/README.md), or the
+[offline visual atlas](docs/architecture/atlas.html). The atlas includes all four
+C4 levels, class diagrams, deployment, concurrency and runtime flows.
+[Architecture decisions](docs/decisions.md) record the implemented trade-offs.
+
+The requested location is `/home/vlad/Projects/agterm-x`. It was created in the
+available execution environment; the user's computer was not mounted here.
+The portable Git bundle preserves the complete history for import into that same
+path locally. See [local repository setup](docs/local-repository.md).
+
 ## Build
 
 Requirements: CMake 3.28+, C++23, Git, Zig 0.17.x (tested 0.17.1), Python 3.11+ for

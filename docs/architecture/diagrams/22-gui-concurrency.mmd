@@ -1,0 +1,27 @@
+flowchart TD
+    subgraph ui["Qt GUI thread"]
+        qml["QML controls and input events"]
+        item["TerminalItem | merged frame cache"]
+        apply["Bridge::apply | properties and queued signals"]
+    end
+    subgraph network["Bridge worker thread"]
+        commands["Command queue | max 256, mutex"]
+        rpc["Synchronous RPC | attach, command and snapshot"]
+        capture["Capture target | 8333 microseconds"]
+    end
+    subgraph render["Qt rendering boundary"]
+        sync["synchronize | Qt protects GUI item state"]
+        gpu["TerminalRenderer | atlas, row buffers and QRhi"]
+    end
+    daemon["Daemon control endpoint"]
+    qml --> commands
+    item -->|"Key / paste / resize"| commands
+    commands --> rpc
+    capture --> rpc
+    rpc <-->|"NDJSON"| daemon
+    rpc -->|"Queued invocation"| apply
+    apply --> item
+    apply --> qml
+    item -->|"request update"| sync
+    sync --> gpu
+

@@ -1,0 +1,21 @@
+flowchart TD
+    event["Agent event"]
+    reduce["AgentState.update | running, pending, failed, completed"]
+    pending{"Pending request exists?"}
+    running{"Running session exists?"}
+    failed{"Relevant failed session exists?"}
+    done{"Any completion recorded?"}
+    blocked["blocked"]
+    active["active"]
+    complete["completed"]
+    idle["idle"]
+    event --> reduce --> pending
+    pending -->|"Yes"| blocked
+    pending -->|"No"| running
+    running -->|"Yes"| active
+    running -->|"No"| failed
+    failed -->|"Yes"| blocked
+    failed -->|"No"| done
+    done -->|"Yes"| complete
+    done -->|"No"| idle
+

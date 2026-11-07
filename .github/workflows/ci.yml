@@ -27,6 +27,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Check generated architecture docs and relative links
+        run: python scripts/build_architecture_docs.py --check
       - name: Install build tools
         run: python -m pip install cmake==4.4.4 ninja==1.13.2 ziglang==0.17.1 aqtinstall==3.3.0
       - name: Linux graphics development packages

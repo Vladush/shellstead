@@ -1,0 +1,24 @@
+flowchart TD
+    flag{"Explicit --socket?"}
+    env{"AGTERM_SOCKET set?"}
+    state{"AGTERM_STATE_DIR set?"}
+    os["OS runtime default | Windows, Linux or macOS"]
+    statePath["Use state directory / agterm.sock"]
+    endpoint["Resolved endpoint"]
+    kind{"Starts with tcp://127.0.0.1:PORT?"}
+    token["Read --token-file or AGTERM_TOKEN_FILE"]
+    unix["Connect AF_UNIX"]
+    tcp["Connect IPv4 loopback, include token"]
+    frame["Send one bounded NDJSON request"]
+    response["Read immediate or deferred response, close"]
+    flag -->|"Yes"| endpoint
+    flag -->|"No"| env
+    env -->|"Yes"| endpoint
+    env -->|"No"| state
+    state -->|"Yes"| statePath --> endpoint
+    state -->|"No"| os --> endpoint
+    endpoint --> kind
+    kind -->|"Yes"| token --> tcp --> frame
+    kind -->|"No"| unix --> frame
+    frame --> response
+

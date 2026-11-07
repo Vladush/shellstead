@@ -1,0 +1,77 @@
+classDiagram
+    direction TB
+    class MuxState {
+        +start()
+        +dispatch(Json) ControlReply
+        +tick()
+        +should_stop() bool
+    }
+    class MuxImpl["MuxState::Impl"] {
+        -mutex
+        -revision
+        -selected_window
+        -quick_visible
+        -quick_window
+    }
+    class Window {
+        +id
+        +name
+        +selected
+    }
+    class Workspace {
+        +id
+        +name
+    }
+    class Session {
+        +id
+        +parent
+        +status
+        +split_visible
+        +scratch_visible
+        +split_focused
+        +axis
+        +ratio
+        +overlays
+    }
+    class Pane {
+        +id
+        +role
+        +cwd
+        +command
+        +reported
+    }
+    class ExitState {
+        +atomic exited
+        +atomic code
+    }
+    class Job {
+        +id
+        +kind
+        +session
+        +window
+        +done
+        +waiting
+        +promise
+        +future
+    }
+    class Client {
+        +window
+        +seen
+    }
+    class PtySession
+    class EventRingBuffer
+    MuxState "1" *-- "1" MuxImpl : unique_ptr
+    MuxImpl "1" *-- "1..8" Window : vector
+    Window "1" *-- "1..*" Workspace : vector
+    Workspace "1" o-- "0..*" Session : shared_ptr vector
+    Session "0..*" --> "0..1" Session : parent ID
+    Session "1" o-- "1..3" Pane : primary / split / scratch
+    Session --> Job : overlay job IDs
+    Job "1" o-- "0..1" Pane : process
+    Pane "1" *-- "1" PtySession : terminal
+    Pane "1" o-- "1" ExitState : callback-safe state
+    MuxImpl "1" o-- "0..*" Job : jobs map
+    MuxImpl "1" *-- "0..*" Client : viewer leases
+    MuxImpl "1" o-- "0..1" Pane : quick
+    MuxImpl "1" *-- "1" EventRingBuffer : events
+

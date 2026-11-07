@@ -1,5 +1,10 @@
 # Architecture and milestone boundaries
 
+See the [32-diagram architecture atlas](architecture/README.md) for all four C4
+levels, supporting deployment/dynamic views, class diagrams, threads and flows.
+The [decision records](decisions.md) explain the implemented trade-offs, and
+[remaining work](remaining-work.md) defines the outstanding release gates.
+
 ## Ownership
 
 `agterm-muxd` owns the model, PTYs, Ghostty terminals, event ring and control listeners.

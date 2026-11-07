@@ -1,0 +1,28 @@
+flowchart TD
+    json["nlohmann/json | pinned headers"]
+    cli11["CLI11 | pinned headers"]
+    ghostty["ghostty-vt-static | pinned Zig build"]
+    control["agterm_control | platform and IPC"]
+    pty["agterm_pty | VT, frames, input and platform PTY"]
+    mux["agterm_mux | domain model and jobs"]
+    ctl["agtermctl"]
+    headless["agterm-headless | original M1 host"]
+    daemon["agterm-muxd"]
+    qt["Qt 6.8+ | Quick, GuiPrivate, ShaderTools"]
+    gui["agterm | optional GUI"]
+    json --> control
+    json --> pty
+    ghostty --> pty
+    control --> mux
+    pty --> mux
+    control --> ctl
+    cli11 --> ctl
+    control --> headless
+    pty --> headless
+    mux --> daemon
+    cli11 --> daemon
+    cli11 --> headless
+    control --> gui
+    qt --> gui
+    cli11 --> gui
+

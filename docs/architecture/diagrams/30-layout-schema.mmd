@@ -1,0 +1,41 @@
+classDiagram
+    direction TB
+    class LayoutDocument {
+        +version = 1
+        +windows
+    }
+    class SavedWindow {
+        +name
+        +workspaces
+    }
+    class SavedWorkspace {
+        +name
+        +sessions
+    }
+    class SavedSession {
+        +id
+        +parent
+        +name
+        +cwd
+        +command
+        +split
+        +splitVisible
+        +splitCommand
+        +axis
+        +ratio
+        +scratch
+        +scratchCommand
+    }
+    class LiveOnlyState {
+        +PTY process memory
+        +Ghostty grid and scrollback
+        +event run and ring
+        +jobs and viewer leases
+        +Quick Terminal
+    }
+    LayoutDocument "1" *-- "1..*" SavedWindow
+    SavedWindow "1" *-- "1..*" SavedWorkspace
+    SavedWorkspace "1" *-- "0..*" SavedSession
+    SavedSession "0..*" --> "0..1" SavedSession : saved parent ID
+    LiveOnlyState ..> LayoutDocument : deliberately not serialized
+

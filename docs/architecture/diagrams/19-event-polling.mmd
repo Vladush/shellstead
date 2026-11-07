@@ -1,0 +1,19 @@
+sequenceDiagram
+    participant A as Poller A
+    participant R as EventRingBuffer
+    participant M as Mux mutations
+    participant B as Poller B
+    A->>R: events.read without cursor
+    R-->>A: run=R, next=40, items=[]
+    B->>R: events.read without cursor
+    R-->>B: run=R, next=40, items=[]
+    M->>R: Publish status at seq 41
+    M->>R: Publish tree.changed at seq 42
+    A->>R: run=R, after="40", kinds=status
+    R-->>A: items=[41], next=42
+    B->>R: run=R, after="40", no filter
+    R-->>B: items=[41,42], next=42
+    Note over A,B: Neither read consumes another poller's history
+    A->>R: Expired / wrong-run / future cursor
+    R-->>A: Error plus fresh run and tail anchor
+

@@ -1,0 +1,18 @@
+stateDiagram-v2
+    [*] --> OverlayRunning: session.overlay.open creates job
+    state OverlayRunning {
+        [*] --> OwnPTY
+        OwnPTY --> Visible: GUI snapshot presents surface
+        Visible --> OwnPTY: GUI disconnects
+        OwnPTY --> OwnPTY: underlying pane continues running
+    }
+    OverlayRunning --> Finishing: child exits
+    OverlayRunning --> Finishing: close / cancel / session close
+    Finishing --> RetainedResult: stop overlay PTY and resolve promise
+    note right of RetainedResult
+        Overlay removed from next snapshot.
+        Underlying surface becomes visible.
+    end note
+    RetainedResult --> Evicted: completed result retention exceeds 64
+    Evicted --> [*]
+

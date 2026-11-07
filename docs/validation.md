@@ -84,3 +84,24 @@ LeakSanitizer is disabled only because this runner cannot support its process
 inspection; this is not a leak-check pass. ThreadSanitizer was not run. Windows
 native stress testing, macOS runtime checks, actual-agent testing, deployment,
 performance measurements and full upstream conformance remain release gates.
+
+## Architecture and repository pass — 2026-11-07
+
+This pass added documentation, diagram tooling, a portable Git handoff and a CI
+documentation check. Terminal implementation, hook code and regression sources
+were compared byte-for-byte with the imported validated baseline and are unchanged.
+The native runtime suites above were therefore not rerun for this documentation pass.
+
+| Documentation check | Result |
+|---|---|
+| Mermaid syntax and SVG rendering | PASS: all 32 diagrams rendered with Mermaid CLI 11.12.0 and local Chrome Headless Shell |
+| Diagram visual inspection | PASS: all 32 rendered views inspected; no clipped diagram content found |
+| Offline HTML atlas | PASS: 32/32 embedded images loaded, no JavaScript errors; search filter exercised |
+| Desktop/mobile layout | PASS: inspected desktop and 390-pixel mobile layouts; mobile document width stayed within the viewport |
+| Generated-file verification | PASS: source/config and SVG hashes, catalog membership, source references, chapter/HTML freshness and relative Markdown links |
+| Source preservation | PASS: src, include, tests and hooks match the validated baseline |
+
+The optional documentation renderer uses only local, trusted sources. The runtime
+prohibits AF_UNIX sockets used by the regular browser profile, so the verification
+used Chrome Headless Shell. This is separate from the earlier terminal GPU tests.
+Screenshots used for inspection are not part of the repository or handoff archive.

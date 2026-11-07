@@ -1,0 +1,24 @@
+flowchart TD
+    clients["GUI and CLI | External client processes"]
+    child["Shell or application | Child process"]
+    disk[("Private state files")]
+    subgraph daemon["agterm-muxd | Container"]
+        main["muxd_main | Startup, 20 ms tick loop and shutdown"]
+        server["ControlServer | AF_UNIX / optional TCP, 8 workers"]
+        model["MuxState::Impl | Model, targeting, jobs, leases and layout"]
+        ring["EventRingBuffer | 4096 events, independent cursors"]
+        pty["PtySession | VT state, input queue and frame extraction"]
+        native["IPtyProcess | PosixPty or WindowsPty"]
+    end
+    clients -->|"NDJSON request"| server
+    server -->|"Handler / ControlReply"| model
+    main -->|"start, tick, should_stop"| model
+    main -->|"start and stop"| server
+    model -->|"Publish and read"| ring
+    model -->|"Own pane sessions, input, resize, frame"| pty
+    pty -->|"spawn, write, resize, stop"| native
+    native -->|"PTY I/O and lifecycle"| child
+    native -->|"Output callback and exit state"| pty
+    model -->|"Atomic layout replacement"| disk
+    server -->|"Endpoint ownership and token"| disk
+

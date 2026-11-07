@@ -1,0 +1,20 @@
+flowchart TD
+    selection["Selected root session or companion"]
+    scratch{"Scratch visible?"}
+    split{"Split visible?"}
+    scratchView["Scratch surface | primary and split keep running"]
+    primary["Primary surface"]
+    pair["Primary and split | selected axis and ratio"]
+    overlay["Overlay layer | own PTY per scope"]
+    normal["Interactive session view"]
+    dashboard["Dashboard | first 9 root sessions, scaled read-only views"]
+    quick["Quick window | one retained daemon-wide PTY"]
+    selection --> scratch
+    scratch -->|"Yes"| scratchView --> overlay
+    scratch -->|"No"| split
+    split -->|"No"| primary --> overlay
+    split -->|"Yes"| pair --> overlay
+    overlay --> normal
+    normal -.->|"Alternate presentation, no input or PTY resize"| dashboard
+    quick -.->|"Independent floating window"| normal
+
