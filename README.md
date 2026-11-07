@@ -25,6 +25,9 @@ repository. Start with [what remains](docs/remaining-work.md), the
 C4 levels, class diagrams, deployment, concurrency and runtime flows.
 [Architecture decisions](docs/decisions.md) record the implemented trade-offs.
 
+For continuation by another coding agent, use the comprehensive
+[Gemini Argon 4 High handover](docs/handover-gemini-argon-4-high.md).
+
 The requested location is `/home/vlad/Projects/agterm-x`. It was created in the
 available execution environment; the user's computer was not mounted here.
 The portable Git bundle preserves the complete history for import into that same

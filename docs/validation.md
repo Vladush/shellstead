@@ -100,6 +100,8 @@ The native runtime suites above were therefore not rerun for this documentation 
 | Desktop/mobile layout | PASS: inspected desktop and 390-pixel mobile layouts; mobile document width stayed within the viewport |
 | Generated-file verification | PASS: source/config and SVG hashes, catalog membership, source references, chapter/HTML freshness and relative Markdown links |
 | Source preservation | PASS: src, include, tests and hooks match the validated baseline |
+| Portable repository import | PASS: ZIP CRC and bundle SHA-256, Git object integrity, exact source comparison, clean imported tree and no remote |
+| Existing destination protection | PASS: installer refused the existing repository and left its commit unchanged |
 
 The optional documentation renderer uses only local, trusted sources. The runtime
 prohibits AF_UNIX sockets used by the regular browser profile, so the verification

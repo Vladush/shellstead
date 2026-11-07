@@ -17,6 +17,7 @@ of the upstream interface.
 | [Dependencies](dependencies.md) | Immutable source pins and dependency notices |
 | [Ecosystem](ecosystem.md) | Related forks and native Windows reimplementations |
 | [Local repository](local-repository.md) | Git baseline, bundle import and the requested local path |
+| [Gemini Argon 4 High handover](handover-gemini-argon-4-high.md) | Continuation prompt, source map, protocol, evidence and prioritized next tasks |
 
 The source-of-truth diagrams are Mermaid files in architecture/diagrams. Rendered SVGs,
 chapter Markdown and an embedded-image HTML atlas are committed beside them.
