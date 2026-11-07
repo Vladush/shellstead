@@ -1,0 +1,127 @@
+#include "agterm/ipc.hpp"
+#include <CLI/CLI.hpp>
+#include <chrono>
+#include <csignal>
+#include <iostream>
+#include <iterator>
+#include <thread>
+
+std::optional<int> extended_cli(int argc, char** argv);
+
+namespace {
+volatile std::sig_atomic_t interrupted = 0;
+void signal_handler(int) { interrupted = 1; }
+struct Options {
+    std::string socket, target = "active", window, pane, pane_id, token_file;
+    bool json = false;
+    void add(CLI::App* app, bool targeted = false, bool surface = false) {
+        app->add_option("--socket", socket); app->add_flag("--json", json);
+        app->add_option("--token-file", token_file, "agterm-x TCP extension");
+        if (targeted) app->add_option("--target", target);
+        app->add_option("--window", window);
+        if (surface) { app->add_option("--pane", pane); app->add_option("--pane-id", pane_id); }
+    }
+    agterm::Json args() const {
+        auto args = agterm::Json::object();
+        if (!window.empty()) args["window"] = window;
+        if (!pane.empty()) args["pane"] = pane;
+        if (!pane_id.empty()) args["paneID"] = pane_id;
+        return args;
+    }
+    std::pair<agterm::Json, std::string> send(agterm::Json request) const {
+        auto endpoint = socket.empty() ? agterm::default_socket() : socket;
+        auto token_path = token_file;
+        if (token_path.empty() && endpoint.starts_with("tcp://")) token_path = agterm::environment_value("AGTERM_TOKEN_FILE");
+        if (!token_path.empty()) request["token"] = agterm::read_token(token_path);
+        auto raw = agterm::rpc(endpoint, request);
+        auto response = agterm::Json::parse(raw);
+        if (!response.is_object() || !response.contains("ok") || !response["ok"].is_boolean()) throw std::runtime_error("invalid response envelope");
+        return {std::move(response), std::move(raw)};
+    }
+};
+int print_response(const Options& options, const agterm::Json& response, const std::string& raw) {
+    if (options.json) std::cout << raw << '\n';
+    else if (!response.at("ok").get<bool>()) std::cerr << "error: " << response.value("error", "unknown error") << '\n';
+    else {
+        const auto result = response.value("result", agterm::Json::object());
+        if (result.contains("text")) std::cout << result.at("text").get<std::string>() << '\n';
+        else if (result.contains("tree")) {
+            for (const auto& workspace : result["tree"]["workspaces"]) {
+                std::cout << (workspace.value("active", false) ? "* " : "  ") << workspace.at("name").get<std::string>() << "  [" << workspace.at("id").get<std::string>() << "]\n";
+                for (const auto& session : workspace.at("sessions"))
+                    std::cout << "  " << (session.value("active", false) ? "* " : "  ") << session.at("name").get<std::string>() << "  [" << session.at("id").get<std::string>() << "]  " << session.at("cwd").get<std::string>() << '\n';
+            }
+        } else if (result.contains("events")) std::cout << result["events"].dump(2) << '\n';
+        else std::cout << "ok\n";
+    }
+    return response.at("ok").get<bool>() ? 0 : 1; // --json must not hide errors.
+}
+}
+int main(int argc, char** argv) {
+    if (auto result = extended_cli(argc, argv)) return *result;
+    CLI::App app{"agterm-x control CLI: pinned upstream subset; see docs/compatibility.md"};
+    argv = app.ensure_utf8(argv);
+    app.require_subcommand(1); Options options;
+    std::string command, text, state, after, run;
+    std::vector<std::string> kinds;
+    bool stdin_text = false, all = false, select = false, one_read = false;
+    int lines = 0, limit = 0;
+    auto tree = app.add_subcommand("tree"); options.add(tree); tree->callback([&] { command = "tree"; });
+    auto session = app.add_subcommand("session"); session->require_subcommand(1);
+    auto type = session->add_subcommand("type"); options.add(type, true, true);
+    auto type_text = type->add_option("text", text);
+    type->add_flag("--stdin", stdin_text)->excludes(type_text);
+    type->add_flag("--select", select);
+    type->callback([&] { command = "session.type"; if (!stdin_text && type_text->count() == 0) throw CLI::ValidationError("provide TEXT or --stdin"); });
+    auto read = session->add_subcommand("text"); options.add(read, true, true);
+    auto all_flag = read->add_flag("--all", all);
+    read->add_option("--lines", lines)->check(CLI::PositiveNumber)->excludes(all_flag);
+    read->callback([&] { command = "session.text"; });
+    auto status = session->add_subcommand("status"); options.add(status, true, true);
+    status->add_option("state", state)->required()->check(CLI::IsMember({"idle", "active", "blocked", "completed"}));
+    status->callback([&] { command = "session.status"; });
+    auto events = app.add_subcommand("events"); options.add(events);
+    events->add_option("--run", run); events->add_option("--after", after);
+    events->add_option("--kind", kinds); events->add_option("--limit", limit)->check(CLI::Range(1, 1000));
+    events->callback([&] { command = "events.read"; });
+    // Upstream has `events` streaming; `events read` is an explicit one-shot extension.
+    auto events_read = events->add_subcommand("read", "agterm-x: read one event batch"); options.add(events_read);
+    events_read->add_option("--run", run); events_read->add_option("--after", after);
+    events_read->add_option("--kind", kinds); events_read->add_option("--limit", limit)->check(CLI::Range(1, 1000));
+    events_read->callback([&] { command = "events.read"; one_read = true; });
+    CLI11_PARSE(app, argc, argv);
+    try {
+        auto args = options.args();
+        agterm::Json request = {{"cmd", command}};
+        if (command.starts_with("session.")) request["target"] = options.target;
+        if (command == "session.type") {
+            if (stdin_text) text.assign(std::istreambuf_iterator<char>(std::cin), {});
+            args["text"] = text; args["select"] = select;
+        }
+        if (command == "session.status") args["status"] = state;
+        if (command == "session.text") { if (all) args["all"] = true; if (lines) args["lines"] = lines; }
+        if (command == "events.read") {
+            if (run.empty() != after.empty()) throw std::runtime_error("events.read requires --run and --after together");
+            if (!run.empty()) { args["run"] = run; args["after"] = after; }
+            if (!kinds.empty()) args["kinds"] = kinds;
+            if (limit) args["limit"] = limit;
+        }
+        if (!args.empty()) request["args"] = args;
+        if (command != "events.read" || one_read) {
+            auto [response, raw] = options.send(request); return print_response(options, response, raw);
+        }
+        std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
+        while (!interrupted) {
+            auto [response, raw] = options.send(request);
+            if (!response.at("ok").get<bool>()) return print_response(options, response, raw);
+            const auto& batch = response.at("result").at("events");
+            for (const auto& event : batch.at("items")) {
+                if (options.json) std::cout << event.dump() << std::endl;
+                else std::cout << event.at("seq") << " " << event.at("kind").get<std::string>() << " " << event.value("session", "") << std::endl;
+            }
+            args["run"] = batch.at("run"); args["after"] = std::to_string(batch.at("next").get<std::uint64_t>()); request["args"] = args;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return 0;
+    } catch (const std::exception& error) { std::cerr << "agtermctl: " << error.what() << '\n'; return 1; }
+}

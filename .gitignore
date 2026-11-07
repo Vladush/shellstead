@@ -1,0 +1,5 @@
+/build*/
+/vendor/
+/toolchain/
+*.zip
+__pycache__/

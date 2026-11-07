@@ -1,0 +1,169 @@
+# agterm-x
+
+C++23 terminal prototype with a native Qt 6.8 QRhi interface, real Ghostty VT cells,
+POSIX `forkpty` / Windows ConPTY, a detached PTY daemon, and an agterm-shaped CLI.
+Milestones 2–4 extend the original headless milestone; this archive includes the
+complete source, shaders, hook installer, tests, and three-platform CI workflow.
+
+**Implemented:** workspace/session/companion sidebar with agent status colors;
+horizontal and vertical splits; persistent scratch and floating Quick Terminal;
+process overlays; blocking fuzzy pickers and prompts; a nine-session view-only
+dashboard; and live shells/screens across GUI exits. The native GUI is a client of
+`agterm-muxd`; closing it leaves the daemon and its PTYs running.
+
+This is an engineering prototype with a **documented compatibility subset**, not a
+100%-compatible agterm release. See [compatibility](docs/compatibility.md),
+[architecture](docs/architecture.md), and [actual validation](docs/validation.md).
+Native Windows/macOS runtime verification and production packaging remain open.
+
+## Build
+
+Requirements: CMake 3.28+, C++23, Git, Zig 0.17.x (tested 0.17.1), Python 3.11+ for
+hooks/tests. GUI: Qt **6.8 or newer**, with Core, Gui, Quick, QuickControls2,
+ShaderTools, and private Gui development headers. Qt Test is needed when building
+the GUI test driver. Use one matching Qt SDK: QRhi's private headers are version
+specific. GCC 14.2 and Qt 6.8.3 were used for Linux validation.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAGTERM_BUILD_GUI=ON \
+  -DCMAKE_PREFIX_PATH=/path/to/Qt/6.8.3/gcc_64
+cmake --build build --config Release --parallel 2
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Omit `AGTERM_BUILD_GUI=ON` to build only `agtermctl`, `agterm-muxd`, and the original
+single-session `agterm-headless`. None of those binaries depends on Qt.
+For Windows use the MSVC Qt SDK and a recent Windows SDK with ConPTY/AF_UNIX.
+For macOS use the corresponding Qt clang SDK. Linux needs OpenGL development
+libraries, xkbcommon, and optionally X11 development headers for the global hotkey.
+A distribution's Qt older than 6.8 is insufficient; use a matching upstream SDK.
+
+CMake pins Ghostty, nlohmann/json, and CLI11 to immutable commits. Offline overrides:
+`FETCHCONTENT_SOURCE_DIR_GHOSTTY`, `FETCHCONTENT_SOURCE_DIR_JSON`, and
+`FETCHCONTENT_SOURCE_DIR_CLI11`. Set `ZIG_EXECUTABLE` to an installed Zig binary.
+If Ghostty's mirror is unavailable, `python scripts/prefetch_ghostty.py --zig /path/to/zig`
+prefetches its pinned transitive packages and verifies their hashes.
+The build disables Ghostty themes, SIMD dependencies, and Kitty image decoding,
+and selects a baseline CPU target for portable binaries.
+
+## Start the GUI and daemon
+
+Use a dedicated endpoint to coexist with upstream agterm:
+
+```sh
+mkdir -p "$HOME/.agterm-x"
+chmod 700 "$HOME/.agterm-x"
+build/agterm --socket "$HOME/.agterm-x/agterm.sock"
+```
+
+The GUI starts its sibling `agterm-muxd` if needed. Reopen the same command to
+reattach. The daemon's layout, readiness and diagnostic files sit beside the socket.
+`--no-start` attaches without launching a daemon. `--graphics` selects `auto`,
+`vulkan`, `opengl`, `metal`, `d3d11`, or `d3d12`; availability depends on Qt and the
+host driver. The Qt **software scenegraph** cannot draw `QQuickRhiItem` surfaces.
+
+On Windows, run from PowerShell after building:
+
+```powershell
+$state = Join-Path $env:LOCALAPPDATA 'agterm-x'
+New-Item -ItemType Directory -Force $state | Out-Null
+.\build\Release\agterm.exe --socket (Join-Path $state 'agterm.sock')
+```
+
+The **Window +** button creates and opens another native window. Multiple GUI
+processes share one daemon. To attach explicitly, create a logical window with
+`agtermctl window new --json`, then pass its `result.id` to `agterm --window ID`.
+The CLI alone creates the logical window; it does not launch a GUI process.
+
+## Control examples
+
+Spawned shells receive `AGTERM_SOCKET`, `AGTERM_STATE_DIR`, `AGTERM_SESSION_ID`, and
+`AGTERM_PANE_ID`. Put the built `agtermctl` on PATH, then from such a shell:
+
+```sh
+agtermctl tree --json
+agtermctl session new --name build --cwd /path/to/project
+agtermctl session split on --axis horizontal
+agtermctl session type 'echo hello_agterm
+' --pane right
+agtermctl session text --pane right --all
+agtermctl session companion new --name watcher --command 'tail -f app.log' --no-select
+agtermctl session scratch on
+agtermctl quick show
+agtermctl overlay 'python -m my_interactive_tool' --size-percent 80
+printf 'alpha\nbeta\n' | agtermctl pick --prompt 'Choose a project'
+agtermctl ask 'Continue?' --input line --button yes=Continue --button cancel=Cancel --json
+agtermctl session status blocked --target "$AGTERM_SESSION_ID"
+agtermctl events read --json
+```
+
+Options follow the leaf subcommand. Outside the terminal, append `--socket PATH`.
+Overlays execute an explicit command in `/bin/sh -c` or Windows `cmd.exe /D /S /C`.
+A blocking overlay returns its exit code. Picker/prompt cancellation exits with 130.
+`session overlay open COMMAND` returns immediately; add `--block` to wait.
+`pick` and `ask` block by default; `--no-block` returns a job ID for `result`/`cancel`.
+Disconnecting the blocking wait connection cancels its job. Up to four interactive
+jobs may wait simultaneously, leaving normal control requests responsive.
+
+For a second event read, pass the returned `result.events.run` and `.next` using
+`--run UUID --after SEQUENCE`. `events` without `read` continuously prints events.
+
+Keyboard: Ctrl+Shift+T new session, Ctrl+Shift+D split, Ctrl+J scratch
+(Command+J on macOS), Ctrl+backtick Quick Terminal. Copy/paste: Ctrl+Shift+C/V,
+Command+C/V on macOS. Quick Terminal has a native Win32 global hotkey, a Carbon
+macOS implementation, and an optional X11 grab. Wayland currently has the focused
+application shortcut only. Colliding/unavailable global registrations are reported.
+The dashboard scales existing grids and never sends input or resizes their PTYs.
+
+## Restore modes
+
+* **Live (Mode 3):** normal GUI reconnect to the still-running daemon. PID, variables,
+  background jobs, terminal modes, scrollback and visible grid remain in that process.
+* **Layout (Mode 1):** after the daemon stops, start it with a saved `--layout-file`
+  and `--restore-mode layout`. Rebuilds workspaces/sessions/companions/splits with fresh
+  shells. This is the GUI launcher's default on daemon restart.
+* **Commands (Mode 2):** manually launch `agterm-muxd --restore-mode commands` with the
+  same layout path to rerun recorded **startup commands**. It does not capture and
+  replay arbitrary interactive shell history.
+
+Live restore requires the daemon to survive. It does not preserve processes through
+logout, reboot or daemon crashes. `agtermctl daemon stop` shuts down the daemon and
+its owned PTYs; closing a GUI window merely disconnects it.
+
+## Agent hooks
+
+```sh
+python scripts/install_hooks.py --agent all --cli /absolute/path/to/agtermctl --dry-run
+python scripts/install_hooks.py --agent all --cli /absolute/path/to/agtermctl
+```
+
+The installer merges Claude Code and Codex hooks and installs Pi/OpenCode adapters.
+It preserves unrelated config, backs up changes, and is idempotent. `--root PATH`
+selects an alternate agent home. The current OpenCode TUI adapter is the default;
+`--opencode v1` selects the legacy server plugin. See [hook details](docs/hooks.md)
+for supported APIs, version boundaries and installation locations. Tests use
+isolated homes; no real agent configuration was changed while building this archive.
+
+## TCP bridge and tests
+
+`agterm-muxd --tcp-port 0 --socket PATH` adds authenticated IPv4 loopback TCP alongside
+AF_UNIX. The readiness JSON gives the port; the token is a private file beside the
+socket. Clients use `--socket tcp://127.0.0.1:PORT --token-file PATH`.
+For runners that prohibit AF_UNIX, choose `--tcp-only` explicitly; configure tests
+with `-DAGTERM_TEST_TCP_ONLY=ON`. The GUI's `--tcp-only --socket PATH` launcher writes
+and reuses a private readiness file. No transport fallback is silent.
+
+WSL mirrored networking/localhost forwarding may reach the listener. Default WSL
+NAT and Docker networking are not transparently covered; the server does not bind
+to a public interface. The bridge is an agterm-x extension, not upstream wire parity.
+
+On a graphical desktop, run the actual GUI regression separately:
+
+```sh
+python tests/gui_smoke.py --daemon build/agterm-muxd --cli build/agtermctl \
+  --driver build/gui-driver --output build/gui-results
+```
+
+It drives real QML controls and restarts the GUI against the same real PTY daemon.
+Linux CI uses Xvfb/Mesa. Qt development libraries must be discoverable at runtime;
+this source archive is not a deployed application bundle or installer.

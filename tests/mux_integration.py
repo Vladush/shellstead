@@ -1,0 +1,248 @@
+"""Real daemon/CLI/PTYS: multiple surfaces, interactive futures, live VT ownership."""
+import argparse
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+def eventually(fn, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = fn()
+        if value:
+            return value
+        time.sleep(.035)
+    raise AssertionError('condition timed out')
+
+
+class Host:
+    def __init__(self, binary, cli, directory, tcp_only, restore='layout'):
+        self.root = Path(directory)
+        self.cli = str(Path(cli).resolve())
+        self.token_path = self.root / 'agterm.token'
+        self.log = (self.root / 'daemon.log').open('a+', encoding='utf8')
+        self.process = subprocess.Popen([str(Path(binary).resolve()), '--socket', str(self.root/'agterm.sock'),
+            '--tcp-port', '0', '--token-file', str(self.token_path), '--layout-file', str(self.root/'layout.json'),
+            '--restore-mode', restore, '--cwd', str(self.root), *(['--tcp-only'] if tcp_only else []),
+            '--', *([os.environ.get('COMSPEC','cmd.exe'), '/D', '/Q'] if os.name == 'nt' else ['/bin/sh','-i'])],
+            stdout=subprocess.PIPE, stderr=self.log, text=True, encoding='utf8')
+        q = queue.Queue()
+        threading.Thread(target=lambda: q.put(self.process.stdout.readline()), daemon=True).start()
+        try:
+            line = q.get(timeout=15)
+            assert line, 'daemon exited before readiness'
+            ready = json.loads(line)
+            self.port = ready['tcp_port']
+            self.token = self.token_path.read_text().strip()
+            self.endpoint = ready['socket']
+            self.auth = ['--socket', self.endpoint]
+            if tcp_only:
+                self.auth += ['--token-file', str(self.token_path)]
+        except BaseException:
+            self.stop(); print((self.root/'daemon.log').read_text(), file=sys.stderr); raise
+
+    def connect(self, cmd, args=None, target=None):
+        request = {'cmd': cmd, 'token': self.token}
+        if args is not None:
+            request['args'] = args
+        if target is not None:
+            request['target'] = target
+        c = socket.create_connection(('127.0.0.1', self.port), timeout=10)
+        c.sendall(json.dumps(request).encode() + b'\n')
+        return c
+
+    def rpc(self, cmd, args=None, target=None, ok=True):
+        with self.connect(cmd, args, target) as c:
+            result = json.loads(c.makefile('rb').readline())
+        assert result['ok'] == ok, (cmd, result)
+        return result.get('result', {}) if ok else result
+
+    def command(self, *args, expected=0, stdin=None):
+        p = subprocess.run([self.cli, *args, *self.auth, '--json'], input=stdin, capture_output=True,
+                           text=True, encoding='utf8', timeout=15)
+        assert p.returncode == expected, (args, p.returncode, p.stdout, p.stderr)
+        return json.loads(p.stdout)
+
+    def cli_start(self, *args):
+        return subprocess.Popen([self.cli, *args, *self.auth, '--json'], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, stdin=subprocess.PIPE, text=True, encoding='utf8')
+
+    def sessions(self):
+        return [s for ws in self.rpc('tree')['tree']['workspaces'] for s in ws['sessions']]
+
+    def text(self, target='active', pane=None):
+        return self.rpc('session.text', {'pane': pane} if pane else {}, target)['text']
+
+    def stop(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(6)
+            except subprocess.TimeoutExpired:
+                self.process.kill(); self.process.wait(); raise
+        if self.process.stdout: self.process.stdout.close()
+        self.log.close()
+
+
+def run(opts):
+    with tempfile.TemporaryDirectory(prefix='agx-mux-') as d:
+        host = Host(opts.daemon, opts.cli, d, opts.tcp_only)
+        children = []
+        try:
+            sid = host.sessions()[0]['id']
+            anchor = host.command('events','read')['result']['events']
+            host.command('session','type','echo mux_ready\n')
+            eventually(lambda: re.search(r'(?m)^mux_ready\s*$', host.text()))
+            viewer = host.rpc('agterm-x.attach')
+            client = viewer['client']
+            def snapshot(frames=()):
+                return host.rpc('agterm-x.snapshot', {'client':client,'frames':list(frames)})
+            pane = host.sessions()[0]['surfaces'][0]['paneID']
+            first = snapshot([{'id':pane}])['frames'][0]
+            assert len(first['lines']) == first['rows'] and first['full']
+            assert 'mux_ready' in ''.join(c[0] for row in first['lines'] for c in row['cells'])
+            assert snapshot([{'id':pane,'since':first['revision']}])['frames'][0]['lines'] == []
+            # A second viewer always gets its own complete frame.
+            other = host.rpc('agterm-x.attach')['client']
+            assert host.rpc('agterm-x.snapshot',{'client':other,'frames':[{'id':pane}]})['frames'][0]['full']
+            host.rpc('agterm-x.detach',target=other)
+            host.command('session','split','on','--axis','horizontal')
+            host.command('session','type','echo split_ready\n','--pane','right')
+            eventually(lambda: re.search(r'(?m)^split_ready\s*$',host.text(pane='right')))
+            assert not re.search(r'(?m)^split_ready\s*$',host.text(pane='left'))
+            host.command('session','scratch','on')
+            host.command('session','type','echo scratch_ready\n')
+            eventually(lambda: re.search(r'(?m)^scratch_ready\s*$',host.text()))
+            scratch_id = next(p['paneID'] for p in host.sessions()[0]['surfaces'] if p['kind']=='scratch')
+            host.command('session','scratch','off'); host.command('session','scratch','on')
+            assert next(p['paneID'] for p in host.sessions()[0]['surfaces'] if p['kind']=='scratch') == scratch_id
+            host.command('session','scratch','off'); host.command('session','focus','left')
+            child = host.command('session','companion','new','--name','logs','--no-select')['result']['id']
+            assert host.sessions()[0]['companions'][0]['id'] == child
+            host.command('session','status','blocked','--target',child)
+            assert host.sessions()[0]['companions'][0]['status'] == 'blocked'
+            ws = host.command('workspace','new','work')['result']['id']
+            new = host.command('session','new','--name','build','--workspace',ws,'--no-select')['result']['id']
+            assert len(host.sessions()) == 2
+            host.command('quick','on'); host.command('quick','type','echo quick_ready\n')
+            eventually(lambda: re.search(r'(?m)^quick_ready\s*$',host.command('quick','text')['result']['text']))
+            quick_id = snapshot()['quickPane']; host.command('quick','off'); host.command('quick','on')
+            assert snapshot()['quickPane'] == quick_id
+            host.command('quick','off')
+            # Overlay exit code is forwarded; the underlying shell and screen survive.
+            before = host.text(pane='left')
+            overlay = 'exit /b 7' if os.name == 'nt' else 'exit 7'
+            result = host.command('overlay',overlay,expected=7)
+            assert result['result']['overlay']['exitCode']==7 and host.text(pane='left')==before
+            long_command = 'ping -n 20 127.0.0.1 > nul' if os.name=='nt' else 'sleep 20'
+            opened = host.command('session','overlay','open',long_command)['result']
+            wait = host.connect('agterm-x.wait',target=opened['jobID'])
+            time.sleep(.1); assert host.rpc('tree') # normal requests remain responsive
+            wait.close()
+            eventually(lambda: host.rpc('agterm-x.overlay.result',target=opened['jobID'])['overlay']['result']=='cancelled')
+            assert not host.sessions()[0]['overlay']
+            # Actual CLI blocks for ask and pick. Only an attached viewer may answer.
+            ask = host.cli_start('ask','Continue?','--input','line','--button','go=Continue'); children.append(ask)
+            job = eventually(lambda: snapshot()['dialogs'])[0]
+            assert ask.poll() is None
+            host.rpc('agterm-x.answer',{'client':'invalid','id':'go'},job['id'],ok=False)
+            host.rpc('agterm-x.answer',{'client':client,'id':'go','text':'typed answer'},job['id'])
+            out,err=ask.communicate(timeout=5); assert ask.returncode==0,(out,err)
+            assert json.loads(out)['result']['ask']['text']=='typed answer'
+            pick=host.cli_start('pick','--prompt','Choose'); children.append(pick)
+            pick.stdin.write('alpha\nbeta\n');pick.stdin.close();pick.stdin=None
+            job=eventually(lambda:snapshot()['dialogs'])[0]
+            host.rpc('agterm-x.answer',{'client':client,'id':'beta'},job['id'])
+            out,err=pick.communicate(timeout=5);assert pick.returncode==0,(out,err)
+            assert json.loads(out)['result']['pick']['id']=='beta'
+            cancel=host.cli_start('ask','Cancel me');children.append(cancel)
+            job=eventually(lambda:snapshot()['dialogs'])[0]
+            time.sleep(.1);cancel.terminate();cancel.wait(timeout=5)
+            eventually(lambda:host.rpc('ask.result',target=job['id'])['ask']['result']=='cancelled')
+            # Disconnecting the last viewer cancels a pending nonblocking prompt.
+            opened=host.command('ask','Unattended','--no-block')['result']['id']
+            host.rpc('agterm-x.detach',target=client)
+            eventually(lambda:host.rpc('ask.result',target=opened)['ask']['result']=='cancelled')
+            # Live state after all viewers disconnect; prove shell-local variable + PID.
+            if os.name!='nt':
+                host.command('session','type',"SURVIVOR=retained; printf 'PID=%s\\n' \"$$\"\n",'--pane','left')
+                baseline=eventually(lambda: re.search(r'(?m)^PID=(\d+)\s*$',host.text(pane='left'))).group(1)
+                client=host.rpc('agterm-x.attach')['client']
+                host.command('session','type',"printf 'RESTORED=%s PID=%s\\n' \"$SURVIVOR\" \"$$\"\n",'--pane','left')
+                eventually(lambda:re.search(r'(?m)^RESTORED=retained PID='+baseline+r'\s*$',host.text(pane='left')))
+                # Damage updates preserve true color, wide graphemes and cursor position.
+                host.rpc('agterm-x.resize',{'cols':80,'rows':24},pane)
+                host.command('session','type',"printf '\\033[2J\\033[H\\033[38;2;12;34;56m界é\\033[0m'\n",'--pane','left')
+                eventually(lambda:host.text(pane='left').startswith('界é'))
+                frame=snapshot([{'id':pane}])['frames'][0]
+                cells=frame['lines'][0]['cells'];assert cells[0][:2]==['界',0x0c2238],cells[:4]
+                assert cells[0][4]==1 and cells[1][4]==2 and cells[2][0]=='é'
+                # Child in raw mode records application-cursor + bracketed paste bytes.
+                code="import os,tty;tty.setraw(0);os.write(1,b'\\x1b[?1h\\x1b[?2004hREADY');data=b''\nwhile len(data)<16:data+=os.read(0,16-len(data))\nos.write(1,b'\\r\\nHEX='+data.hex().encode()+b'\\r\\n')"
+                cmd=shlex.join([sys.executable,'-u','-c',code])
+                key_sid=host.command('session','new','--command',cmd,'--name','keyboard')['result']['id']
+                eventually(lambda:'READY' in host.text(key_sid))
+                key_pane=next(s for s in host.sessions() if s['id']==key_sid)['surfaces'][0]['paneID']
+                host.rpc('agterm-x.key',{'key':'Up'},key_pane)
+                host.rpc('agterm-x.paste',{'text':'x'},key_pane)
+                eventually(lambda:'HEX=1b4f411b5b3230307e781b5b3230317e' in host.text(key_sid))
+                host.command('session','close','--target',key_sid)
+            host.command('session','select','--target',sid)
+            events=host.command('events','read','--run',anchor['run'],'--after',str(anchor['next']))['result']['events']
+            again=host.command('events','read','--run',anchor['run'],'--after',str(anchor['next']))['result']['events']
+            assert events==again and any(e['kind']=='status' for e in events['items'])
+            # Explicit session IDs route across windows; Quick Terminal is presented in one window.
+            second=host.rpc('window.new')['id']
+            second_view=host.rpc('agterm-x.attach',{'window':second})['client']
+            second_sid=host.rpc('tree',{'window':second})['tree']['workspaces'][0]['sessions'][0]['id']
+            host.command('session','status','blocked','--target',second_sid)
+            assert host.rpc('tree',{'window':second})['tree']['workspaces'][0]['sessions'][0]['status']=='blocked'
+            host.rpc('quick',{'mode':'show','window':second})
+            assert not snapshot()['quickVisible']
+            assert host.rpc('agterm-x.snapshot',{'window':second,'client':second_view})['quickVisible']
+            host.rpc('quick',{'mode':'hide'});host.rpc('agterm-x.detach',target=second_view)
+            # Parent close also cancels companion overlays and fixes selection.
+            host.command('session','select','--target',child)
+            job=host.command('session','overlay','open',long_command)['result']['jobID']
+            host.command('session','close','--target',sid)
+            assert host.rpc('agterm-x.overlay.result',target=job)['overlay']['result']=='cancelled'
+            assert len(host.sessions())==1 and host.sessions()[0]['id']==new and host.sessions()[0]['active']
+            eventually(lambda: json.loads((Path(d)/'layout.json').read_text())['windows'][0]['workspaces'][1]['sessions'][0]['name']=='build')
+            if os.name!='nt':
+                startup="printf 'started\\n' >> starts.txt; exec /bin/sh -i"
+                host.command('session','new','--name','startup','--command',startup,'--no-select')
+                eventually(lambda:(Path(d)/'starts.txt').exists())
+            host.command('daemon','stop');host.process.wait(timeout=8)
+            assert host.process.returncode==0
+            # Daemon restart restores the saved tree with fresh shell IDs (Mode 1).
+            restored=Host(opts.daemon,opts.cli,d,opts.tcp_only)
+            try:
+                assert restored.sessions()[0]['name']=='build' and restored.sessions()[0]['id']!=new
+                restored.command('session','type','echo layout_restored\n')
+                eventually(lambda:re.search(r'(?m)^layout_restored\s*$',restored.text()))
+                if os.name!='nt': assert (Path(d)/'starts.txt').read_text().splitlines()==['started']
+            finally:restored.stop()
+            if os.name!='nt':
+                commands=Host(opts.daemon,opts.cli,d,opts.tcp_only,'commands')
+                try:eventually(lambda:len((Path(d)/'starts.txt').read_text().splitlines())==2)
+                finally:commands.stop()
+            print('PASS: panes, frames, modal completion/cancellation, live shell, layout restore, events')
+        finally:
+            for child in children:
+                if child.poll() is None:child.kill();child.wait()
+                for stream in (child.stdin, child.stdout, child.stderr):
+                    if stream and not stream.closed: stream.close()
+            host.stop()
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser();parser.add_argument('--daemon',required=True);parser.add_argument('--cli',required=True);parser.add_argument('--tcp-only',action='store_true')
+    run(parser.parse_args())
