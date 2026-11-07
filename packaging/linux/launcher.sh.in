@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+# Keep this private package's state separate from upstream agterm. Explicit
+# AGTERM_SOCKET / AGTERM_STATE_DIR and command-line options retain precedence.
+if [ -z "${AGTERM_STATE_DIR:-}" ]; then
+    case "${XDG_STATE_HOME:-}" in
+        /*) AGTERM_STATE_DIR="$XDG_STATE_HOME/agterm-x" ;;
+        *) AGTERM_STATE_DIR="${HOME:?HOME is not set}/.local/state/agterm-x" ;;
+    esac
+    export AGTERM_STATE_DIR
+fi
+# Relative paths also let the package be tested after dpkg-deb --extract.
+agterm_launcher_dir=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+exec "$agterm_launcher_dir/../lib/agterm-x/bin/@PROGRAM@" "$@"

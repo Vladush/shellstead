@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>local.agtermx.AgtermX</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-unlicensed</project_license>
+  <name>agterm-x</name>
+  <summary>Terminal with workspaces and persistent sessions</summary>
+  <description>
+    <p>A native terminal for organizing shells and coding agents into workspaces.
+    Split a session, open a scratch terminal, and reconnect to running shells after
+    closing the window.</p>
+    <p>This local development build includes a GPU terminal surface, an agent status
+    sidebar, a control command, blocking pickers and process overlays.</p>
+  </description>
+  <launchable type="desktop-id">local.agtermx.AgtermX.desktop</launchable>
+  <provides><binary>agterm-x</binary><binary>agtermctl</binary></provides>
+  <categories><category>System</category><category>TerminalEmulator</category></categories>
+  <keywords><keyword>terminal</keyword><keyword>shell</keyword><keyword>workspace</keyword></keywords>
+  <releases>
+    <release version="0.4.1" date="2026-11-08">
+      <description><p>Add Linux desktop integration and a local Debian package with a matching Qt runtime.</p></description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(agterm_x VERSION 0.4.0 LANGUAGES C CXX)
+project(agterm_x VERSION 0.4.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -64,9 +64,11 @@ if(AGTERM_BUILD_GUI)
         src/gui/terminal_item.cpp src/gui/terminal_item.hpp src/gui/terminal_renderer.cpp
         src/gui/hotkey.cpp src/gui/hotkey.hpp)
     set_target_properties(agterm PROPERTIES AUTOMOC ON)
+    target_compile_definitions(agterm PRIVATE AGTERM_VERSION="${PROJECT_VERSION}")
     target_link_libraries(agterm PRIVATE agterm_control CLI11::CLI11 Qt6::Core Qt6::Gui
         Qt6::GuiPrivate Qt6::Quick Qt6::QuickControls2)
     qt_add_resources(agterm ui PREFIX "/" FILES src/gui/qml/Main.qml src/gui/qml/SessionView.qml)
+    qt_add_resources(agterm desktop_icon PREFIX "/" FILES packaging/linux/local.agtermx.AgtermX.svg)
     qt_add_shaders(agterm terminal_shaders PREFIX "/shaders" BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/gui/shaders"
         FILES src/gui/shaders/terminal.vert src/gui/shaders/terminal.frag)
     if(WIN32)

@@ -193,16 +193,23 @@ Sources: [hook installer](../scripts/install_hooks.py), [hooks contract](hooks.m
 
 ## ADR-10 — Source-first delivery with pinned dependencies
 
-**Status:** CMake build and CI definitions present; release packaging open.
+**Status:** CMake build and CI definitions present; Linux local .deb implemented;
+native package-manager transactions and other-platform bundles remain open.
 
 Keep source builds supported alongside Debian/Ubuntu packages; Arch and other
 distributions remain valid additional targets. Third-party C++/VT sources are
-pinned, Qt is supplied externally and optional documentation tools have their own
-lockfile.
+pinned, Qt is supplied externally for source builds and optional documentation
+tools have their own lockfile. The local Linux binary package includes its matching
+Qt runtime privately, because the GUI uses QRhi private headers and the target
+Kubuntu version supplies a different Qt minor version.
 
-**Consequences:** native Qt deployment, installers, artifact signing, dependency
-notices and upgrades are release deliverables. This Git repository and its bundle
-are development handoffs, not an installed desktop application.
+**Consequences:** Linux package files include relative runtime search paths,
+Wayland/X11 plugins, desktop/icon/AppStream integration and dependency notices.
+They do not change system Qt, inject private Qt paths into child-shell environments,
+enable services, or terminate sessions on upgrade/removal. Native installation and
+upgrade tests, other-platform installers and signing remain release deliverables.
+This Git repository/bundle is the source handoff; the separate .deb is installed
+with the target system's package manager.
 
 Sources: [dependencies](dependencies.md), [CI](../.github/workflows/ci.yml),
-[repository handoff](local-repository.md).
+[repository handoff](local-repository.md), [Linux package](installation-linux.md).

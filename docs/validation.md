@@ -107,3 +107,45 @@ The optional documentation renderer uses only local, trusted sources. The runtim
 prohibits AF_UNIX sockets used by the regular browser profile, so the verification
 used Chrome Headless Shell. This is separate from the earlier terminal GPU tests.
 Screenshots used for inspection are not part of the repository or handoff archive.
+
+## Linux desktop package — 2026-11-08
+
+Version 0.4.1 adds application identity/icon/version metadata and packaging. It does
+not change PTY, protocol, terminal rendering or session ownership. The native app
+and all targets were rebuilt with the same GCC 14.2 / Qt 6.8.3 / Zig 0.17.1 toolchain.
+
+| Package check | Result / boundary |
+|---|---|
+| Release build and core CTest | PASS: complete build, 5/5 tests in 3.23 seconds |
+| `.deb` creation/extraction | PASS: dpkg format, root-owned archive members, private runtime and public launchers; package version 0.4.1-1, amd64 |
+| Desktop entry | PASS: desktop-file-validate; `agterm-x` command, System category, scalable icon |
+| AppStream metadata and catalog | No errors; one expected warning for the absent public homepage, and informational hints for the private `local.*` ID and absent developer metadata. No fictitious homepage/organization is supplied. Strict AppStream validation is therefore not claimed. |
+| Ubuntu dependency availability | PASS: all 35 required packages plus the recommended font package exist in Ubuntu 26.04 main/universe; libc/libstdc++ minimum versions satisfied in the archive indexes |
+| Runtime linkage | PASS: all packaged ELF dependencies resolve; Qt/ICU loaded exclusively from the extracted package, relative RPATH and `qt.conf` |
+| Actual extracted GUI | PASS: QRhi Vulkan/SwiftShader on authenticated TCP Xvfb; screenshot visually inspected |
+| Window identity/icon | PASS: X11 WM_CLASS has `agterm-x`, matching StartupWMClass; `_NET_WM_ICON` is present |
+| Child shell environment | PASS: private Qt paths are not injected into LD_LIBRARY_PATH, QT_PLUGIN_PATH or QML_IMPORT_PATH |
+| State default and live reconnect | PASS: launcher uses XDG_STATE_HOME/agterm-x; GUI restart preserves session ID, shell PID and shell-local variable |
+| Wayland deployment | Matching Wayland plugins and their libraries are included and link-resolved; no compositor/runtime test performed |
+| Native Kubuntu/Discover install, upgrade, remove | NOT RUN: user's Kubuntu desktop is not connected; available environment is Debian/Xfce |
+| Native AF_UNIX / physical GPU | NOT RUN: same runner transport restriction as above |
+
+The package recipe explicitly maps every external ELF SONAME to an Ubuntu/Debian
+package, fails on unknown imports, and derives the libc minimum from required
+symbol versions. This runner lacks a useful dpkg ownership database; silently
+ignoring all missing dpkg-shlibdeps metadata would produce an invalid dependency
+list and is not used. The built package requires libc >= 2.38 and libstdc++6 >= 14.
+Qt 6.8.3 is bundled because QRhi's private ABI must match the compile-time SDK;
+Kubuntu 26.04's Qt 6.10.2 is not replaced or used by this binary.
+
+Run the package regression on an actual desktop after extraction:
+
+```sh
+dpkg-deb --extract agterm-x_0.4.1-1_amd64.deb /tmp/agterm-x-package
+python3 tests/package_smoke.py --root /tmp/agterm-x-package --output build/package-results
+```
+
+Add `--tcp-only` only for a runner that prohibits AF_UNIX. The installed application
+uses its normal local socket by default. The test cleans up only its own temporary
+daemon and state. It does not install packages, modify user agent configuration,
+or assert that a package-manager transaction occurred.

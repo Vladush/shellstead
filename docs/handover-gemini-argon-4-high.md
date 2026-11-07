@@ -1,17 +1,57 @@
 # Engineering handover — Gemini Argon 4 High
 
-**Project:** agterm-x  
-**Handover date:** 2026-11-07  
-**Current product version:** 0.4.0, engineering prototype  
-**Requested local repository:** /home/vlad/Projects/agterm-x  
-**Branch:** main  
-**Canonical delivery:** agterm-x-repository.zip, containing agterm-x.bundle and a source export  
+**Project:** agterm-x\
+**Handover date:** 2026-11-08\
+**Current product version:** 0.4.1, engineering prototype\
+**Requested local repository:** /home/vlad/Projects/agterm-x\
+**Branch:** main\
+**Canonical delivery:** agterm-x-repository.zip, containing agterm-x.bundle and a source export\
 **Exact delivered revision:** read DELIVERY.json or run git rev-parse HEAD after importing the bundle.
 
 This document is a continuation brief for Gemini Argon 4 High. Read it together
 with the repository; it records implemented behavior, actual verification and
 remaining work. It does not ask the next agent to recreate the project from the
 original starter snippets.
+
+### Latest continuation: Kubuntu desktop packaging
+
+The user next requested installation on Kubuntu 26.04.1 with normal menu/icon and
+Discover integration. The accessible machine was a Debian/Xfce runner, not the
+user's computer. **No installation on their Kubuntu machine has occurred.** A real
+amd64 Debian package was built as the deliverable; do not reinterpret extraction
+and GUI launch tests as proof of a native installation.
+
+`agterm-x_0.4.1-1_amd64.deb` installs `agterm-x`, `agtermctl` (also `agterm-xctl`),
+a desktop entry, scalable icon and AppStream metainfo/catalog. Runtime files are
+private under `/usr/lib/agterm-x`. Qt 6.8.3, its QML import closure, ICU 73.2 and
+X11/Wayland plugins are bundled; system Qt is unchanged. Relative ELF runtime
+paths plus `qt.conf` avoid Qt environment overrides leaking into child shells.
+The GUI now sets its desktop-file identity and window icon and supports --version.
+
+The launcher defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/agterm-x`, honoring
+explicit AGTERM_SOCKET, AGTERM_STATE_DIR and --socket. Closing the GUI leaves the
+daemon alive. No service/autostart is installed. Package scripts only refresh
+desktop/icon/AppStream caches; they do not kill sessions or modify hook configs.
+Upgrades need the user to stop old sessions at a convenient time before starting
+the new daemon. Removal leaves user state intact. No apt update repository exists.
+
+Continue from [Linux installation](installation-linux.md),
+[package recipe](../scripts/package_linux.py),
+[dependency notices collector](../scripts/collect_package_notices.py),
+[desktop assets](../packaging/linux/local.agtermx.AgtermX.desktop),
+[dependency map](../packaging/linux/system-libraries.json), and
+[package regression](../tests/package_smoke.py).
+
+Evidence: release build and 5/5 CTests passed; the extracted package launched via
+its public wrapper with software Vulkan/Xvfb, using only bundled Qt/ICU. Its real
+window class/icon were inspected, child-shell Qt environment stayed clean, and
+reopening preserved shell PID/session/variable. All 35 required Ubuntu packages
+and the recommended font package exist in the Resolute archive with satisfying
+minimum libc/libstdc++ versions. AppStream has no errors but retains the expected
+missing-public-homepage warning and private-ID/developer informational hints.
+Native Discover install/upgrade/remove, Wayland compositor behavior, AF_UNIX and
+physical GPU verification remain unperformed. The package has its current dark
+terminal interface, not a newly implemented Breeze theme. R11 is partly addressed.
 
 ## 1. Copy/paste starting instruction
 
@@ -588,7 +628,7 @@ Not run or not measured:
 - Original Swift agtermctl/server differential suite.
 - Hardware 120 FPS, input latency and large-workload performance.
 - LeakSanitizer, ThreadSanitizer and long-duration resource/churn checks.
-- Remote CI execution, signed installers, notarization and upgrade packages.
+- Remote CI execution, signed installers, notarization and native upgrade transactions.
 
 Earlier builds and GUI runs occurred before the documentation pass on the same
 source baseline. The repository/handover pass preserved terminal, hook and regression
@@ -640,8 +680,9 @@ complete human output/help and the upstream agent ownership/status behavior.
   automation; update the supported agent-version matrix.
 - Measure model-lock contention, snapshot serialization, frame time, input latency,
   memory, handle/thread counts and many-pane output before changing transport.
-- Add deployable Qt bundles, Linux packaging/source-build documentation, Windows
-  installer and macOS bundle/signing workflow, dependency notices and upgrade tests.
+- Validate the new Linux .deb on Kubuntu/Discover, including upgrades/removal and
+  native Wayland. Add a Windows installer and macOS bundle/signing workflow and
+  maintain dependency notices. Linux packaging/source-build instructions now exist.
 - Record a project licensing decision before public distribution; none was selected
   as part of this local repository handoff.
 

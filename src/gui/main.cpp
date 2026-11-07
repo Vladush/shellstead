@@ -3,6 +3,7 @@
 #include "terminal_item.hpp"
 #include "agterm/ipc.hpp"
 #include <QGuiApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -15,6 +16,7 @@
 
 int main(int argc, char** argv) {
     CLI::App cli{"agterm-x native terminal"}; argv = cli.ensure_utf8(argv);
+    cli.set_version_flag("--version", AGTERM_VERSION);
     std::string endpoint, token_file, window, screenshot, graphics = "auto";
     bool no_start = false, tcp_only = false; int quit_after = 0;
     cli.add_option("--socket", endpoint); cli.add_option("--token-file", token_file); cli.add_option("--window", window);
@@ -26,6 +28,10 @@ int main(int argc, char** argv) {
     // CLI11 has consumed our options; Qt should not reinterpret them.
     int qt_argc = 1; char* qt_argv[] = {argv[0], nullptr};
     QGuiApplication app(qt_argc, qt_argv); app.setApplicationName("agterm-x"); app.setOrganizationName("agterm-x");
+    app.setApplicationDisplayName("agterm-x");
+    app.setApplicationVersion(AGTERM_VERSION);
+    app.setDesktopFileName("local.agtermx.AgtermX");
+    app.setWindowIcon(QIcon(":/packaging/linux/local.agtermx.AgtermX.svg"));
     QQuickStyle::setStyle("Fusion");
     if (graphics != "auto") qputenv("QSG_RHI_BACKEND", QByteArray::fromStdString(graphics));
     qmlRegisterType<TerminalItem>("Agterm", 1, 0, "TerminalSurface");

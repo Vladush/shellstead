@@ -1,6 +1,6 @@
 # What remains
 
-Reviewed 2026-11-07 against prototype 0.4.0 and the imported source baseline.
+Reviewed 2026-11-08 against prototype 0.4.1 and its local Linux package.
 Milestones 1–4 have working implementations, but their original release-level goals
 are not fully met. The largest remaining gap is **100% agterm CLI/wire parity**;
 the implementation deliberately documents a smaller supported surface.
@@ -36,7 +36,7 @@ percentages or time estimates.
 | R08 | P1 | Implement and test the Wayland global-shortcut portal; validate focus restoration and collision behavior for Win32/Carbon/X11. Clarify one global shortcut owner when several GUI processes/windows exist. | [GlobalHotkey](../src/gui/hotkey.cpp); Wayland currently has focused-app shortcut only |
 | R09 | P1 | Exercise failure/lifecycle recovery: daemon crash, stale readiness/token, concurrent launch, malformed/truncated layout, lost viewer, child exit and shutdown under blocked I/O. Add layout schema migration and define startup/service behavior. Acceptance must distinguish daemon survival from fresh-shell recovery. | [Mux](../src/mux.cpp); [launcher](../src/gui/main.cpp); modes 1–3 tested on the covered Linux path |
 | R10 | P1 | Define terminal settings/font/color behavior and complete GUI usability: selection gestures, clipboard behavior, clear error recovery, window focus and complete human-readable CLI output/help. | Basic UI works; one split and one companion level are intentional current limits |
-| R11 | P1 | Produce deployable Windows, macOS and Linux packages with Qt/plugin deployment, dependency notices, reproducible build instructions and upgrade/uninstall tests. Add signing/notarization where appropriate. | Current CMake installs executables; no release bundles or installers exist |
+| R11 | P1 | Produce deployable Windows, macOS and Linux packages with Qt/plugin deployment, dependency notices, reproducible build instructions and upgrade/uninstall tests. Add signing/notarization where appropriate. | Linux amd64 .deb now includes private Qt, X11/Wayland plugins, desktop/icon/AppStream metadata and notices; extracted-package launch/reconnect passed. Actual Kubuntu/Discover install, upgrade and remove are unverified. Windows/macOS bundles remain open. See [installation](installation-linux.md) |
 | R12 | P1 | Run prolonged churn and concurrency tests with sanitizers and resource tracking; check threads, processes, descriptors/handles, memory, job retention, slow clients and frame-size limits. | ASan/UBSan passed 5/5 with leak detection disabled; LeakSanitizer and ThreadSanitizer not run |
 
 ## Compatibility work in more detail

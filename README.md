@@ -14,7 +14,22 @@ dashboard; and live shells/screens across GUI exits. The native GUI is a client 
 This is an engineering prototype with a **documented compatibility subset**, not a
 100%-compatible agterm release. See [compatibility](docs/compatibility.md),
 [architecture](docs/architecture.md), and [actual validation](docs/validation.md).
-Native Windows/macOS runtime verification and production packaging remain open.
+Native Windows/macOS runtime verification and release hardening remain open.
+
+## Kubuntu desktop package
+
+The local amd64 package **agterm-x_0.4.1-1_amd64.deb** includes the application-menu
+entry, icon, AppStream metadata and its matching private Qt runtime, with Wayland
+and X11 plugins. Open the downloaded package with Discover or install it with:
+
+```sh
+sudo apt install ./agterm-x_0.4.1-1_amd64.deb
+```
+
+Then search the application menu for **agterm-x**. See [Linux installation](docs/installation-linux.md)
+for state locations, upgrades, removal and package reproduction. The package was
+launch-tested in the available Debian runner; the user's Kubuntu machine was not
+connected, so installation and native Plasma validation have not been performed.
 
 ## Engineering handoff
 

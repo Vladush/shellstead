@@ -33,7 +33,7 @@ flowchart TD
     end
 ```
 
-- The diagram shows the implemented deployment topology, not completed distribution packages. Qt 6.8+ and its matching private headers are required for source builds.
+- The diagram shows the implemented deployment topology. The local Linux .deb bundles matching Qt 6.8.3 runtime libraries privately; native Kubuntu package-manager validation remains open. Source builds require Qt 6.8+ and matching private headers.
 - X11 has a global-key grab implementation. Wayland only has the focused-app shortcut; portal integration remains open.
 - In the validation environment AF_UNIX was prohibited, so runtime tests used explicit authenticated TCP; hardware desktop validation remains separate.
 
