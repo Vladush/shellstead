@@ -1,0 +1,24 @@
+flowchart TD
+    launch["Start shellstead"]
+    resolve["Resolve endpoint and optional token / readiness file"]
+    probe{"tree request succeeds?"}
+    allowed{"Local path and launch allowed?"}
+    spawn["Start sibling shellstead-muxd detached"]
+    restore{"Saved layout exists?"}
+    mode{"Explicit daemon restore mode?"}
+    fresh["Create default workspace and shell"]
+    layout["Mode 1: reconstruct tree with fresh shells"]
+    commands["Mode 2: reconstruct tree and rerun startup commands"]
+    attach["Attach viewer, fetch current model and VT frames"]
+    retry["Bridge reports error and retries attach"]
+    live["Mode 3: existing daemon retains original PTYs and IDs"]
+    launch --> resolve --> probe
+    probe -->|"Yes"| live --> attach
+    probe -->|"No"| allowed
+    allowed -->|"Yes"| spawn --> restore
+    allowed -->|"No"| retry
+    restore -->|"No"| fresh --> attach
+    restore -->|"Yes"| mode
+    mode -->|"layout, launcher default"| layout --> attach
+    mode -->|"commands, explicit"| commands --> attach
+

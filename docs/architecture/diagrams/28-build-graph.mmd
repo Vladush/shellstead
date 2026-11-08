@@ -1,0 +1,28 @@
+flowchart TD
+    json["nlohmann/json | pinned headers"]
+    cli11["CLI11 | pinned headers"]
+    ghostty["ghostty-vt-static | pinned Zig build"]
+    control["shellstead_control | platform and IPC"]
+    pty["shellstead_pty | VT, frames, input and platform PTY"]
+    mux["shellstead_mux | domain model and jobs"]
+    ctl["shellsteadctl"]
+    headless["shellstead-headless | original M1 host"]
+    daemon["shellstead-muxd"]
+    qt["Qt 6.8+ | Quick, GuiPrivate, ShaderTools"]
+    gui["shellstead | optional GUI"]
+    json --> control
+    json --> pty
+    ghostty --> pty
+    control --> mux
+    pty --> mux
+    control --> ctl
+    cli11 --> ctl
+    control --> headless
+    pty --> headless
+    mux --> daemon
+    cli11 --> daemon
+    cli11 --> headless
+    control --> gui
+    qt --> gui
+    cli11 --> gui
+

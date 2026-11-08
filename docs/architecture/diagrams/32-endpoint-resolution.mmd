@@ -1,0 +1,31 @@
+flowchart TD
+    flag{"Explicit --socket?"}
+    env{"SHELLSTEAD_SOCKET set?"}
+    state{"SHELLSTEAD_STATE_DIR set?"}
+    legacyEnv{"AGTERM_SOCKET set?"}
+    legacyState{"AGTERM_STATE_DIR set?"}
+    legacyPath["Use legacy directory / agterm.sock"]
+    os["OS runtime default | Windows, Linux or macOS"]
+    statePath["Use state directory / shellstead.sock"]
+    endpoint["Resolved endpoint"]
+    kind{"Starts with tcp://127.0.0.1:PORT?"}
+    token["Token file: flag, SHELLSTEAD, then AGTERM"]
+    unix["Connect AF_UNIX"]
+    tcp["Connect IPv4 loopback, include token"]
+    frame["Send one bounded NDJSON request"]
+    response["Read immediate or deferred response, close"]
+    flag -->|"Yes"| endpoint
+    flag -->|"No"| env
+    env -->|"Yes"| endpoint
+    env -->|"No"| state
+    state -->|"Yes"| statePath --> endpoint
+    state -->|"No"| legacyEnv
+    legacyEnv -->|"Yes"| endpoint
+    legacyEnv -->|"No"| legacyState
+    legacyState -->|"Yes"| legacyPath --> endpoint
+    legacyState -->|"No"| os --> endpoint
+    endpoint --> kind
+    kind -->|"Yes"| token --> tcp --> frame
+    kind -->|"No"| unix --> frame
+    frame --> response
+

@@ -1,0 +1,64 @@
+classDiagram
+    direction TB
+    class SpawnOptions {
+        +argv
+        +cwd
+        +environment
+        +cols
+        +rows
+    }
+    class IPtyProcess {
+        <<interface>>
+        +spawn(options, output, exited)*
+        +write(bytes) bool*
+        +resize(cols, rows)*
+        +stop()*
+    }
+    class PosixPty {
+        -fd_
+        -pid_
+        -reader_
+        -stopping_
+        -reaped_
+    }
+    class WindowsPty {
+        -pc_
+        -in_
+        -out_
+        -process_
+        -job_
+        -reader_
+        -waiter_
+    }
+    class PtySession {
+        -vt_mutex_
+        -queue_mutex_
+        -queue_cv_
+        -queue_
+        -writer_
+        -revision_
+        -render_rows_
+        -row_revisions_
+        +spawn(options, on_exit)
+        +write_input(bytes) bool
+        +key_input(Json) bool
+        +paste_input(text) bool
+        +dump_text(all) string
+        +frame(since) Json
+        +resize(cols, rows)
+        +stop()
+    }
+    class GhosttyTerminal {
+        <<C API handle>>
+    }
+    class GhosttyRenderState {
+        <<C API handle>>
+    }
+    IPtyProcess <|.. PosixPty
+    IPtyProcess <|.. WindowsPty
+    PtySession "1" *-- "1" IPtyProcess : unique_ptr from factory
+    PtySession "1" *-- "1" GhosttyTerminal : vt_
+    PtySession "1" *-- "1" GhosttyRenderState : render_
+    PtySession ..> SpawnOptions
+    IPtyProcess ..> SpawnOptions
+

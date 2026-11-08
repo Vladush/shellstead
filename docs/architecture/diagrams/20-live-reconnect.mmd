@@ -1,0 +1,18 @@
+sequenceDiagram
+    participant O as Original GUI
+    participant M as shellstead-muxd
+    participant S as Shell / PTY
+    participant N as New GUI
+    O->>M: attach and snapshot
+    M->>S: Own process and VT throughout
+    O->>M: detach on clean GUI close
+    Note over M,S: Same PID, variables, jobs and VT remain alive
+    S-->>M: Output while no GUI is connected
+    M->>M: Update VT and event history
+    N->>M: Probe endpoint, attach new viewer
+    M-->>N: Existing model and session IDs
+    N->>M: snapshot since=0
+    M-->>N: Full current grid and cursor
+    N->>M: Later input / incremental snapshots
+    M->>S: Input to original process
+

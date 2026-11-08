@@ -1,0 +1,25 @@
+flowchart TD
+    acceptor["Accept thread | poll listeners"]
+    queue["Pending connections | max 64, server mutex"]
+    workers["8 control workers | parse, dispatch or wait"]
+    tick["Main thread | tick every 20 ms"]
+    model["Model mutex | tree, jobs, leases and layout"]
+    future["Job future | worker polls socket every 50 ms"]
+    subgraph pane["Per PtySession"]
+        reader["PTY output reader"]
+        vt["VT mutex | Ghostty state and revisioned rows"]
+        input["Input queue | queue mutex, max 4 MiB"]
+        writer["Input writer thread | bounded platform writes"]
+        exit["Atomic ExitState | reader or Windows waiter"]
+    end
+    acceptor --> queue --> workers
+    workers --> model
+    tick --> model
+    model -->|"frame / text / resize / encoding"| vt
+    model -->|"write_input"| input --> writer
+    model -->|"Deferred reply, release model lock"| future
+    reader -->|"VT feed"| vt
+    vt -->|"Terminal reply callback enqueues only"| input
+    reader -->|"POSIX reap"| exit
+    exit -->|"Observed by tick"| model
+

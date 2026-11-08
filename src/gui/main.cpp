@@ -1,0 +1,101 @@
+#include "bridge.hpp"
+#include "hotkey.hpp"
+#include "terminal_item.hpp"
+#include "shellstead/ipc.hpp"
+#include <QGuiApplication>
+#include <QIcon>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QProcess>
+#include <QTimer>
+#include <CLI/CLI.hpp>
+#include <fstream>
+#include <iostream>
+
+int main(int argc, char** argv) {
+    CLI::App cli{"shellstead native terminal"}; argv = cli.ensure_utf8(argv);
+    cli.set_version_flag("--version", SHELLSTEAD_VERSION);
+    std::string endpoint, token_file, window, screenshot, graphics = "auto";
+    bool no_start = false, tcp_only = false; int quit_after = 0;
+    cli.add_option("--socket", endpoint); cli.add_option("--token-file", token_file); cli.add_option("--window", window);
+    cli.add_flag("--no-start", no_start); cli.add_flag("--tcp-only", tcp_only);
+    cli.add_option("--quit-after", quit_after)->check(CLI::NonNegativeNumber);
+    cli.add_option("--screenshot", screenshot);
+    cli.add_option("--graphics", graphics)->check(CLI::IsMember({"auto", "vulkan", "opengl", "d3d11", "d3d12", "metal"}));
+    CLI11_PARSE(cli, argc, argv);
+    // CLI11 has consumed our options; Qt should not reinterpret them.
+    int qt_argc = 1; char* qt_argv[] = {argv[0], nullptr};
+    QGuiApplication app(qt_argc, qt_argv); app.setApplicationName("shellstead"); app.setOrganizationName("shellstead");
+    app.setApplicationDisplayName("Shellstead");
+    app.setApplicationVersion(SHELLSTEAD_VERSION);
+    app.setDesktopFileName("local.shellstead.Shellstead");
+    app.setWindowIcon(QIcon(":/packaging/linux/local.shellstead.Shellstead.svg"));
+    QQuickStyle::setStyle("Fusion");
+    if (graphics != "auto") qputenv("QSG_RHI_BACKEND", QByteArray::fromStdString(graphics));
+    qmlRegisterType<TerminalItem>("Shellstead", 1, 0, "TerminalSurface");
+    qmlRegisterUncreatableType<Bridge>("Shellstead", 1, 0, "Bridge", "Provided by the application");
+    try {
+        if (endpoint.empty()) endpoint = shellstead::default_socket();
+        std::string token;
+        if (token_file.empty()) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+        auto read_token = [&] { token = token_file.empty() ? "" : shellstead::read_token(token_file); };
+        if (endpoint.starts_with("tcp://")) read_token();
+        const auto socket_path = endpoint;
+        const auto ready_file = socket_path + ".ready.json";
+        if (tcp_only && !endpoint.starts_with("tcp://")) {
+            if (token_file.empty()) token_file = shellstead::fs_string(shellstead::fs_path(socket_path).parent_path() / "shellstead.token");
+            if (std::filesystem::exists(shellstead::fs_path(ready_file))) {
+                std::ifstream file(shellstead::fs_path(ready_file)); shellstead::Json ready; file >> ready; endpoint = ready.at("socket"); read_token();
+            }
+        }
+        auto available = [&] {
+            try { shellstead::Json request = {{"cmd", "tree"}}; if (!token.empty()) request["token"] = token;
+                return shellstead::Json::parse(shellstead::rpc(endpoint, request, 1)).value("ok", false); } catch (...) { return false; }
+        };
+        if (!available() && !no_start && !socket_path.starts_with("tcp://")) {
+            auto executable = QCoreApplication::applicationDirPath() + "/shellstead-muxd";
+#ifdef Q_OS_WIN
+            executable += ".exe";
+#endif
+            shellstead::private_directory(shellstead::fs_string(shellstead::fs_path(socket_path).parent_path()));
+            QStringList arguments{"--socket", QString::fromStdString(socket_path), "--ready-file", QString::fromStdString(ready_file),
+                "--layout-file", QString::fromStdString(socket_path + ".layout.json")};
+            if (tcp_only) arguments << "--tcp-only" << "--tcp-port" << "0" << "--token-file" << QString::fromStdString(token_file);
+            QProcess daemon; daemon.setProgram(executable); daemon.setArguments(arguments);
+            daemon.setStandardOutputFile(QString::fromStdString(socket_path + ".log"), QIODevice::Append);
+            daemon.setStandardErrorFile(QString::fromStdString(socket_path + ".log"), QIODevice::Append);
+            if (!daemon.startDetached()) throw std::runtime_error("could not start shellstead-muxd");
+            for (int i = 0; i < 100; ++i) {
+                if (tcp_only && std::filesystem::exists(shellstead::fs_path(ready_file))) {
+                    try { std::ifstream file(shellstead::fs_path(ready_file)); shellstead::Json ready; file >> ready; endpoint = ready.at("socket"); read_token(); } catch (...) {}
+                }
+                if (available()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        }
+        Bridge bridge(endpoint, token, window);
+        QObject::connect(&bridge, &Bridge::commandFinished, &app, [&](const QString& command, const QVariantMap& response) {
+            if (command != "window.new") return;
+            const auto id = response.value("result").toMap().value("id").toString();
+            if (id.isEmpty()) return;
+            QStringList arguments{"--socket", QString::fromStdString(endpoint), "--window", id, "--no-start"};
+            if (!token_file.empty()) arguments << "--token-file" << QString::fromStdString(token_file);
+            if (graphics != "auto") arguments << "--graphics" << QString::fromStdString(graphics);
+            if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), arguments))
+                std::cerr << "Could not open the new window; attach with --window " << id.toStdString() << '\n';
+        });
+        GlobalHotkey hotkey([&bridge] { bridge.toggleQuick(); });
+        if (!hotkey.registered()) std::cerr << "Global shortcut unavailable; Ctrl+` works while the app is focused.\n";
+        QQmlApplicationEngine engine; engine.rootContext()->setContextProperty("controller", &bridge);
+        engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));
+        if (engine.rootObjects().isEmpty()) return 1;
+        if (quit_after > 0) QTimer::singleShot(quit_after, &app, [&] {
+            if (!screenshot.empty()) if (auto window = qobject_cast<QQuickWindow*>(engine.rootObjects().front()))
+                if (!window->grabWindow().save(QString::fromStdString(screenshot))) std::cerr << "Screenshot save failed\n";
+            app.quit();
+        });
+        return app.exec();
+    } catch (const std::exception& error) { std::cerr << "shellstead: " << error.what() << '\n'; return 1; }
+}

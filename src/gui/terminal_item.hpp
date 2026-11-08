@@ -1,0 +1,62 @@
+#pragma once
+#include "bridge.hpp"
+#include <QQuickRhiItem>
+#include <QTimer>
+#include <QPointer>
+#include <QSet>
+
+class TerminalItem : public QQuickRhiItem {
+    Q_OBJECT
+    Q_PROPERTY(Bridge* bridge READ bridge WRITE setBridge NOTIFY bridgeChanged)
+    Q_PROPERTY(QString paneId READ paneId WRITE setPaneId NOTIFY paneIdChanged)
+    Q_PROPERTY(bool viewOnly READ viewOnly WRITE setViewOnly NOTIFY viewOnlyChanged)
+public:
+    explicit TerminalItem(QQuickItem* parent = nullptr);
+    ~TerminalItem() override;
+    Bridge* bridge() const { return bridge_; }
+    void setBridge(Bridge*);
+    QString paneId() const { return paneId_; }
+    void setPaneId(const QString&);
+    bool viewOnly() const { return viewOnly_; }
+    void setViewOnly(bool value) { viewOnly_ = value; emit viewOnlyChanged(); }
+    QVariantMap frame() const { return frame_; }
+    QSize cellSize() const { return cellSize_; }
+    bool cursorOn() const { return cursorOn_; }
+    QPair<int,int> selection() const {
+        const int cols = frame_.value("cols").toInt();
+        if (selectionStart_.x() < 0 || selectionStart_ == selectionEnd_) return {-1,-1};
+        int first = selectionStart_.y() * cols + selectionStart_.x(), last = selectionEnd_.y() * cols + selectionEnd_.x();
+        return first < last ? QPair<int,int>{first,last} : QPair<int,int>{last,first};
+    }
+    Q_INVOKABLE void copy();
+    Q_INVOKABLE void paste();
+signals:
+    void bridgeChanged();
+    void paneIdChanged();
+    void viewOnlyChanged();
+    void activated();
+protected:
+    QQuickRhiItemRenderer* createRenderer() override;
+    void geometryChange(const QRectF&, const QRectF&) override;
+    void keyPressEvent(QKeyEvent*) override;
+    void keyReleaseEvent(QKeyEvent*) override;
+    void inputMethodEvent(QInputMethodEvent*) override;
+    QVariant inputMethodQuery(Qt::InputMethodQuery) const override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
+private:
+    void receive(const QString&, const QVariantMap&);
+    void send(const QString&);
+    void sendKey(QKeyEvent*, int action);
+    QSet<int> pressed_;
+    void scheduleResize();
+    QPointer<Bridge> bridge_;
+    QString paneId_;
+    QVariantMap frame_;
+    QSize cellSize_{9, 19}, lastSize_;
+    bool viewOnly_ = false, cursorOn_ = true;
+    QTimer resizeTimer_, blinkTimer_;
+    QPoint selectionStart_{-1, -1}, selectionEnd_{-1, -1};
+};

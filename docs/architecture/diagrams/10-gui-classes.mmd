@@ -1,0 +1,65 @@
+classDiagram
+    direction TB
+    class QObject
+    class QQuickRhiItem
+    class QQuickRhiItemRenderer
+    class QAbstractNativeEventFilter
+    class Bridge {
+        -worker_
+        -commands_
+        -surfaces_
+        -cache_
+        +command(name, args, target)
+        +answer(id, choice, text, cancel)
+        +toggleQuick()
+        +addSurface(id)
+        +removeSurface(id)
+        +frameReceived(id, frame)
+        +stateChanged()
+    }
+    class TerminalItem {
+        -bridge_
+        -paneId_
+        -viewOnly_
+        -frame_
+        -resizeTimer_
+        +copy()
+        +paste()
+        #createRenderer()
+        #inputMethodEvent(event)
+    }
+    class TerminalRenderer {
+        -glyphs_
+        -atlas_
+        -rowVertices_
+        -vertices_
+        -texture_
+        -pipeline_
+        #synchronize(item)
+        #initialize(commandBuffer)
+        #render(commandBuffer)
+    }
+    class GlobalHotkey {
+        -action_
+        -registered_
+        +nativeEventFilter()
+        +registered() bool
+    }
+    class MainQml["Main.qml"] {
+        <<QML>>
+    }
+    class SessionViewQml["SessionView.qml"] {
+        <<QML>>
+    }
+    QObject <|-- Bridge
+    QObject <|-- GlobalHotkey
+    QAbstractNativeEventFilter <|-- GlobalHotkey
+    QQuickRhiItem <|-- TerminalItem
+    QQuickRhiItemRenderer <|-- TerminalRenderer
+    TerminalItem --> Bridge : QPointer, commands and frames
+    TerminalItem ..> TerminalRenderer : createRenderer
+    GlobalHotkey --> Bridge : callback toggles Quick
+    MainQml --> Bridge : controller properties
+    MainQml --> SessionViewQml : selected session / dashboard
+    SessionViewQml --> TerminalItem : TerminalSurface instances
+

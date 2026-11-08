@@ -1,0 +1,20 @@
+flowchart TD
+    fixtures["Unit and wire fixtures | event ring and CLI request schemas"]
+    integration["Python integration | real CLI and daemon"]
+    guiTest["Qt GUI driver and launcher smoke"]
+    hooks["Isolated hook installer / Node event fixtures"]
+    real["Actual PTYs and Ghostty state"]
+    gpu["Xvfb / SwiftShader QRhi | Linux"]
+    core["Recorded core suites | release 5/5, ASan + UBSan 5/5"]
+    native["Pending | native Windows and macOS"]
+    parity["Pending | upstream differential and real agents"]
+    perf["Pending | hardware performance, accessibility and soak"]
+    fixtures --> core
+    integration --> real --> core
+    hooks --> integration
+    guiTest --> integration
+    guiTest --> gpu
+    core -.->|"Next validation gate"| native
+    native -.-> parity
+    native -.-> perf
+

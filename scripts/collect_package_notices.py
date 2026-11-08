@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Collect unmodified dependency notices from the exact source versions used.
+
+Qt source archives are downloaded from Qt's official GitHub mirror. This is a
+packaging prerequisite, not an installation-time network operation.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import io
+import json
+from pathlib import Path, PurePosixPath
+import shutil
+import tarfile
+import urllib.request
+
+
+def license_name(name):
+    upper = PurePosixPath(name).name.upper()
+    return any(word in upper for word in ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE"))
+
+
+def download(url):
+    with urllib.request.urlopen(url, timeout=120) as response:
+        return response.read()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qt-version", default="6.8.3")
+    for name in ("ghostty", "json", "cli11", "uucode", "output"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    args = parser.parse_args()
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    manifests = []
+
+    def qt_notices(module):
+        url = f"https://codeload.github.com/qt/{module}/tar.gz/refs/tags/v{args.qt_version}"
+        data = download(url)
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            entries = {m.name: m for m in archive if m.isfile()}
+            wanted = {name for name in entries if license_name(name) or name.endswith("qt_attributions.json")}
+            # Some notices refer to copyright/license comments in a source file.
+            for name in list(wanted):
+                if not name.endswith("qt_attributions.json"):
+                    continue
+                try:
+                    info = json.load(archive.extractfile(entries[name]))
+                except (ValueError, UnicodeError):
+                    continue
+                for item in info if isinstance(info, list) else [info]:
+                    files = item.get("LicenseFiles", item.get("LicenseFile", []))
+                    if isinstance(files, str):
+                        files = files.split()
+                    for file in files:
+                        target = str(PurePosixPath(name).parent / file)
+                        if target in entries:
+                            wanted.add(target)
+            for name in sorted(wanted):
+                relative = PurePosixPath(name)
+                if relative.is_absolute() or ".." in relative.parts:
+                    raise ValueError("Unsafe archive member")
+                target = out / module / Path(*relative.parts[1:])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.extractfile(entries[name]).read())
+        return {"name": module, "version": args.qt_version, "source": url,
+                "source_sha256": hashlib.sha256(data).hexdigest(), "notice_files": len(wanted)}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        manifests.extend(pool.map(qt_notices, ("qtbase", "qtdeclarative", "qtwayland", "qtsvg")))
+    for name in ("ghostty", "json", "cli11", "uucode"):
+        source = getattr(args, name).resolve()
+        count = 0
+        for file in source.rglob("*"):
+            if file.is_file() and ".git" not in file.parts and license_name(file.name):
+                target = out / name / file.relative_to(source)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(file, target)
+                count += 1
+        if not count:
+            raise RuntimeError(f"No notices found for {name}")
+        manifests.append({"name": name, "notice_files": count})
+    url = "https://raw.githubusercontent.com/unicode-org/icu/release-73-2/icu4c/LICENSE"
+    data = download(url)
+    (out / "ICU-73.2-LICENSE.txt").write_bytes(data)
+    manifests.append({"name": "ICU", "version": "73.2", "license_source": url,
+                      "license_sha256": hashlib.sha256(data).hexdigest()})
+    (out / "sources.json").write_text(json.dumps(manifests, indent=2) + "\n")
+    print(f"Collected dependency notices in {out}")
+
+
+if __name__ == "__main__":
+    main()

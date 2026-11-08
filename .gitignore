@@ -1,0 +1,8 @@
+/build*/
+/vendor/
+/toolchain/
+*.zip
+__pycache__/
+/tools/diagrams/node_modules
+*.bundle
+.DS_Store

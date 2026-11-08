@@ -1,0 +1,170 @@
+#ifdef _WIN32
+#include "shellstead/pty_session.hpp"
+#include "shellstead/protocol.hpp"
+#include "windows_util.hpp"
+#include <algorithm>
+#include <cwchar>
+
+namespace shellstead {
+namespace {
+struct CaseInsensitive {
+    bool operator()(const std::wstring& a, const std::wstring& b) const { return _wcsicmp(a.c_str(), b.c_str()) < 0; }
+};
+struct PipePair { win::Handle host, conpty; };
+PipePair make_pipe(bool host_reads) {
+    const auto name = L"\\\\.\\pipe\\shellstead-" + win::wide(random_hex(16));
+    win::PrivateSecurity security;
+    PipePair pipe;
+    pipe.host.reset(CreateNamedPipeW(name.c_str(),
+        (host_reads ? PIPE_ACCESS_INBOUND : PIPE_ACCESS_OUTBOUND) | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1, 65536, 65536, 0, security.get()));
+    if (!pipe.host) throw win::error("CreateNamedPipe");
+    // ConPTY endpoints are synchronous. Only our host endpoints use OVERLAPPED.
+    pipe.conpty.reset(CreateFileW(name.c_str(), host_reads ? GENERIC_WRITE : GENERIC_READ,
+        0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!pipe.conpty) throw win::error("CreateFile(pipe)");
+    win::Handle connected(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!connected) throw win::error("CreateEvent");
+    OVERLAPPED ov{}; ov.hEvent = connected.get();
+    if (!ConnectNamedPipe(pipe.host.get(), &ov)) {
+        const auto error = GetLastError();
+        if (error == ERROR_IO_PENDING) {
+            DWORD transferred = 0;
+            if (!GetOverlappedResult(pipe.host.get(), &ov, &transferred, TRUE)) throw win::error("ConnectNamedPipe");
+        } else if (error != ERROR_PIPE_CONNECTED) throw win::error("ConnectNamedPipe");
+    }
+    return pipe;
+}
+
+class WindowsPty final : public IPtyProcess {
+public:
+    ~WindowsPty() override { stop(); }
+    void spawn(const SpawnOptions& opts, Output output, Exit exited) override {
+        if (pc_ || opts.argv.empty()) throw std::runtime_error("invalid or repeated PTY spawn");
+        auto input = make_pipe(false), output_pipe = make_pipe(true);
+        const COORD size{static_cast<SHORT>(opts.cols), static_cast<SHORT>(opts.rows)};
+        auto hr = CreatePseudoConsole(size, input.conpty.get(), output_pipe.conpty.get(), 0, &pc_);
+        if (FAILED(hr)) throw std::runtime_error("CreatePseudoConsole failed: " + std::to_string(hr));
+        in_ = std::move(input.host); out_ = std::move(output_pipe.host);
+        stop_read_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        stop_write_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!stop_read_ || !stop_write_) { stop(); throw win::error("CreateEvent"); }
+        try {
+            SIZE_T bytes = 0;
+            InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+            std::vector<unsigned char> buffer(bytes);
+            auto attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
+            if (!InitializeProcThreadAttributeList(attrs, 1, 0, &bytes)) throw win::error("InitializeProcThreadAttributeList");
+            struct AttributesGuard { LPPROC_THREAD_ATTRIBUTE_LIST p; ~AttributesGuard() { DeleteProcThreadAttributeList(p); } } guard{attrs};
+            if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pc_, sizeof(pc_), nullptr, nullptr))
+                throw win::error("UpdateProcThreadAttribute");
+            STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
+            std::wstring command;
+            for (const auto& arg : opts.argv) { if (!command.empty()) command += L' '; command += win::quote_argument(win::wide(arg)); }
+            std::map<std::wstring, std::wstring, CaseInsensitive> env;
+            auto block = GetEnvironmentStringsW();
+            if (!block) throw win::error("GetEnvironmentStrings");
+            for (const wchar_t* p = block; *p; p += std::wcslen(p) + 1) {
+                std::wstring entry(p); auto eq = entry.find(L'=', entry.front() == L'=' ? 1 : 0);
+                if (eq != std::wstring::npos) env[entry.substr(0, eq)] = entry.substr(eq + 1);
+            }
+            FreeEnvironmentStringsW(block);
+            for (const auto& [key, value] : opts.environment) env[win::wide(key)] = win::wide(value);
+            std::vector<wchar_t> environment;
+            for (const auto& [key, value] : env) {
+                auto entry = key + L"=" + value;
+                environment.insert(environment.end(), entry.begin(), entry.end()); environment.push_back(0);
+            }
+            environment.push_back(0);
+            auto directory = win::wide(opts.cwd);
+            job_.reset(CreateJobObjectW(nullptr, nullptr));
+            if (!job_) throw win::error("CreateJobObject");
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!SetInformationJobObject(job_.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+                throw win::error("SetInformationJobObject");
+            PROCESS_INFORMATION process{};
+            if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+                    environment.data(), directory.c_str(), &startup.StartupInfo, &process)) throw win::error("CreateProcessW");
+            process_.reset(process.hProcess); win::Handle main_thread(process.hThread);
+            if (!AssignProcessToJobObject(job_.get(), process_.get())) {
+                TerminateProcess(process_.get(), 1); throw win::error("AssignProcessToJobObject");
+            }
+            // Start draining BEFORE the child is resumed and keep draining during resize/close.
+            reader_ = std::thread([this, output = std::move(output)] {
+                win::Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+                if (!event) return;
+                char data[65536];
+                for (;;) {
+                    ResetEvent(event.get()); OVERLAPPED ov{}; ov.hEvent = event.get(); DWORD n = 0;
+                    BOOL ok = ReadFile(out_.get(), data, sizeof(data), &n, &ov);
+                    if (!ok && GetLastError() == ERROR_IO_PENDING) {
+                        HANDLE handles[] = {stop_read_.get(), event.get()};
+                        if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) {
+                            CancelIoEx(out_.get(), &ov); GetOverlappedResult(out_.get(), &ov, &n, TRUE); break;
+                        }
+                        ok = GetOverlappedResult(out_.get(), &ov, &n, FALSE);
+                    }
+                    if (!ok || n == 0) break;
+                    output({data, n});
+                }
+            });
+            // ConPTY output need not close when the initial child exits. Observe the process
+            // independently; do not wait for pipe EOF to report its exit.
+            waiter_ = std::thread([this, exited = std::move(exited)] {
+                if (WaitForSingleObject(process_.get(), INFINITE) == WAIT_OBJECT_0) {
+                    DWORD code = 0;
+                    if (GetExitCodeProcess(process_.get(), &code) && exited) exited(static_cast<int>(code));
+                }
+            });
+            if (ResumeThread(main_thread.get()) == static_cast<DWORD>(-1)) throw win::error("ResumeThread");
+            // input.conpty/output_pipe.conpty are now released; ConPTY holds its own references.
+        } catch (...) { stop(); throw; }
+    }
+    bool write(std::string_view bytes) override {
+        win::Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!event) return false;
+        while (!bytes.empty()) {
+            ResetEvent(event.get()); OVERLAPPED ov{}; ov.hEvent = event.get(); DWORD n = 0;
+            BOOL ok = WriteFile(in_.get(), bytes.data(), static_cast<DWORD>(std::min<std::size_t>(bytes.size(), 65536)), &n, &ov);
+            if (!ok && GetLastError() == ERROR_IO_PENDING) {
+                HANDLE handles[] = {stop_write_.get(), event.get()};
+                if (WaitForMultipleObjects(2, handles, FALSE, 5000) != WAIT_OBJECT_0 + 1) {
+                    CancelIoEx(in_.get(), &ov); GetOverlappedResult(in_.get(), &ov, &n, TRUE); return false;
+                }
+                ok = GetOverlappedResult(in_.get(), &ov, &n, FALSE);
+            }
+            if (!ok || n == 0) return false;
+            bytes.remove_prefix(n);
+        }
+        return true;
+    }
+    void resize(std::uint16_t cols, std::uint16_t rows) override {
+        if (FAILED(ResizePseudoConsole(pc_, {static_cast<SHORT>(cols), static_cast<SHORT>(rows)})))
+            throw std::runtime_error("ResizePseudoConsole failed");
+    }
+    void stop() noexcept override {
+        if (!pc_) return;
+        if (stop_write_) SetEvent(stop_write_.get());
+        if (in_) CancelIoEx(in_.get(), nullptr);
+        if (job_) TerminateJobObject(job_.get(), 1);
+        // Output reader remains alive: ClosePseudoConsole can synchronously flush output.
+        ClosePseudoConsole(pc_); pc_ = nullptr;
+        if (stop_read_) SetEvent(stop_read_.get());
+        if (out_) CancelIoEx(out_.get(), nullptr);
+        if (reader_.joinable()) reader_.join();
+        if (waiter_.joinable()) waiter_.join();
+        if (process_) WaitForSingleObject(process_.get(), 1000);
+        in_.reset(); out_.reset(); process_.reset(); job_.reset();
+    }
+private:
+    HPCON pc_ = nullptr;
+    win::Handle in_, out_, process_, job_, stop_read_, stop_write_;
+    std::thread reader_, waiter_;
+};
+}
+std::unique_ptr<IPtyProcess> make_pty_process() { return std::make_unique<WindowsPty>(); }
+}
+#endif

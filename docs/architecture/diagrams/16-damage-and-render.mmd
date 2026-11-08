@@ -1,0 +1,20 @@
+sequenceDiagram
+    participant P as PtySession
+    participant V as Ghostty VT
+    participant B as Bridge worker
+    participant I as TerminalItem / GUI thread
+    participant R as TerminalRenderer / render thread
+    P->>V: Feed output under VT mutex
+    B->>P: frame(since) via mux snapshot
+    P->>V: Update render state, inspect damaged rows
+    V-->>P: Cells, styles, colors and cursor
+    P->>P: Cache rows with revisions
+    P-->>B: Full grid or per-viewer delta
+    B-->>I: Queued immutable snapshot
+    I->>I: Merge row cache, request update
+    R->>I: synchronize while Qt protects GUI state
+    I-->>R: Frame, DPI, selection and dimensions
+    R->>R: Rasterize missing glyphs into atlas
+    R->>R: Upload atlas if dirty and changed vertex rows
+    R->>R: Submit QRhi draw commands and cursor
+

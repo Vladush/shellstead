@@ -1,0 +1,22 @@
+flowchart TD
+    subgraph account["OS user account | Trust boundary"]
+        gui["GUI client"]
+        cli["CLI / local agent"]
+        unix["AF_UNIX endpoint | ownership lock, private socket permissions"]
+        token[("Token file | private access, per launch")]
+        tcp["Optional 127.0.0.1 listener | token check"]
+        server["ControlServer | frame caps and read deadline"]
+        mux["MuxState | terminal control authority"]
+        shells["Owned PTYs and terminal contents"]
+        gui --> unix
+        cli --> unix
+        cli -->|"Reads token"| token
+        cli -->|"NDJSON plus token"| tcp
+        unix --> server
+        tcp --> server
+        server --> mux
+        mux --> shells
+    end
+    external["Other user / guest environment"]
+    external -.->|"No general remote listener, TCP requires reachability and token"| tcp
+

@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> Allocated: construct Ghostty state and PTY adapter
+    Allocated --> Spawning: spawn with argv, cwd and environment
+    Spawning --> Running: child starts, I/O workers active
+    Spawning --> Released: startup failure cleanup
+    Running --> Running: input, output, resize and snapshots
+    Running --> ExitedRetained: child exit reported
+    ExitedRetained --> ExitedRetained: text and frame read-back
+    Running --> Stopping: pane close / daemon shutdown
+    ExitedRetained --> Stopping: owner releases pane
+    Stopping --> Released: stop I/O, reap or terminate, free handles
+    Released --> [*]
+

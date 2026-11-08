@@ -1,0 +1,18 @@
+flowchart TD
+    subgraph linux["Linux workstation | User account"]
+        subgraph ui["Desktop session"]
+            gui["shellstead | Qt Quick / QRhi process"]
+            display["X11 or Wayland compositor | Vulkan / OpenGL driver"]
+        end
+        mux["shellstead-muxd | Detached process"]
+        ctl["shellsteadctl | Short-lived process"]
+        children["Shells and applications | forkpty children"]
+        state[("User-owned state directory | Socket, layout, lock, readiness, token")]
+        gui -->|"Qt windows and GPU commands"| display
+        gui -->|"AF_UNIX, optional explicit loopback TCP"| mux
+        ctl -->|"AF_UNIX, optional explicit loopback TCP"| mux
+        mux -->|"PTY master"| children
+        mux -->|"Private files"| state
+        gui -->|"Launch or reconnect"| mux
+    end
+

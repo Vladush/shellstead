@@ -1,0 +1,46 @@
+"""Run a real Qt/QRhi GUI twice against the same daemon. Requires a graphical session."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+from mux_integration import Host,eventually
+
+p=argparse.ArgumentParser();p.add_argument('--daemon',required=True);p.add_argument('--cli',required=True)
+p.add_argument('--driver',required=True);p.add_argument('--tcp-only',action='store_true');p.add_argument('--output',required=True)
+a=p.parse_args();out=Path(a.output).resolve();out.mkdir(parents=True,exist_ok=True)
+with tempfile.TemporaryDirectory(prefix='agx-gui-') as d:
+    host=Host(a.daemon,a.cli,d,a.tcp_only)
+    try:
+        sid=host.sessions()[0]['id']
+        # Populate the live dashboard and companion hierarchy before exercising QML.
+        host.command('session','rename','work / shell')
+        host.command('session','companion','new','--name','watcher','--no-select')
+        for i in range(8):
+            other=host.command('session','new','--name',f'agent {i+1}','--no-select')['result']['id']
+            host.command('session','status',['active','blocked','completed','idle'][i%4],'--target',other)
+            host.command('session','type',f'echo dashboard_{i+1}\n','--target',other)
+        if os.name!='nt':
+            host.command('session','type',"SURVIVOR=gui_restart; printf 'GUI_PID=%s\\n' \"$$\"\n")
+            pid=eventually(lambda:re.search(r'(?m)^GUI_PID=(\d+)\s*$',host.text())).group(1)
+        def gui(mode):
+            result=subprocess.run([str(Path(a.driver).resolve()),host.endpoint,str(host.token_path),str(out/mode),mode],
+                                  capture_output=True,text=True,timeout=60)
+            (out/(mode+'.log')).write_text(result.stdout+result.stderr)
+            assert result.returncode==0,(result.returncode,result.stdout,result.stderr)
+            assert 'QML' not in result.stderr and 'Cannot assign' not in result.stderr,result.stderr
+            print(result.stdout.strip())
+        gui('exercise')
+        assert host.process.poll() is None
+        # No GUI is alive now, but the daemon owns both shell and VT screen.
+        host.command('session','type','echo output_while_gui_closed\n','--pane','left')
+        eventually(lambda:re.search(r'(?m)^output_while_gui_closed\s*$',host.text(pane='left')))
+        gui('reconnect')
+        assert host.sessions()[0]['id']==sid
+        if os.name!='nt':
+            host.command('session','type',"printf 'LIVE=%s PID=%s\\n' \"$SURVIVOR\" \"$$\"\n",'--pane','left')
+            eventually(lambda:re.search(r'(?m)^LIVE=gui_restart PID='+pid+r'\s*$',host.text(pane='left')))
+        print('PASS: GUI restart preserves session ID, shell PID/variables and output produced while disconnected')
+    finally:host.stop()

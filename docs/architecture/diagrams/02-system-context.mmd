@@ -1,0 +1,17 @@
+flowchart TD
+    developer["Developer | Person"]
+    script["Automation script | External system"]
+    agent["Coding agent | External system"]
+    subgraph boundary["shellstead | Software system boundary"]
+        product["Native terminal and local control system | C++23, Qt, Python and JavaScript"]
+    end
+    child["Local shell or terminal application | External system"]
+    os["Operating system and desktop | External system"]
+    developer -->|"Keyboard, mouse, clipboard and prompt answers"| product
+    product -->|"Terminal screens, session tree and status glyphs"| developer
+    script -->|"CLI commands, NDJSON control requests"| product
+    agent -->|"Advisory lifecycle hooks via installed adapters"| product
+    product -->|"PTY input, process launch and resize"| child
+    child -->|"PTY output and exit status"| product
+    product -->|"Native windows, GPU, PTYs, private files and hotkeys"| os
+

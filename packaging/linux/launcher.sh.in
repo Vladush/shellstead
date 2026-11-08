@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+# Keep this private package's state separate from upstream agterm. Explicit
+# SHELLSTEAD_SOCKET / SHELLSTEAD_STATE_DIR and command-line options retain precedence.
+if [ -z "${SHELLSTEAD_SOCKET:-}${SHELLSTEAD_STATE_DIR:-}${AGTERM_SOCKET:-}${AGTERM_STATE_DIR:-}" ]; then
+    case "${XDG_STATE_HOME:-}" in
+        /*) SHELLSTEAD_STATE_DIR="$XDG_STATE_HOME/shellstead" ;;
+        *) SHELLSTEAD_STATE_DIR="${HOME:?HOME is not set}/.local/state/shellstead" ;;
+    esac
+    export SHELLSTEAD_STATE_DIR
+fi
+# Relative paths also let the package be tested after dpkg-deb --extract.
+shellstead_launcher_dir=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+exec "$shellstead_launcher_dir/../lib/shellstead/bin/@PROGRAM@" "$@"
