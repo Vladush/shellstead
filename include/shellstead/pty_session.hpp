@@ -1,5 +1,5 @@
 #pragma once
-#include "agterm/protocol.hpp"
+#include "shellstead/protocol.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -14,7 +14,7 @@
 #include <vector>
 #include <ghostty/vt.h>
 
-namespace agterm {
+namespace shellstead {
 struct SpawnOptions {
     // argv, not a shell command string. Explicitly invoke a shell for shell syntax.
     std::vector<std::string> argv;

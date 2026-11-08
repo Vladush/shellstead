@@ -12,7 +12,7 @@ independent and not maintained there. **Upstream-listed does not mean an officia
 | [jokius/rook](https://github.com/jokius/rook) | macOS Swift/AppKit/SwiftUI, libghostty | **`rookctl`** | Direct fork listed upstream; app, CLI, and environment renamed; the supplied `agtermctl` label is stale |
 | [ryuldashev/agx](https://github.com/ryuldashev/agx) | macOS agterm fork with connected-agent functionality | `agtermctl` plus **`agx`** | Community fork; README installs both control and agent-facing CLIs; not listed in the inspected upstream related-project list |
 
-## Consequences for agterm-x
+## Consequences for Shellstead
 
 1. Existing native Windows products substantially reduce the need to build an entire
    terminal merely to obtain an agent-oriented Windows workflow. They should be evaluated

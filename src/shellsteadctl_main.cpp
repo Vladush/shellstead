@@ -1,4 +1,4 @@
-#include "agterm/ipc.hpp"
+#include "shellstead/ipc.hpp"
 #include <CLI/CLI.hpp>
 #include <chrono>
 #include <csignal>
@@ -16,34 +16,34 @@ struct Options {
     bool json = false;
     void add(CLI::App* app, bool targeted = false, bool surface = false) {
         app->add_option("--socket", socket); app->add_flag("--json", json);
-        app->add_option("--token-file", token_file, "agterm-x TCP extension");
+        app->add_option("--token-file", token_file, "shellstead TCP extension");
         if (targeted) app->add_option("--target", target);
         app->add_option("--window", window);
         if (surface) { app->add_option("--pane", pane); app->add_option("--pane-id", pane_id); }
     }
-    agterm::Json args() const {
-        auto args = agterm::Json::object();
+    shellstead::Json args() const {
+        auto args = shellstead::Json::object();
         if (!window.empty()) args["window"] = window;
         if (!pane.empty()) args["pane"] = pane;
         if (!pane_id.empty()) args["paneID"] = pane_id;
         return args;
     }
-    std::pair<agterm::Json, std::string> send(agterm::Json request) const {
-        auto endpoint = socket.empty() ? agterm::default_socket() : socket;
+    std::pair<shellstead::Json, std::string> send(shellstead::Json request) const {
+        auto endpoint = socket.empty() ? shellstead::default_socket() : socket;
         auto token_path = token_file;
-        if (token_path.empty() && endpoint.starts_with("tcp://")) token_path = agterm::environment_value("AGTERM_TOKEN_FILE");
-        if (!token_path.empty()) request["token"] = agterm::read_token(token_path);
-        auto raw = agterm::rpc(endpoint, request);
-        auto response = agterm::Json::parse(raw);
+        if (token_path.empty() && endpoint.starts_with("tcp://")) token_path = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+        if (!token_path.empty()) request["token"] = shellstead::read_token(token_path);
+        auto raw = shellstead::rpc(endpoint, request);
+        auto response = shellstead::Json::parse(raw);
         if (!response.is_object() || !response.contains("ok") || !response["ok"].is_boolean()) throw std::runtime_error("invalid response envelope");
         return {std::move(response), std::move(raw)};
     }
 };
-int print_response(const Options& options, const agterm::Json& response, const std::string& raw) {
+int print_response(const Options& options, const shellstead::Json& response, const std::string& raw) {
     if (options.json) std::cout << raw << '\n';
     else if (!response.at("ok").get<bool>()) std::cerr << "error: " << response.value("error", "unknown error") << '\n';
     else {
-        const auto result = response.value("result", agterm::Json::object());
+        const auto result = response.value("result", shellstead::Json::object());
         if (result.contains("text")) std::cout << result.at("text").get<std::string>() << '\n';
         else if (result.contains("tree")) {
             for (const auto& workspace : result["tree"]["workspaces"]) {
@@ -59,7 +59,7 @@ int print_response(const Options& options, const agterm::Json& response, const s
 }
 int main(int argc, char** argv) {
     if (auto result = extended_cli(argc, argv)) return *result;
-    CLI::App app{"agterm-x control CLI: pinned upstream subset; see docs/compatibility.md"};
+    CLI::App app{"shellstead control CLI: pinned upstream subset; see docs/compatibility.md"};
     argv = app.ensure_utf8(argv);
     app.require_subcommand(1); Options options;
     std::string command, text, state, after, run;
@@ -85,14 +85,14 @@ int main(int argc, char** argv) {
     events->add_option("--kind", kinds); events->add_option("--limit", limit)->check(CLI::Range(1, 1000));
     events->callback([&] { command = "events.read"; });
     // Upstream has `events` streaming; `events read` is an explicit one-shot extension.
-    auto events_read = events->add_subcommand("read", "agterm-x: read one event batch"); options.add(events_read);
+    auto events_read = events->add_subcommand("read", "shellstead: read one event batch"); options.add(events_read);
     events_read->add_option("--run", run); events_read->add_option("--after", after);
     events_read->add_option("--kind", kinds); events_read->add_option("--limit", limit)->check(CLI::Range(1, 1000));
     events_read->callback([&] { command = "events.read"; one_read = true; });
     CLI11_PARSE(app, argc, argv);
     try {
         auto args = options.args();
-        agterm::Json request = {{"cmd", command}};
+        shellstead::Json request = {{"cmd", command}};
         if (command.starts_with("session.")) request["target"] = options.target;
         if (command == "session.type") {
             if (stdin_text) text.assign(std::istreambuf_iterator<char>(std::cin), {});
@@ -123,5 +123,5 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
         return 0;
-    } catch (const std::exception& error) { std::cerr << "agtermctl: " << error.what() << '\n'; return 1; }
+    } catch (const std::exception& error) { std::cerr << "shellsteadctl: " << error.what() << '\n'; return 1; }
 }

@@ -2,8 +2,8 @@ sequenceDiagram
     participant A as Agent process
     participant H as Installed adapter
     participant E as Reporter / emit.py
-    participant C as agtermctl
-    participant M as agterm-muxd
+    participant C as shellsteadctl
+    participant M as shellstead-muxd
     A->>H: Lifecycle / permission / completion event
     H->>H: Map event and session ownership
     H->>E: active / blocked / completed / idle

@@ -31,24 +31,24 @@ def main():
     commit = git("rev-parse", "HEAD").decode().strip()
     subprocess.run([sys.executable, str(ROOT / "scripts/build_architecture_docs.py"), "--check"], check=True)
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="agterm-x-export-") as temp:
+    with tempfile.TemporaryDirectory(prefix="shellstead-export-") as temp:
         temp = Path(temp)
-        bundle = temp / "agterm-x.bundle"
+        bundle = temp / "shellstead.bundle"
         git("bundle", "create", str(bundle), "refs/heads/main", "HEAD")
         git("bundle", "verify", str(bundle))
         checksum = hashlib.sha256(bundle.read_bytes()).hexdigest()
         count = len(git("ls-files", "-z").split(b"\0")) - 1
         delivery = {
-            "project": "agterm-x", "branch": "main", "commit": commit,
+            "project": "shellstead", "branch": "main", "commit": commit,
             "created_utc": datetime.now(timezone.utc).isoformat(),
             "tracked_files": count, "diagrams": 32,
             "bundle_sha256": checksum,
-            "requested_local_path": "/home/vlad/Projects/agterm-x",
+            "requested_local_path": "/home/vlad/Projects/shellstead",
             "remote": None,
-            "source_export": "agterm-x/",
+            "source_export": "shellstead/",
             "installation": "Extract this ZIP, then run bash install.sh on the intended machine."
         }
-        readme = f"""agterm-x — complete local Git handoff
+        readme = f"""shellstead — complete local Git handoff
 
 Commit: {commit}
 Branch: main
@@ -56,9 +56,9 @@ Tracked files: {count}
 Architecture diagrams: 32
 
 This archive contains:
-  agterm-x/                 browsable source and documentation export
-  agterm-x.bundle           complete main-branch Git history
-  agterm-x.bundle.sha256    bundle checksum
+  shellstead/                 browsable source and documentation export
+  shellstead.bundle           complete main-branch Git history
+  shellstead.bundle.sha256    bundle checksum
   install.sh                safe clone into a NEW directory
   DELIVERY.json             exact delivery metadata
 
@@ -66,29 +66,29 @@ On the intended Linux machine, after extraction:
   bash install.sh
 
 Default destination:
-  /home/vlad/Projects/agterm-x
+  /home/vlad/Projects/shellstead
 
 To choose another new absolute path:
-  bash install.sh /absolute/new/path/agterm-x
+  bash install.sh /absolute/new/path/shellstead
 
 The installer refuses an existing destination, verifies the checksum, clones the
 bundle, removes its temporary origin and checks Git object integrity. It does not
 build/install the terminal, configure agents or alter global Git identity.
 
-Open agterm-x/docs/architecture/atlas.html for all rendered diagrams, or inspect
-agterm-x/docs/remaining-work.md for release gaps. The source export has no .git;
+Open shellstead/docs/architecture/atlas.html for all rendered diagrams, or inspect
+shellstead/docs/remaining-work.md for release gaps. The source export has no .git;
 use the bundle/installer to obtain the actual repository and commit history.
 
 The requested path was created in the execution environment, not on an unmounted
 user computer. Run the installer locally to place it on that computer.
 """
-        source = zipfile.ZipFile(io.BytesIO(git("archive", "--format=zip", "--prefix=agterm-x/", "HEAD")))
+        source = zipfile.ZipFile(io.BytesIO(git("archive", "--format=zip", "--prefix=shellstead/", "HEAD")))
         staged = temp / output.name
         with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
             for info in source.infolist():
                 archive.writestr(info, source.read(info.filename))
-            archive.write(bundle, "agterm-x.bundle")
-            archive.writestr("agterm-x.bundle.sha256", checksum + "  agterm-x.bundle\n")
+            archive.write(bundle, "shellstead.bundle")
+            archive.writestr("shellstead.bundle.sha256", checksum + "  shellstead.bundle\n")
             archive.writestr("DELIVERY.json", json.dumps(delivery, indent=2) + "\n")
             archive.writestr("README-local.txt", readme)
             installer = zipfile.ZipInfo("install.sh")

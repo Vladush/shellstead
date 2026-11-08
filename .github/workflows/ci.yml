@@ -40,13 +40,13 @@ jobs:
       - name: Locate Zig
         shell: bash
         run: |
-          python -c 'import os, pathlib, ziglang; p=pathlib.Path(ziglang.__file__).parent / ("zig.exe" if os.name == "nt" else "zig"); open(os.environ["GITHUB_ENV"], "a").write("AGTERM_ZIG=" + str(p) + "\n")'
+          python -c 'import os, pathlib, ziglang; p=pathlib.Path(ziglang.__file__).parent / ("zig.exe" if os.name == "nt" else "zig"); open(os.environ["GITHUB_ENV"], "a").write("SHELLSTEAD_ZIG=" + str(p) + "\n")'
       - name: Prefetch pinned dependencies
         shell: bash
-        run: python scripts/prefetch_ghostty.py --zig "$AGTERM_ZIG"
+        run: python scripts/prefetch_ghostty.py --zig "$SHELLSTEAD_ZIG"
       - name: Configure
         shell: bash
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAGTERM_BUILD_GUI=ON -DZIG_EXECUTABLE="$AGTERM_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}"
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}"
       - name: Build
         run: cmake --build build --config Release --parallel 2
       - name: Test native AF_UNIX, TCP, PTYs, daemon and hook fixtures
@@ -58,8 +58,8 @@ jobs:
           QSG_RHI_BACKEND: opengl
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
-          xvfb-run -a python tests/gui_smoke.py --daemon build/agterm-muxd --cli build/agtermctl --driver build/gui-driver --output build/gui-results
-          xvfb-run -a python tests/launcher_smoke.py --app build/agterm --cli build/agtermctl --output build/gui-results
+          xvfb-run -a python tests/gui_smoke.py --daemon build/shellstead-muxd --cli build/shellsteadctl --driver build/gui-driver --output build/gui-results
+          xvfb-run -a python tests/launcher_smoke.py --app build/shellstead --cli build/shellsteadctl --output build/gui-results
       - name: Upload diagnostic GUI artifacts
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4

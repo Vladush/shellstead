@@ -2,7 +2,7 @@
 
 Reviewed 2026-11-08 against prototype 0.4.1 and its local Linux package.
 Milestones 1–4 have working implementations, but their original release-level goals
-are not fully met. The largest remaining gap is **100% agterm CLI/wire parity**;
+are not fully met. The largest remaining gap is **100% shellstead CLI/wire parity**;
 the implementation deliberately documents a smaller supported surface.
 
 ## Milestone assessment
@@ -26,7 +26,7 @@ percentages or time estimates.
 
 | ID | Priority | Work and concrete acceptance condition | Main source / current evidence |
 |---|---|---|---|
-| R01 | P0 | Pin an upstream compatibility target; inventory every command, flag, response, event and exit code. Run original upstream clients and independent fixtures against both servers, normalizing only volatile IDs/times. Every mismatch must be fixed or explicitly excluded from a revised product contract. | [Compatibility](compatibility.md); [CLI](../src/agtermctl_main.cpp); [extended CLI](../src/cli_extended.cpp); 13 wire fixtures are a subset |
+| R01 | P0 | Pin an upstream compatibility target; inventory every command, flag, response, event and exit code. Run original upstream clients and independent fixtures against both servers, normalizing only volatile IDs/times. Every mismatch must be fixed or explicitly excluded from a revised product contract. | [Compatibility](compatibility.md); [CLI](../src/shellsteadctl_main.cpp); [extended CLI](../src/cli_extended.cpp); 13 wire fixtures are a subset |
 | R02 | P0 | Build and execute on native Windows 11 with MSVC and the matching Qt SDK. Test continuous ConPTY output during resize/close, Unicode argv/environment, descendant cleanup, AF_UNIX ownership/ACLs, Direct3D and global shortcut focus. Repeatable logs and no deadlocks or orphan processes are required. | [Windows PTY](../src/pty_windows.cpp); cross-compilation/linking passed, native runtime not run |
 | R03 | P0 | Build and execute on macOS with a matching Qt SDK. Exercise forkpty, Metal, Carbon shortcut registration/collision, keyboard modifiers, IME and multi-monitor scale changes. Record actual architecture/OS/toolchain and test results. | [POSIX PTY](../src/pty_posix.cpp); [hotkeys](../src/gui/hotkey.cpp); native macOS not run |
 | R04 | P0 | Execute Linux AF_UNIX tests and real-desktop input/render checks on Debian/Ubuntu; retain reproducible source builds as an equally supported delivery path. Verify X11 and Wayland behavior separately. | Linux TCP-only suites and software Vulkan GUI passed; native AF_UNIX and physical desktop tests remain |
@@ -51,7 +51,7 @@ corrected during implementation. Do not reintroduce them while extending the hos
   wire arguments are not yet uniformly rejected when unsupported.
 - Implement or explicitly renegotiate upstream remote-overlay streaming/handshake,
   HTML/HUD overlays and the full picker/prompt choice/style/follow semantics.
-  The current second agterm-x.wait RPC is a project extension.
+  The current second shellstead.wait RPC is a project extension.
 - Check target parsing, default windows/workspaces, status/notification behavior,
   lifecycle events, human tree formatting, root help and failure exit codes.
   The four-state status model is not upstream's complete automatic status system.

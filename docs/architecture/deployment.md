@@ -17,11 +17,11 @@ Linux runs separate GUI, daemon and CLI processes under one user. Debian/Ubuntu 
 flowchart TD
     subgraph linux["Linux workstation | User account"]
         subgraph ui["Desktop session"]
-            gui["agterm | Qt Quick / QRhi process"]
+            gui["shellstead | Qt Quick / QRhi process"]
             display["X11 or Wayland compositor | Vulkan / OpenGL driver"]
         end
-        mux["agterm-muxd | Detached process"]
-        ctl["agtermctl | Short-lived process"]
+        mux["shellstead-muxd | Detached process"]
+        ctl["shellsteadctl | Short-lived process"]
         children["Shells and applications | forkpty children"]
         state[("User-owned state directory | Socket, layout, lock, readiness, token")]
         gui -->|"Qt windows and GPU commands"| display
@@ -50,9 +50,9 @@ The Windows design uses native AF_UNIX for Windows clients and an optional authe
 ```mermaid
 flowchart TD
     subgraph win["Windows 11 host | User account"]
-        gui["agterm.exe | Qt Quick, selectable Direct3D backend"]
-        ctl["agtermctl.exe | Native AF_UNIX client"]
-        mux["agterm-muxd.exe | AF_UNIX and optional 127.0.0.1 listener"]
+        gui["shellstead.exe | Qt Quick, selectable Direct3D backend"]
+        ctl["shellsteadctl.exe | Native AF_UNIX client"]
+        mux["shellstead-muxd.exe | AF_UNIX and optional 127.0.0.1 listener"]
         conpty["ConPTY and Job Object | Native process ownership"]
         child["cmd.exe / user-selected shell / applications"]
         files[("Private state files | Default under LOCALAPPDATA")]
@@ -63,7 +63,7 @@ flowchart TD
         mux -->|"Token, layout, readiness and lock"| files
     end
     subgraph guest["Optional WSL2 guest"]
-        wsl["Linux agtermctl | TCP token client"]
+        wsl["Linux shellsteadctl | TCP token client"]
     end
     wsl -.->|"Conditional localhost reachability, token-authenticated NDJSON"| mux
     wsl -.->|"Read permitted token path through mounted Windows filesystem"| files
@@ -86,10 +86,10 @@ The macOS topology mirrors Linux process separation, using forkpty, Qt's native 
 ```mermaid
 flowchart TD
     subgraph mac["macOS workstation | User account"]
-        gui["agterm | Qt Quick process"]
+        gui["shellstead | Qt Quick process"]
         native["Native desktop | Qt platform integration, Metal, Carbon hotkey"]
-        mux["agterm-muxd | Detached process"]
-        ctl["agtermctl | Short-lived CLI"]
+        mux["shellstead-muxd | Detached process"]
+        ctl["shellsteadctl | Short-lived CLI"]
         child["Login-independent interactive shell | forkpty child"]
         files[("User state directory | Socket, layout, lock and readiness")]
         gui -->|"Window, rendering and hotkey APIs"| native

@@ -1,15 +1,15 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=agterm-x
+Name=Shellstead
 GenericName=Terminal Emulator
 GenericName[de]=Terminal-Emulator
 Comment=Terminal with workspaces, splits and persistent sessions
 Comment[de]=Terminal mit Arbeitsbereichen, geteilten Ansichten und dauerhaften Sitzungen
-Exec=agterm-x
-Icon=local.agtermx.AgtermX
+Exec=shellstead
+Icon=local.shellstead.Shellstead
 Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=terminal;shell;console;workspace;agent;
 StartupNotify=true
-StartupWMClass=agterm-x
+StartupWMClass=shellstead

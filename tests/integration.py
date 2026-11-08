@@ -32,7 +32,7 @@ def eventually(check, timeout=10):
 
 with tempfile.TemporaryDirectory(prefix='agx-') as directory:
     root = Path(directory)
-    endpoint, token_file = root / 'agterm.sock', root / 'agterm.token'
+    endpoint, token_file = root / 'shellstead.sock', root / 'shellstead.token'
     cwd = root / 'working ä directory'; cwd.mkdir()
     program = [os.environ.get('COMSPEC', 'cmd.exe'), '/D', '/Q'] if os.name == 'nt' else ['/bin/sh', '-i']
     stderr = (root / 'host.stderr').open('w+', encoding='utf-8')
@@ -94,12 +94,12 @@ with tempfile.TemporaryDirectory(prefix='agx-') as directory:
         assert tcp_cli.returncode == 0, tcp_cli.stderr
 
         # Only a standalone output line passes, not the echoed command at the shell prompt.
-        type_text('echo hello_agterm\n')
-        eventually(lambda: re.search(r'(?m)^hello_agterm\s*$', text()))
+        type_text('echo hello_shellstead\n')
+        eventually(lambda: re.search(r'(?m)^hello_shellstead\s*$', text()))
         if os.name == 'nt':
-            type_text('echo %AGTERM_SOCKET%\n')
+            type_text('echo %SHELLSTEAD_SOCKET%\n')
         else:
-            type_text('printf "socket=<%s>\\n" "$AGTERM_SOCKET"\n')
+            type_text('printf "socket=<%s>\\n" "$SHELLSTEAD_SOCKET"\n')
         eventually(lambda: cli_endpoint in text())
         if os.name != 'nt':
             type_text("printf '\\033[31mcolor_\\033[0mokay\\n'\n")
@@ -131,7 +131,7 @@ with tempfile.TemporaryDirectory(prefix='agx-') as directory:
             bad = subprocess.run([cli, *arguments], capture_output=True, timeout=5)
             assert bad.returncode != 0, arguments
 
-        env = dict(os.environ, AGTERM_SOCKET=cli_endpoint, AGTERM_TOKEN_FILE=str(token_file))
+        env = dict(os.environ, SHELLSTEAD_SOCKET=cli_endpoint, SHELLSTEAD_TOKEN_FILE=str(token_file))
         implicit = subprocess.run([cli, 'tree', '--json'], env=env, capture_output=True, text=True, timeout=5)
         assert implicit.returncode == 0
         second = subprocess.run([host, *mode, '--tcp-port', '0', '--socket', str(endpoint), '--', *program], capture_output=True, timeout=10)
@@ -145,7 +145,7 @@ with tempfile.TemporaryDirectory(prefix='agx-') as directory:
         if os.name != 'nt':
             type_text("i=0; while [ $i -lt 500 ]; do printf 'scroll_%04d_abcdefghijklmnopqrstuvwxyz\\n' $i; i=$((i+1)); done\n")
             for width in (90, 70, 100, 80):
-                assert request({'cmd': 'agterm-x.resize', 'args': {'cols': width, 'rows': 24}})['ok']
+                assert request({'cmd': 'shellstead.resize', 'args': {'cols': width, 'rows': 24}})['ok']
             eventually(lambda: 'scroll_0499_' in text(True))
             assert 'scroll_0000_' in text(True)
             assert 'scroll_0000_' not in text()
@@ -167,7 +167,7 @@ with tempfile.TemporaryDirectory(prefix='agx-') as directory:
         # A stalled frame must not stall shutdown or leave detached worker threads alive.
         stalled = socket.create_connection(('127.0.0.1', port), timeout=5)
         stalled.sendall(b'{')
-        assert request({'cmd': 'agterm-x.shutdown'})['ok']
+        assert request({'cmd': 'shellstead.shutdown'})['ok']
         proc.wait(timeout=10); stalled.close()
         assert proc.returncode == 0
         transport = 'TCP only (AF_UNIX not exercised)' if opts.tcp_only else 'AF_UNIX + TCP'
@@ -181,7 +181,7 @@ with tempfile.TemporaryDirectory(prefix='agx-') as directory:
         if proc.poll() is None:
             try:
                 if port is not None:
-                    request({'cmd': 'agterm-x.shutdown'})
+                    request({'cmd': 'shellstead.shutdown'})
                 proc.wait(timeout=10)
             except Exception:
                 proc.kill(); proc.wait(timeout=5)

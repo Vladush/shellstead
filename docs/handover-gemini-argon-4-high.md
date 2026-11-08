@@ -1,3 +1,35 @@
+# Engineering handover — Shellstead 0.5.0
+
+Continue from `shellstead-repository.zip`, which contains the complete Git history,
+source, tests, CI and architecture atlas. Import it with `bash install.sh` into a
+new directory (default `/home/vlad/Projects/shellstead`). No external remote exists.
+The four original commits remain unchanged; the rebrand is a new commit. Read
+`DELIVERY.json` for the exact exported revision.
+
+The rename is complete across executables, C++ namespace/headers, QML, build flags,
+package/desktop assets, hooks and current documentation. Primary interfaces are
+`shellstead`, `shellsteadctl` and `SHELLSTEAD_*`; legacy executable/environment
+aliases remain. Servers accept both extension RPC prefixes, and clients keep the
+established wire spelling. See [migration and compatibility](rebrand-0.5.0.md).
+
+Start with [README](../README.md), [compatibility](compatibility.md),
+[validation](validation.md), and [remaining work](remaining-work.md). Release build,
+six CTests, original 0.4.1 regressions, GUI/launcher/package checks and the 32-diagram
+atlas checks passed in the available Linux runner. Native Kubuntu/Discover,
+Wayland, AF_UNIX, Windows and macOS verification remain open. The package was tested
+by extraction; it was not installed on the user's computer.
+
+The next development priorities remain the pinned upstream compatibility inventory
+and native-platform validation (R01–R04). Preserve process ownership in the daemon,
+independent event/frame cursors, and the distinction between live reconnect and
+fresh-shell layout restore. Do not claim full parity or hardware performance.
+
+The following historical handover preserves the broader design, provenance and
+known gaps. Its 0.4.1 executable/package names, workspace path and old continuation
+status are superseded by the section above. Source links point to current files.
+
+---
+
 # Engineering handover — Gemini Argon 4 High
 
 **Project:** agterm-x\
@@ -38,7 +70,7 @@ the new daemon. Removal leaves user state intact. No apt update repository exist
 Continue from [Linux installation](installation-linux.md),
 [package recipe](../scripts/package_linux.py),
 [dependency notices collector](../scripts/collect_package_notices.py),
-[desktop assets](../packaging/linux/local.agtermx.AgtermX.desktop),
+[desktop assets](../packaging/linux/local.shellstead.Shellstead.desktop),
 [dependency map](../packaging/linux/system-libraries.json), and
 [package regression](../tests/package_smoke.py).
 
@@ -200,10 +232,10 @@ Core invariants:
 
 | Source | Main implementation |
 |---|---|
-| [protocol.hpp](../include/agterm/protocol.hpp) | Json alias, success/failure envelopes, limits and EventRingBuffer |
-| [ipc.hpp](../include/agterm/ipc.hpp) | ServerOptions, ControlReply, ControlServer and rpc |
-| [mux.hpp](../include/agterm/mux.hpp) | MuxOptions and MuxState interface |
-| [pty_session.hpp](../include/agterm/pty_session.hpp) | SpawnOptions, IPtyProcess and PtySession |
+| [protocol.hpp](../include/shellstead/protocol.hpp) | Json alias, success/failure envelopes, limits and EventRingBuffer |
+| [ipc.hpp](../include/shellstead/ipc.hpp) | ServerOptions, ControlReply, ControlServer and rpc |
+| [mux.hpp](../include/shellstead/mux.hpp) | MuxOptions and MuxState interface |
+| [pty_session.hpp](../include/shellstead/pty_session.hpp) | SpawnOptions, IPtyProcess and PtySession |
 | [ipc_server.cpp](../src/ipc_server.cpp) | Socket ownership, accept loop, worker pool, framing, authentication and deferred waits |
 | [platform.cpp](../src/platform.cpp) | UTF-8 filesystem helpers, environment lookup, endpoint resolution, random IDs and private files |
 | [mux.cpp](../src/mux.cpp) | Windows/workspaces/sessions/panes/jobs/leases, dispatch, targeting, layout and tick |
@@ -214,7 +246,7 @@ Core invariants:
 | [pty_windows.cpp](../src/pty_windows.cpp) | ConPTY, overlapped host pipes, Job Object, Unicode launch and cleanup |
 | [windows_util.hpp](../src/windows_util.hpp) | Windows handles, private security descriptors and string/error helpers |
 | [muxd_main.cpp](../src/muxd_main.cpp) | Daemon startup, readiness, 20 ms lifecycle tick and shutdown |
-| [agtermctl_main.cpp](../src/agtermctl_main.cpp) | Basic commands and event polling |
+| [agtermctl_main.cpp](../src/shellsteadctl_main.cpp) | Basic commands and event polling |
 | [cli_extended.cpp](../src/cli_extended.cpp) | Session creation, surfaces, interactive jobs and extended commands |
 | [GUI main](../src/gui/main.cpp) | Daemon probe/launch, QML registration, new native windows and hotkey setup |
 | [Bridge](../src/gui/bridge.cpp) | Network worker, command queue, viewer attach/snapshot and GUI cache |

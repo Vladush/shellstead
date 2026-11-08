@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Distributed as install.sh beside agterm-x.bundle in the portable handoff.
+# Distributed as install.sh beside shellstead.bundle in the portable handoff.
 set -euo pipefail
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-destination="${1:-/home/vlad/Projects/agterm-x}"
-bundle="${2:-$script_dir/agterm-x.bundle}"
+destination="${1:-/home/vlad/Projects/shellstead}"
+bundle="${2:-$script_dir/shellstead.bundle}"
 
 if [[ "$destination" != /* ]]; then
     printf '%s\n' 'Destination must be an absolute path.' >&2

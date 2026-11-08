@@ -15,11 +15,11 @@ The GUI first probes an endpoint. A missing local daemon can be launched; an exi
 
 ```mermaid
 flowchart TD
-    launch["Start agterm"]
+    launch["Start shellstead"]
     resolve["Resolve endpoint and optional token / readiness file"]
     probe{"tree request succeeds?"}
     allowed{"Local path and launch allowed?"}
-    spawn["Start sibling agterm-muxd detached"]
+    spawn["Start sibling shellstead-muxd detached"]
     restore{"Saved layout exists?"}
     mode{"Explicit daemon restore mode?"}
     fresh["Create default workspace and shell"]
@@ -126,7 +126,7 @@ The open RPC returns a job ID. A second RPC waits on the job promise while norma
 
 ```mermaid
 sequenceDiagram
-    participant C as agtermctl
+    participant C as shellsteadctl
     participant S as ControlServer worker
     participant M as MuxState / Job
     participant G as GUI / Bridge
@@ -231,7 +231,7 @@ sequenceDiagram
 - Filters still advance over nonmatching events; a full page stops at its final matching event. Reads never remove ring entries.
 - A wrong run, expired cursor or future cursor returns ok:false plus a fresh anchor under result.events. Callers must decide how to recover from a gap.
 
-**Source:** [include/agterm/protocol.hpp](../../include/agterm/protocol.hpp), [tests/event_ring.cpp](../../tests/event_ring.cpp), [src/agtermctl_main.cpp](../../src/agtermctl_main.cpp), [docs/compatibility.md](../../docs/compatibility.md)
+**Source:** [include/shellstead/protocol.hpp](../../include/shellstead/protocol.hpp), [tests/event_ring.cpp](../../tests/event_ring.cpp), [src/shellsteadctl_main.cpp](../../src/shellsteadctl_main.cpp), [docs/compatibility.md](../../docs/compatibility.md)
 
 ## 20. Live daemon reconnect
 
@@ -244,7 +244,7 @@ Mode 3 is process separation: closing and reopening GUI clients does not transfe
 ```mermaid
 sequenceDiagram
     participant O as Original GUI
-    participant M as agterm-muxd
+    participant M as shellstead-muxd
     participant S as Shell / PTY
     participant N as New GUI
     O->>M: attach and snapshot
@@ -280,8 +280,8 @@ sequenceDiagram
     participant A as Agent process
     participant H as Installed adapter
     participant E as Reporter / emit.py
-    participant C as agtermctl
-    participant M as agterm-muxd
+    participant C as shellsteadctl
+    participant M as shellstead-muxd
     A->>H: Lifecycle / permission / completion event
     H->>H: Map event and session ownership
     H->>E: active / blocked / completed / idle
@@ -294,7 +294,7 @@ sequenceDiagram
     Note over M: Next GUI snapshot changes sidebar glyph
 ```
 
-- The child environment supplies AGTERM_SESSION_ID, AGTERM_PANE_ID and the endpoint. emit.py passes explicit session/pane targets to avoid relying on whichever GUI session is selected.
+- The child environment supplies SHELLSTEAD_SESSION_ID, SHELLSTEAD_PANE_ID and the endpoint. emit.py passes explicit session/pane targets to avoid relying on whichever GUI session is selected.
 - The emitter has a two-second subprocess timeout, no stdin consumption and suppressed output/errors. Agent prompts and tool payloads are not retained.
 - The fixture tests exercise this path against the real CLI/daemon. They do not establish behavior for every installed version of all four agent products.
 
@@ -376,7 +376,7 @@ Daemon shutdown stops request handling before releasing model and PTY ownership.
 
 ```mermaid
 sequenceDiagram
-    participant C as agtermctl
+    participant C as shellsteadctl
     participant S as ControlServer
     participant M as Daemon main / MuxState
     participant P as PtySession / platform adapter
@@ -406,20 +406,23 @@ sequenceDiagram
 
 **Control flow**
 
-The implementation preserves an upstream state-directory fallback and adds the handoff's AGTERM_SOCKET override and authenticated loopback option.
+The implementation supports both Shellstead and legacy environment families and authenticated loopback option.
 
 [Editable Mermaid](diagrams/32-endpoint-resolution.mmd) · [Rendered SVG](rendered/32-endpoint-resolution.svg)
 
 ```mermaid
 flowchart TD
     flag{"Explicit --socket?"}
-    env{"AGTERM_SOCKET set?"}
-    state{"AGTERM_STATE_DIR set?"}
+    env{"SHELLSTEAD_SOCKET set?"}
+    state{"SHELLSTEAD_STATE_DIR set?"}
+    legacyEnv{"AGTERM_SOCKET set?"}
+    legacyState{"AGTERM_STATE_DIR set?"}
+    legacyPath["Use legacy directory / agterm.sock"]
     os["OS runtime default | Windows, Linux or macOS"]
-    statePath["Use state directory / agterm.sock"]
+    statePath["Use state directory / shellstead.sock"]
     endpoint["Resolved endpoint"]
     kind{"Starts with tcp://127.0.0.1:PORT?"}
-    token["Read --token-file or AGTERM_TOKEN_FILE"]
+    token["Token file: flag, SHELLSTEAD, then AGTERM"]
     unix["Connect AF_UNIX"]
     tcp["Connect IPv4 loopback, include token"]
     frame["Send one bounded NDJSON request"]
@@ -429,15 +432,19 @@ flowchart TD
     env -->|"Yes"| endpoint
     env -->|"No"| state
     state -->|"Yes"| statePath --> endpoint
-    state -->|"No"| os --> endpoint
+    state -->|"No"| legacyEnv
+    legacyEnv -->|"Yes"| endpoint
+    legacyEnv -->|"No"| legacyState
+    legacyState -->|"Yes"| legacyPath --> endpoint
+    legacyState -->|"No"| os --> endpoint
     endpoint --> kind
     kind -->|"Yes"| token --> tcp --> frame
     kind -->|"No"| unix --> frame
     frame --> response
 ```
 
-- Order is explicit --socket, AGTERM_SOCKET, AGTERM_STATE_DIR/agterm.sock, then the OS default. The extra AGTERM_STATE_DIR step corrects the starter handoff.
-- Linux without XDG_RUNTIME_DIR uses /tmp/agterm-UID/agterm.sock. macOS without HOME uses /tmp/agterm/agterm.sock. Windows requires LOCALAPPDATA or an explicit path.
+- Order is --socket, SHELLSTEAD_SOCKET, SHELLSTEAD_STATE_DIR/shellstead.sock, AGTERM_SOCKET, AGTERM_STATE_DIR/agterm.sock, then the OS default.
+- Linux without XDG_RUNTIME_DIR uses /tmp/shellstead-UID/shellstead.sock. macOS without HOME uses /tmp/shellstead/shellstead.sock. Windows requires LOCALAPPDATA or an explicit path.
 - The server accepts a single bounded frame, sends one response and closes; only deferred waits keep the response pending. Upstream remote-overlay streaming is not implemented.
 
-**Source:** [src/platform.cpp](../../src/platform.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/agtermctl_main.cpp](../../src/agtermctl_main.cpp), [src/cli_extended.cpp](../../src/cli_extended.cpp), [docs/compatibility.md](../../docs/compatibility.md)
+**Source:** [src/platform.cpp](../../src/platform.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/shellsteadctl_main.cpp](../../src/shellsteadctl_main.cpp), [src/cli_extended.cpp](../../src/cli_extended.cpp), [docs/compatibility.md](../../docs/compatibility.md)

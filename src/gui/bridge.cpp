@@ -1,9 +1,9 @@
 #include "bridge.hpp"
-#include "agterm/ipc.hpp"
+#include "shellstead/ipc.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 
-using agterm::Json;
+using shellstead::Json;
 namespace {
 QVariantMap variant(const Json& j) { return QJsonDocument::fromJson(QByteArray::fromStdString(j.dump())).object().toVariantMap(); }
 Json json(const QVariantMap& value) { return Json::parse(QJsonDocument(QJsonObject::fromVariantMap(value)).toJson().toStdString()); }
@@ -34,7 +34,7 @@ void Bridge::loop(std::stop_token stop) {
         if (!request.contains("args")) request["args"] = Json::object();
         if (!window_.empty()) request["args"]["window"] = window_;
         if (!token_.empty()) request["token"] = token_;
-        auto result = Json::parse(agterm::rpc(endpoint_, request));
+        auto result = Json::parse(shellstead::rpc(endpoint_, request));
         if (!result.value("ok", false)) throw std::runtime_error(result.value("error", "request failed"));
         return result;
     };

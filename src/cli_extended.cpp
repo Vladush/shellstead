@@ -1,4 +1,4 @@
-#include "agterm/ipc.hpp"
+#include "shellstead/ipc.hpp"
 #include <CLI/CLI.hpp>
 #include <iostream>
 #include <iterator>
@@ -11,7 +11,7 @@ std::optional<int> extended_cli(int argc, char** argv) {
     const std::set<std::string> domains{"workspace", "window", "quick", "overlay", "pick", "ask", "daemon"};
     const std::set<std::string> verbs{"new", "select", "rename", "close", "split", "scratch", "focus", "resize", "overlay", "companion"};
     if (!domains.contains(domain) && !(domain == "session" && argc > 2 && verbs.contains(argv[2]))) return {};
-    CLI::App app{"agterm-x session and interactive control"}; argv = app.ensure_utf8(argv);
+    CLI::App app{"shellstead session and interactive control"}; argv = app.ensure_utf8(argv);
     std::string command, socket, token_file, target = "active", window, name, cwd, launch, workspace, parent;
     std::string mode = "toggle", axis, pane, title, message, input, value, placeholder, prompt, query, id, text;
     std::vector<std::string> buttons;
@@ -85,7 +85,7 @@ std::optional<int> extended_cli(int argc, char** argv) {
     app.require_subcommand(1);
     try { app.parse(argc, argv); } catch (const CLI::ParseError& error) { return app.exit(error); }
     try {
-        agterm::Json args = agterm::Json::object();
+        shellstead::Json args = shellstead::Json::object();
         if (!window.empty()) args["window"] = window;
         if (!name.empty()) args["name"] = name;
         if (!cwd.empty()) args["cwd"] = cwd;
@@ -103,9 +103,9 @@ std::optional<int> extended_cli(int argc, char** argv) {
         if (command == "pick.open") {
             const std::string data{std::istreambuf_iterator<char>(std::cin), {}};
             auto first = data.find_first_not_of(" \t\n\r");
-            if (first != std::string::npos && data[first] == '[') args["items"] = agterm::Json::parse(data);
+            if (first != std::string::npos && data[first] == '[') args["items"] = shellstead::Json::parse(data);
             else {
-                args["items"] = agterm::Json::array(); std::istringstream stream(data); std::string line;
+                args["items"] = shellstead::Json::array(); std::istringstream stream(data); std::string line;
                 while (std::getline(stream, line)) { if (!line.empty() && line.back() == '\r') line.pop_back();
                     if (line.find_first_not_of(" \t") != std::string::npos) args["items"].push_back({{"id", line}, {"label", line}}); }
             }
@@ -118,18 +118,18 @@ std::optional<int> extended_cli(int argc, char** argv) {
             if (!message.empty()) args["message"] = message;
             if (!input.empty()) { args["input"] = input; args["value"] = value; args["placeholder"] = placeholder; }
             if (!buttons.empty()) {
-                args["buttons"] = agterm::Json::array();
+                args["buttons"] = shellstead::Json::array();
                 for (auto& button : buttons) { const auto eq = button.find('='); args["buttons"].push_back({{"id", button.substr(0, eq)}, {"label", eq == std::string::npos ? button : button.substr(eq + 1)}}); }
             }
         }
-        if (socket.empty()) socket = agterm::default_socket();
-        if (token_file.empty() && socket.starts_with("tcp://")) token_file = agterm::environment_value("AGTERM_TOKEN_FILE");
-        std::string token = token_file.empty() ? "" : agterm::read_token(token_file);
-        auto send = [&](agterm::Json request, int timeout = 5) {
+        if (socket.empty()) socket = shellstead::default_socket();
+        if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+        std::string token = token_file.empty() ? "" : shellstead::read_token(token_file);
+        auto send = [&](shellstead::Json request, int timeout = 5) {
             if (!token.empty()) request["token"] = token;
-            return agterm::Json::parse(agterm::rpc(socket, request, timeout));
+            return shellstead::Json::parse(shellstead::rpc(socket, request, timeout));
         };
-        agterm::Json request = {{"cmd", command}};
+        shellstead::Json request = {{"cmd", command}};
         if (command.starts_with("session.")) request["target"] = target;
         if (!id.empty()) request["target"] = id;
         if (!args.empty()) request["args"] = args;
@@ -142,7 +142,7 @@ std::optional<int> extended_cli(int argc, char** argv) {
         if (json) std::cout << response.dump() << '\n';
         else if (!response.value("ok", false)) std::cerr << "error: " << response.value("error", "unknown error") << '\n';
         else {
-            auto result = response.value("result", agterm::Json::object());
+            auto result = response.value("result", shellstead::Json::object());
             if (result.contains("text")) std::cout << result.at("text").get<std::string>() << '\n';
             else if (result.contains("pick")) { const auto& picked = result.at("pick"); if (picked.contains("id")) std::cout << picked.at("id").get<std::string>() << '\n'; else if (picked.contains("query")) std::cout << picked.at("query").get<std::string>() << '\n'; }
             else if (result.contains("ask")) { const auto& answer = result.at("ask"); if (answer.contains("id")) std::cout << answer.at("id").get<std::string>() << '\n'; }
@@ -150,12 +150,12 @@ std::optional<int> extended_cli(int argc, char** argv) {
             else if (!result.contains("overlay")) std::cout << "ok\n";
         }
         if (!response.value("ok", false)) return 1;
-        const auto result = response.value("result", agterm::Json::object());
+        const auto result = response.value("result", shellstead::Json::object());
         for (auto kind : {"pick", "ask", "overlay"}) if (result.contains(kind)) {
             auto outcome = result.at(kind).value("result", "");
             if (outcome == "cancelled" || outcome == "escaped") return 130;
             if (std::string(kind) == "overlay") return result.at(kind).value("exitCode", 0);
         }
         return 0;
-    } catch (const std::exception& error) { std::cerr << "agtermctl: " << error.what() << '\n'; return 1; }
+    } catch (const std::exception& error) { std::cerr << "shellsteadctl: " << error.what() << '\n'; return 1; }
 }

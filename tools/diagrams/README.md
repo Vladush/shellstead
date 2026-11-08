@@ -13,8 +13,8 @@ To regenerate, install Node 20+ and a local Chromium browser, then from the repo
 On another OS, set the browser variable to its executable, or let Puppeteer install
 its matching browser by omitting PUPPETEER_SKIP_DOWNLOAD during npm ci.
 Keep Chromium sandboxing enabled on your workstation. The restricted validation
-container used Chrome Headless Shell with AGTERM_DOCS_HEADLESS_SHELL=1 and
-AGTERM_DOCS_NO_SANDBOX=1 for local, trusted diagram sources only. Headless Shell
+container used Chrome Headless Shell with SHELLSTEAD_DOCS_HEADLESS_SHELL=1 and
+SHELLSTEAD_DOCS_NO_SANDBOX=1 for local, trusted diagram sources only. Headless Shell
 avoids the regular browser profile's AF_UNIX singleton socket in that environment.
 
 Each diagram is parsed and rendered by Mermaid CLI. rendered/manifest.json records

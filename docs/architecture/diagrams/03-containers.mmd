@@ -1,11 +1,11 @@
 flowchart TD
     user["Developer | Person"]
     shell["Shells and terminal programs | Child processes"]
-    subgraph system["agterm-x | Software system"]
-        gui["agterm | C++23 / Qt 6.8 GUI process"]
-        ctl["agtermctl | C++23 / CLI11 process"]
+    subgraph system["shellstead | Software system"]
+        gui["shellstead | C++23 / Qt 6.8 GUI process"]
+        ctl["shellsteadctl | C++23 / CLI11 process"]
         hooks["Hook adapters | Python / JS / TS in agent lifecycle"]
-        mux["agterm-muxd | C++23 detached process, model, PTYs, Ghostty VT, jobs, events"]
+        mux["shellstead-muxd | C++23 detached process, model, PTYs, Ghostty VT, jobs, events"]
         disk[("Private state directory | Layout JSON, token, readiness, lock and log files")]
     end
     user -->|"Keyboard and window actions"| gui

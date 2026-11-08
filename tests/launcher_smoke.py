@@ -12,7 +12,7 @@ p=argparse.ArgumentParser();p.add_argument('--app',required=True);p.add_argument
 p.add_argument('--tcp-only',action='store_true');p.add_argument('--output',required=True);a=p.parse_args()
 out=Path(a.output).resolve();out.mkdir(parents=True,exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='agx-launch-') as d:
-    socket=str(Path(d)/'agterm.sock');token=Path(d)/'agterm.token';ready=Path(socket+'.ready.json')
+    socket=str(Path(d)/'shellstead.sock');token=Path(d)/'shellstead.token';ready=Path(socket+'.ready.json')
     endpoint=None
     def cli(*arguments):
         cmd=[str(Path(a.cli).resolve()),*arguments,'--socket',endpoint,'--json']

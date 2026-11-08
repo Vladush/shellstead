@@ -1,7 +1,7 @@
-#include "agterm/pty_session.hpp"
+#include "shellstead/pty_session.hpp"
 #include <stdexcept>
 
-namespace agterm {
+namespace shellstead {
 namespace {
 void check(GhosttyResult result, const char* operation) {
     if (result != GHOSTTY_SUCCESS) throw std::runtime_error(std::string(operation) + ": " + std::to_string(result));

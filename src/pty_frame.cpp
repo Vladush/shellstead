@@ -1,7 +1,7 @@
-#include "agterm/pty_session.hpp"
+#include "shellstead/pty_session.hpp"
 #include <stdexcept>
 
-namespace agterm {
+namespace shellstead {
 namespace {
 void checked(GhosttyResult result) {
     if (result != GHOSTTY_SUCCESS) throw std::runtime_error("Ghostty render API failed: " + std::to_string(result));

@@ -9,10 +9,10 @@
       "title": "System landscape",
       "section": "c4",
       "kind": "C4 supporting view",
-      "summary": "agterm-x sits between a developer, local shells and automation. Upstream agterm is a compatibility reference, not a runtime service.",
+      "summary": "shellstead sits between a developer, local shells and automation. Upstream agterm is a compatibility reference, not a runtime service.",
       "notes": [
         "All solid relationships describe the current local product. The dashed link is a development-time protocol reference.",
-        "Agent integrations are installed into the agent's own configuration; no remote control service or cloud account is required by agterm-x."
+        "Agent integrations are installed into the agent's own configuration; no remote control service or cloud account is required by shellstead."
       ],
       "sources": [
         "README.md",
@@ -42,17 +42,17 @@
       "title": "Containers and data ownership",
       "section": "c4",
       "kind": "C4 level 2",
-      "summary": "Executable processes, installed hook code and the private state directory form the main deployable units. PTY and VT ownership stays entirely in agterm-muxd.",
+      "summary": "Executable processes, installed hook code and the private state directory form the main deployable units. PTY and VT ownership stays entirely in shellstead-muxd.",
       "notes": [
         "In C4, a container is an executable or data store; these boxes do not imply Docker.",
-        "The old agterm-headless executable is an alternate M1 test host, omitted from the production path here.",
+        "The old shellstead-headless executable is an alternate M1 test host, omitted from the production path here.",
         "NDJSON means one newline-delimited JSON request and one response per connection. A deferred wait keeps its own connection open until completion."
       ],
       "sources": [
         "CMakeLists.txt",
         "src/muxd_main.cpp",
         "src/gui/main.cpp",
-        "include/agterm/ipc.hpp"
+        "include/shellstead/ipc.hpp"
       ]
     },
     {
@@ -60,7 +60,7 @@
       "title": "Daemon components",
       "section": "c4",
       "kind": "C4 level 3",
-      "summary": "This view decomposes agterm-muxd into the actual classes and cohesive responsibilities present in the source.",
+      "summary": "This view decomposes shellstead-muxd into the actual classes and cohesive responsibilities present in the source.",
       "notes": [
         "The domain tree, jobs, viewer leases and layout logic currently live together in MuxState::Impl; the smaller boxes below are responsibilities, not invented separate service classes.",
         "dispatch(), tick(), layout writes and process creation/destruction share the model mutex. Long operations can delay unrelated commands; no sub-millisecond latency guarantee is implemented."
@@ -99,11 +99,11 @@
       "kind": "C4 level 3",
       "summary": "The CLI has two procedural command parsers. Agent adapters invoke this same CLI rather than implementing another daemon client.",
       "notes": [
-        "Basic commands are parsed in agtermctl_main.cpp; extended surface and job commands are parsed in cli_extended.cpp. They share platform helpers and rpc().",
+        "Basic commands are parsed in shellsteadctl_main.cpp; extended surface and job commands are parsed in cli_extended.cpp. They share platform helpers and rpc().",
         "The installer is an explicit setup tool. Runtime hooks suppress failures and never copy the TCP token into hook source files."
       ],
       "sources": [
-        "src/agtermctl_main.cpp",
+        "src/shellsteadctl_main.cpp",
         "src/cli_extended.cpp",
         "src/platform.cpp",
         "scripts/install_hooks.py",
@@ -124,8 +124,8 @@
       ],
       "sources": [
         "src/mux.cpp",
-        "include/agterm/mux.hpp",
-        "include/agterm/pty_session.hpp"
+        "include/shellstead/mux.hpp",
+        "include/shellstead/pty_session.hpp"
       ]
     },
     {
@@ -139,8 +139,8 @@
         "EventRingBuffer owns its mutex and run UUID. All cursor validation and filtered page scanning occur under that mutex."
       ],
       "sources": [
-        "include/agterm/ipc.hpp",
-        "include/agterm/protocol.hpp",
+        "include/shellstead/ipc.hpp",
+        "include/shellstead/protocol.hpp",
         "src/ipc_server.cpp"
       ]
     },
@@ -156,7 +156,7 @@
         "The exit callback captures only shared ExitState, preventing the last Pane owner from destroying its own reader/waiter thread."
       ],
       "sources": [
-        "include/agterm/pty_session.hpp",
+        "include/shellstead/pty_session.hpp",
         "src/pty_session.cpp",
         "src/pty_frame.cpp",
         "src/pty_input.cpp",
@@ -337,9 +337,9 @@
         "A wrong run, expired cursor or future cursor returns ok:false plus a fresh anchor under result.events. Callers must decide how to recover from a gap."
       ],
       "sources": [
-        "include/agterm/protocol.hpp",
+        "include/shellstead/protocol.hpp",
         "tests/event_ring.cpp",
-        "src/agtermctl_main.cpp",
+        "src/shellsteadctl_main.cpp",
         "docs/compatibility.md"
       ]
     },
@@ -405,7 +405,7 @@
       "kind": "C4 dynamic / sequence",
       "summary": "Installed adapters turn agent events into one of four advisory states and call the ordinary session.status command.",
       "notes": [
-        "The child environment supplies AGTERM_SESSION_ID, AGTERM_PANE_ID and the endpoint. emit.py passes explicit session/pane targets to avoid relying on whichever GUI session is selected.",
+        "The child environment supplies SHELLSTEAD_SESSION_ID, SHELLSTEAD_PANE_ID and the endpoint. emit.py passes explicit session/pane targets to avoid relying on whichever GUI session is selected.",
         "The emitter has a two-second subprocess timeout, no stdin consumption and suppressed output/errors. Agent prompts and tool payloads are not retained.",
         "The fixture tests exercise this path against the real CLI/daemon. They do not establish behavior for every installed version of all four agent products."
       ],
@@ -570,16 +570,16 @@
       "title": "Endpoint resolution and framing",
       "section": "flows",
       "kind": "Control flow",
-      "summary": "The implementation preserves an upstream state-directory fallback and adds the handoff's AGTERM_SOCKET override and authenticated loopback option.",
+      "summary": "The implementation supports both Shellstead and legacy environment families and authenticated loopback option.",
       "notes": [
-        "Order is explicit --socket, AGTERM_SOCKET, AGTERM_STATE_DIR/agterm.sock, then the OS default. The extra AGTERM_STATE_DIR step corrects the starter handoff.",
-        "Linux without XDG_RUNTIME_DIR uses /tmp/agterm-UID/agterm.sock. macOS without HOME uses /tmp/agterm/agterm.sock. Windows requires LOCALAPPDATA or an explicit path.",
+        "Order is --socket, SHELLSTEAD_SOCKET, SHELLSTEAD_STATE_DIR/shellstead.sock, AGTERM_SOCKET, AGTERM_STATE_DIR/agterm.sock, then the OS default.",
+        "Linux without XDG_RUNTIME_DIR uses /tmp/shellstead-UID/shellstead.sock. macOS without HOME uses /tmp/shellstead/shellstead.sock. Windows requires LOCALAPPDATA or an explicit path.",
         "The server accepts a single bounded frame, sends one response and closes; only deferred waits keep the response pending. Upstream remote-overlay streaming is not implemented."
       ],
       "sources": [
         "src/platform.cpp",
         "src/ipc_server.cpp",
-        "src/agtermctl_main.cpp",
+        "src/shellsteadctl_main.cpp",
         "src/cli_extended.cpp",
         "docs/compatibility.md"
       ]

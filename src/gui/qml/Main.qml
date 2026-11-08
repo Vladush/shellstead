@@ -2,12 +2,12 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
-import Agterm 1.0
+import Shellstead 1.0
 
 ApplicationWindow {
     id: app; objectName: "mainWindow"
     width: 1280; height: 820; minimumWidth: 760; minimumHeight: 460
-    visible: true; title: "agterm-x"
+    visible: true; title: "Shellstead"
     color: "#10151e"
     palette.window: "#10151e"; palette.windowText: "#e4e9f2"
     palette.base: "#1c2532"; palette.text: "#e4e9f2"; palette.button: "#253143"
@@ -26,7 +26,7 @@ ApplicationWindow {
         background: Rectangle { color: "#18202b"; border.color: "#283446" }
         RowLayout {
             anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 12
-            Label { text: "agterm-x"; font.pixelSize: 18; font.bold: true; color: "#6dd6ad" }
+            Label { text: "Shellstead"; font.pixelSize: 18; font.bold: true; color: "#6dd6ad" }
             Label { text: controller.selectedSession.name || "Terminal"; color: "#c5cfdd"; Layout.fillWidth: true }
             ToolButton { text: "Window +"; onClicked: controller.command("window.new", {}) }
             ToolButton { text: "Split ↔"; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.split", {mode: "on", axis: "vertical"}) }

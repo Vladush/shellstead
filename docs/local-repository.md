@@ -2,33 +2,31 @@
 
 The requested project location is:
 
-    /home/vlad/Projects/agterm-x
+    /home/vlad/Projects/shellstead
 
-A real local Git repository was created at that exact path **inside the available
-execution environment**, on branch main. The original 55 delivered source files
-were committed first, followed by this architecture/documentation work. There is
-no configured remote and no push was made. Commit identity was supplied only to
-the individual commit commands; no global Git identity was changed.
+The current working repository was restored in the execution workspace from the
+saved 0.4.1 Git bundle, then rebranded on branch `main`. The original four commits
+are preserved. No remote is configured and no push was made. Commit identity is
+supplied only to individual commit commands; global Git identity is unchanged.
 
-The user's computer and its /home/vlad/Projects directory were not mounted into
-this environment. Creating the path here therefore does not place files on that
-computer. The portable delivery contains the full repository as a Git bundle and
-a plain source export, so it can be cloned locally without any remote service.
+The user's computer is not mounted here. Importing the portable Git bundle on
+that computer is what creates the repository at the default destination above.
+The plain source export is also included for browsing.
 
 ## Install the repository on the intended machine
 
-Extract agterm-x-repository.zip into a temporary directory, then run the included
+Extract shellstead-repository.zip into a temporary directory, then run the included
 installer from that directory:
 
     bash install.sh
 
-The default destination is /home/vlad/Projects/agterm-x. The installer verifies
+The default destination is /home/vlad/Projects/shellstead. The installer verifies
 the bundle checksum and refuses to replace an existing destination. An alternate
 new destination may be passed as the first argument.
 
 The equivalent direct Git command is:
 
-    git clone --branch main /absolute/path/to/agterm-x.bundle /home/vlad/Projects/agterm-x
+    git clone --branch main /absolute/path/to/shellstead.bundle /home/vlad/Projects/shellstead
 
 A direct clone configures its bundle path as origin. The provided installer removes
 that temporary origin, leaving a completely local repository. It does not build
@@ -36,7 +34,7 @@ the application, install hooks, alter shell configuration or change Git identity
 
 After import:
 
-    cd /home/vlad/Projects/agterm-x
+    cd /home/vlad/Projects/shellstead
     git status
     git log --oneline
     git fsck --full
@@ -69,7 +67,7 @@ immutable pins in CMakeLists.txt, or supplied through its offline override optio
 
 Commit the intended changes on main, then run:
 
-    python3 scripts/export_repository.py /absolute/output/agterm-x-repository.zip
+    python3 scripts/export_repository.py /absolute/output/shellstead-repository.zip
 
 The exporter requires a clean working tree, checks generated documentation, creates
 and verifies the bundle, and includes a source export from the exact same commit.

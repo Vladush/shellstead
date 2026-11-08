@@ -1,8 +1,8 @@
-#include "agterm/pty_session.hpp"
+#include "shellstead/pty_session.hpp"
 #include <map>
 #include <stdexcept>
 
-namespace agterm {
+namespace shellstead {
 namespace {
 GhosttyKey key_code(const std::string& key) {
     if (key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z') return GhosttyKey(GHOSTTY_KEY_A + key[0] - 'A');

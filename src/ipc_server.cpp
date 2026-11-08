@@ -1,4 +1,4 @@
-#include "agterm/ipc.hpp"
+#include "shellstead/ipc.hpp"
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -47,7 +47,7 @@ static void nonblocking(Socket s) {
 }
 #endif
 
-namespace agterm {
+namespace shellstead {
 namespace {
 void initialize_network() {
 #ifdef _WIN32
@@ -206,7 +206,7 @@ struct ControlServer::Impl {
         }
         if (options.tcp_port) {
             token = random_hex(32);
-            if (options.token_path.empty()) options.token_path = fs_string(path.parent_path() / "agterm.token");
+            if (options.token_path.empty()) options.token_path = fs_string(path.parent_path() / "shellstead.token");
             write_private_file(options.token_path, token + "\n");
             tcp_listener = ::socket(AF_INET, SOCK_STREAM, 0);
             sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); addr.sin_port = htons(*options.tcp_port);

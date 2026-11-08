@@ -96,7 +96,7 @@ classDiagram
 - A session owns primary, optional split and optional scratch panes through shared_ptr. Overlay jobs and the daemon-wide Quick Terminal own separate panes.
 - Session.overlays maps a scope key to a job ID, not to a copied process. Window.selected identifies the selected session.
 
-**Source:** [src/mux.cpp](../../src/mux.cpp), [include/agterm/mux.hpp](../../include/agterm/mux.hpp), [include/agterm/pty_session.hpp](../../include/agterm/pty_session.hpp)
+**Source:** [src/mux.cpp](../../src/mux.cpp), [include/shellstead/mux.hpp](../../include/shellstead/mux.hpp), [include/shellstead/pty_session.hpp](../../include/shellstead/pty_session.hpp)
 
 ## 08. Control transport and event classes
 
@@ -161,7 +161,7 @@ classDiagram
 - A deferred reply occupies one worker until completion or disconnect. The four-job limit leaves capacity for ordinary requests under typical use, but it is not strict priority scheduling.
 - EventRingBuffer owns its mutex and run UUID. All cursor validation and filtered page scanning occur under that mutex.
 
-**Source:** [include/agterm/ipc.hpp](../../include/agterm/ipc.hpp), [include/agterm/protocol.hpp](../../include/agterm/protocol.hpp), [src/ipc_server.cpp](../../src/ipc_server.cpp)
+**Source:** [include/shellstead/ipc.hpp](../../include/shellstead/ipc.hpp), [include/shellstead/protocol.hpp](../../include/shellstead/protocol.hpp), [src/ipc_server.cpp](../../src/ipc_server.cpp)
 
 ## 09. PTY abstraction and terminal state
 
@@ -241,7 +241,7 @@ classDiagram
 - PosixPty uses one output/reaping thread. WindowsPty uses an output reader plus a process waiter; its host pipe endpoints use overlapped I/O.
 - The exit callback captures only shared ExitState, preventing the last Pane owner from destroying its own reader/waiter thread.
 
-**Source:** [include/agterm/pty_session.hpp](../../include/agterm/pty_session.hpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_frame.cpp](../../src/pty_frame.cpp), [src/pty_input.cpp](../../src/pty_input.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp)
+**Source:** [include/shellstead/pty_session.hpp](../../include/shellstead/pty_session.hpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_frame.cpp](../../src/pty_frame.cpp), [src/pty_input.cpp](../../src/pty_input.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp)
 
 ## 10. GUI, surface and renderer classes
 

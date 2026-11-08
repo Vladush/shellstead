@@ -1,4 +1,4 @@
-#include "agterm/protocol.hpp"
+#include "shellstead/protocol.hpp"
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -12,7 +12,7 @@
 #include <unistd.h>
 #endif
 
-namespace agterm {
+namespace shellstead {
 std::string random_hex(std::size_t count) {
     std::vector<unsigned char> bytes(count);
 #ifdef _WIN32
@@ -40,7 +40,7 @@ std::string uuid() {
     value[16] = "89ab"[std::string_view("0123456789abcdef").find(value[16]) & 3];
     return value.substr(0, 8) + "-" + value.substr(8, 4) + "-" + value.substr(12, 4) + "-" + value.substr(16, 4) + "-" + value.substr(20);
 }
-std::string environment_value(const char* key) {
+static std::string raw_environment_value(const char* key) {
 #ifdef _WIN32
     auto name = win::wide(key);
     DWORD length = GetEnvironmentVariableW(name.c_str(), nullptr, 0);
@@ -53,19 +53,27 @@ std::string environment_value(const char* key) {
     const auto* value = std::getenv(key); return value ? value : "";
 #endif
 }
+std::string environment_value(const char* key) {
+    auto value = raw_environment_value(key);
+    if (value.empty() && std::string_view(key).starts_with("SHELLSTEAD_"))
+        value = raw_environment_value(("AGTERM_" + std::string(key + 11)).c_str());
+    return value;
+}
 std::string default_socket() {
-    // AGTERM_STATE_DIR is upstream. AGTERM_SOCKET and OS fallbacks are documented extensions.
-    if (auto value = environment_value("AGTERM_SOCKET"); !value.empty()) return value;
-    if (auto value = environment_value("AGTERM_STATE_DIR"); !value.empty()) return fs_string(fs_path(value) / "agterm.sock");
+    // Explicit new configuration wins as a family; legacy state keeps its filename.
+    if (auto value = raw_environment_value("SHELLSTEAD_SOCKET"); !value.empty()) return value;
+    if (auto value = raw_environment_value("SHELLSTEAD_STATE_DIR"); !value.empty()) return fs_string(fs_path(value) / "shellstead.sock");
+    if (auto value = raw_environment_value("AGTERM_SOCKET"); !value.empty()) return value;
+    if (auto value = raw_environment_value("AGTERM_STATE_DIR"); !value.empty()) return fs_string(fs_path(value) / "agterm.sock");
 #ifdef _WIN32
     auto base = environment_value("LOCALAPPDATA"); if (base.empty()) throw std::runtime_error("LOCALAPPDATA is unset; use --socket");
-    return fs_string(fs_path(base) / "agterm" / "agterm.sock");
+    return fs_string(fs_path(base) / "shellstead" / "shellstead.sock");
 #elif defined(__APPLE__)
     auto base = environment_value("HOME");
-    return base.empty() ? "/tmp/agterm/agterm.sock" : base + "/Library/Application Support/agterm/agterm.sock";
+    return base.empty() ? "/tmp/shellstead/shellstead.sock" : base + "/Library/Application Support/shellstead/shellstead.sock";
 #else
     auto base = environment_value("XDG_RUNTIME_DIR");
-    return base.empty() ? "/tmp/agterm-" + std::to_string(::getuid()) + "/agterm.sock" : base + "/agterm.sock";
+    return base.empty() ? "/tmp/shellstead-" + std::to_string(::getuid()) + "/shellstead.sock" : base + "/shellstead.sock";
 #endif
 }
 void private_directory(const std::string& path) {

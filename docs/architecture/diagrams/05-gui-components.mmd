@@ -1,7 +1,7 @@
 flowchart TD
-    daemon["agterm-muxd | External container"]
+    daemon["shellstead-muxd | External container"]
     desktop["Desktop and graphics driver | External dependency"]
-    subgraph gui["agterm | GUI container"]
+    subgraph gui["shellstead | GUI container"]
         launch["main | Daemon probe, detached launch and QML setup"]
         bridge["Bridge | Network worker, command queue and model cache"]
         qml["Main.qml / SessionView.qml | Sidebar, panes, dialogs, Quick and dashboard"]

@@ -1,77 +1,77 @@
 {
   "schema": 1,
   "mermaid_cli": "11.12.0",
-  "browser": "HeadlessChrome/131.0.6778.204",
+  "browser": "HeadlessChrome/157.0.8103.38",
   "diagrams": [
     {
       "id": "01-system-landscape",
-      "source_config_sha256": "ea022cd4e741a34e4a98e6cf21004f4c120b70d433c0b7aadc2feb81b94e9575",
-      "svg_sha256": "65c66c13092cbb4da87baae4009f22d76ea8fc85ba0ef96da36773fefa402693"
+      "source_config_sha256": "704d1e9fea514a159e868b9487021a29cc81d1d5d93ea27856ab1cfa2cc1af95",
+      "svg_sha256": "968520f34c56d88b6b4811d9cafdae211ddfcca6fbeaf285f304ea2fbda20d6c"
     },
     {
       "id": "02-system-context",
-      "source_config_sha256": "2fbf694b1e80f4fd022233fc0eb75e9a70ae24051c155bcdaf351cab5dd91b8d",
-      "svg_sha256": "5a183981343ff94e516e4ab9e75566a771e8af4a01a08057ff706a95b79d9aef"
+      "source_config_sha256": "506e896e5ce8ffbbe3ac7852668366169f0ae6d73ab474a60ff6a72044f75376",
+      "svg_sha256": "fdcd74de3508c81906fa9dd8d51b2582dfa54b6f7e09612f5e15b0e16f7d09ba"
     },
     {
       "id": "03-containers",
-      "source_config_sha256": "f4f01ca5d26c158aa406f94d3b1c5ba484492a8f14e2934be5910417463a0a9f",
-      "svg_sha256": "1296b58ac8cecfeee45a66eeaa83f94d7f7def5eeb649ae47d8f503fc1cb6b7c"
+      "source_config_sha256": "b969d60cc865a4132bccf8830c59a424bc9ff7d9a876f6682034def20fa22042",
+      "svg_sha256": "c0b016258bdcdece0fd6b0585c77e78c6f210f48586c4db3734f0646aef5f5dc"
     },
     {
       "id": "04-daemon-components",
-      "source_config_sha256": "046081dc3446c9bf3ee464b847299cc409f32926710402bca83592f9a0862b85",
-      "svg_sha256": "4d6aeb4e4a770d65b808f180092523c02a809c250b427783c1aca57ae2249df7"
+      "source_config_sha256": "f000962ed210671ef4c570b7da967f8eb5bcdf93a6f7e00b5d8d624543acb004",
+      "svg_sha256": "5ac41ee98c1cbb8a9c3ee3ed64bc521e6bd1807f43083fc8ed0ad4e37a4385a1"
     },
     {
       "id": "05-gui-components",
-      "source_config_sha256": "5fa4c758c301e972b9481aa7859900293177359fac99c02ebfffedb17a3a55c2",
-      "svg_sha256": "26a5b06c65dbf84a3a369af2ffe2bbc4e0e24cf6a198c49dcb83948f61f8c0cc"
+      "source_config_sha256": "1dfb3d98399dcdf0eaa5bb22dc0e093f77dec5cce0cd2bee201c30109b70eaa0",
+      "svg_sha256": "958a4d51558d6bc7b254d815e81036a006c5a9122ca57239eb943014231964e2"
     },
     {
       "id": "06-control-components",
-      "source_config_sha256": "1ea4717f6d835f45f156911c7aa5bc228bf70ff448451932d920b63854175001",
-      "svg_sha256": "c9faffa66ed274f8f1dc79188635ebe3526dedfd5c8806f6e29ff729635c516d"
+      "source_config_sha256": "c42fc93d4fa615ed3fbed3b3da1136fbf673fbb9c395d06eb6cfb0b9ba0e2ad6",
+      "svg_sha256": "4a635838743adf2d83348528b703680b69e715ef0ee23f596107c548a8884b29"
     },
     {
       "id": "07-model-classes",
       "source_config_sha256": "1a25aa94f5e3f2fa9743645bc93ea628a177edf01f88d9ad1992bf5467d6992b",
-      "svg_sha256": "21acfe8ad0b3d999d8b2b59c22afd923f60c5a1b7facf23ca10d0a2801c9650a"
+      "svg_sha256": "42b38b60a1b64f487f144c0b7b4b881ecda3fa27fbd4c0a9decdd3b80d4ea0c0"
     },
     {
       "id": "08-control-classes",
       "source_config_sha256": "29ada4ecc8f7c131abb3468c40f082f5a1668f5c05db86e75c0f25a3599109f9",
-      "svg_sha256": "d157152e0e6a5af59974e38989c8f487c58dd0b482e8c4cf807458d0b8d123f3"
+      "svg_sha256": "42c86c65c84acbf9466347faa9cb44a81a03bca885a66ee344c112bf60f24e94"
     },
     {
       "id": "09-pty-classes",
       "source_config_sha256": "250a32aa96db9129dd4c432cf10f71ee683ed6e0762dd58fc0c79216b5df1518",
-      "svg_sha256": "5794d891acb4fa2464c5d6ff5616888c36fe24c131b24ba5cf7c13fd488ce1fc"
+      "svg_sha256": "fbdd0ebc9c10a1d021402666569e42c8e50caef978f66496138f53656b55ccd8"
     },
     {
       "id": "10-gui-classes",
       "source_config_sha256": "a4d029e1b106f65b1a1766e55e7081414a335a114811413b2b7d043ca1ff28f7",
-      "svg_sha256": "e29b05464ef3760c92469eb3dc1ebb0dbfc681b139b2e2200195d3c242d2d774"
+      "svg_sha256": "a96bef6f0ae71063e1d99ada46d33272a0e7969ba3dc9dfa73985572c314d925"
     },
     {
       "id": "11-linux-deployment",
-      "source_config_sha256": "8d7e5e692c473c60a4c18c4cfff1802d4d2b020ed7b0ba1ef92e19a0f5325dc8",
-      "svg_sha256": "1dc962ef77ea12b362aedfae2b2420af960c8eebc91901433468e0d202c836f6"
+      "source_config_sha256": "517bc0a4e9dd622409c044a3b441497bd3806f1d973bf8168ef549fd0cc2f52c",
+      "svg_sha256": "1d42830ec60f0b576cc4688ff7e9b7ba73c21fa76b4e88100fd81c466c35e202"
     },
     {
       "id": "12-windows-deployment",
-      "source_config_sha256": "1ced5a78cf45495790e54ec1e2e47b6132abf468fd1e026b23a28cb3ee462f46",
-      "svg_sha256": "833355ffdbea13ebf38930a9fa0299c946b051822fac820b6d9fb81c7ff37298"
+      "source_config_sha256": "89446d30b6ea95240e4e652df9590a2354571ef8619f54bb8b77da72137f4e51",
+      "svg_sha256": "6630cbba9603695a2ae5d4da28c4cbfbb1d28390b6a421b327a17b05f9ddb2c7"
     },
     {
       "id": "13-macos-deployment",
-      "source_config_sha256": "ebeaec35be11d49b02b86beeab7b8c675eeefa0506f7b10f5a36c4b2c94a2f87",
-      "svg_sha256": "a2dd46e2146b20871d3bc087e2d67e52bf4797df96ad76055852b4cd40b5d925"
+      "source_config_sha256": "8cee92125aeb632dfc8baa409ab80b855b39ba340c5b98d6149cc3910626c716",
+      "svg_sha256": "a87abb43f74f7ff57eba322882a8fca51722d7ef75eec754d43b706593930ed2"
     },
     {
       "id": "14-startup-and-restore",
-      "source_config_sha256": "eb01b38400c6704fa7f6ecd6de03629550914ef004a4f0ea6b0cd69b82b269b2",
-      "svg_sha256": "8ab7dea3748754e1a44b644a11e2d01824adcdba4d75c6e83e57e39406b60641"
+      "source_config_sha256": "6ee31e5da7da1637a75b47c9be1b567b9980214b19048605ff50dd107052b2e5",
+      "svg_sha256": "e2b7ede431f10c9f3fe7b8cc325ca4967224446d2a6f22c7a5b52e8d96f15c15"
     },
     {
       "id": "15-keyboard-roundtrip",
@@ -85,13 +85,13 @@
     },
     {
       "id": "17-blocking-dialog",
-      "source_config_sha256": "558d084d3a3b1d0d2d12509aeed2b7e4bd7d7d2195c6330180d11f5215faa910",
-      "svg_sha256": "1dadf9c9190f7bf97ebf6cb9931da7978c70234c474eb62f85553cabb283bb77"
+      "source_config_sha256": "f4afdff34880479988abf6b0c2a92103e97db1b7ff63f30ab25fbe5d79f848cc",
+      "svg_sha256": "46722971af167994c843bda908f7b8e82942a548134f0a2e619a1ac1af13d7b2"
     },
     {
       "id": "18-overlay-lifecycle",
       "source_config_sha256": "4aa4266003f6b6e74678262c0b55a7e57d576ae45ee598980b313bbcfef19132",
-      "svg_sha256": "c664ba796acf756c9095328de74edb4f8d10bce31ee20a89606ba3cc140a07d0"
+      "svg_sha256": "9f568954c07780e76c1f0c1422428b6ecbd881a4dadf0f55c52f9e4d20998c12"
     },
     {
       "id": "19-event-polling",
@@ -100,8 +100,8 @@
     },
     {
       "id": "20-live-reconnect",
-      "source_config_sha256": "f8ffa03a129c1a0baebe5761ca7f6511cbcf6317f25f9c09240a21100834fdb0",
-      "svg_sha256": "5168af12fa2000b0d119830d2b2b92b8b224f192339c931243c6d9d0052a764b"
+      "source_config_sha256": "f6c894b5f3f79800948aed55388be65e28a4d22ab85f6f27cbc83ee00d5aa07f",
+      "svg_sha256": "503eb9f762293ff8b8c3fb389b4cafc4cb959875e7a201d9b6cade27b7320552"
     },
     {
       "id": "21-daemon-concurrency",
@@ -115,8 +115,8 @@
     },
     {
       "id": "23-agent-hook-flow",
-      "source_config_sha256": "b39f88fe280ed87acd85d11898fe26219e51de73385c49379ac2b579e20656d6",
-      "svg_sha256": "222819d97fa6bc09ed042331eb7251a32e535198ff9bf30b38eaed4c51fc8d50"
+      "source_config_sha256": "67ab2f5e6ae255eda80d0db4020550c94b462a6b6397e7403dd2495b830f3a27",
+      "svg_sha256": "5d833d41779329dffafca71dbc5aee78bb2aa46c4ff9bcae9e8db4cf572a3593"
     },
     {
       "id": "24-agent-status-reducer",
@@ -140,28 +140,28 @@
     },
     {
       "id": "28-build-graph",
-      "source_config_sha256": "4c6a5b51f9139bee2706cc7067a129dff83aa27054ca6b5bf8635ec777ad0748",
-      "svg_sha256": "5f886e8f5f9baae7bacb2c6dec077bb5570d20c7df7eb0db5d1e4480c9b2aadb"
+      "source_config_sha256": "73fd8cecab65f04a447465b5ec935a03f9ee01d2557bc06c4d574ad56c0c133b",
+      "svg_sha256": "1186d889ad68edd96807d815f889bb7474dc16b9846f68ef03fb441ab62373a9"
     },
     {
       "id": "29-validation-topology",
       "source_config_sha256": "322b3d13f22cf7d4f72f5bbae32978a2c17c867cfb0cab3fa27edb0575791544",
-      "svg_sha256": "ae991e0102307eeaa34def2445536c94c75c42c0521e2e9608e0644ecfc40177"
+      "svg_sha256": "0a40afc6ae5597989d494e13907c3ef3e5737aaad1f91fa641a3dbdea8610c8a"
     },
     {
       "id": "30-layout-schema",
       "source_config_sha256": "5fd4351e1a305eaaab691102acbe9d500cd5a5e1ec2e135d0a8282ab7f969c68",
-      "svg_sha256": "423fd677175ceb09b8d324b607a3106854497336fb83f1c94ef770bafa62e0fb"
+      "svg_sha256": "dc9af4a20a3b6730d3dff001d55d99e5c6edf3fff0d51a588031e0463e4b61c8"
     },
     {
       "id": "31-daemon-shutdown",
-      "source_config_sha256": "27d0cf2cc5508ae1c38f7d0970193595d6882a90c689cd4a47516908a7054ae0",
-      "svg_sha256": "6426bfba27da0ba41233c61e8bee3f7e0b12e98f7c74d0c4b017cfaae9246359"
+      "source_config_sha256": "f3618a86544ae34e0ea1cd01848ed3d63dd29b39a5bf1aa8624a2690952afbbf",
+      "svg_sha256": "624b547bbf3515316c23d41ddaf3794b4953e2dfe12dcfe432f8b5a8fe30699e"
     },
     {
       "id": "32-endpoint-resolution",
-      "source_config_sha256": "b0b8ab1028007fc14342184951ff990b9ad81ee2f15d91ea04f8b99a5d00b940",
-      "svg_sha256": "073d66a365b1f402f6f47f4214d241c1e2c3b8b9704b9143c3aac5139164cb53"
+      "source_config_sha256": "0bedbc2fd9bbfc6772737b8322487dd23993f7321faffd120278c13856ce3b67",
+      "svg_sha256": "9b5f74db6075236aa2acf38e242e59eb0101b85cf3e264386f9d74c80ebff05d"
     }
   ]
 }

@@ -1,4 +1,4 @@
-# agterm-x architecture atlas
+# shellstead architecture atlas
 
 Reviewed 2026-11-07 against prototype 0.4.0.
 All four C4 levels are included, with system landscape, dynamic and deployment supporting views.

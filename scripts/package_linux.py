@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[1]
 ASSETS = REPO / "packaging/linux"
-APP_ID = "local.agtermx.AgtermX"
+APP_ID = "local.shellstead.Shellstead"
 
 
 def run(*args, **kwargs):
@@ -59,7 +59,7 @@ def main():
             p.error(f"Matching Qt platform plugin is required: {name}")
     if not (notices / "sources.json").is_file():
         p.error("Run collect_package_notices.py before packaging")
-    version = run(build / "agterm", "--version")
+    version = run(build / "shellstead", "--version")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9]+", a.revision):
         p.error("Invalid package version/revision")
     qt_version = run(qt / "bin/qmake", "-query", "QT_VERSION")
@@ -72,21 +72,23 @@ def main():
         p.error("Build and package must use the same Qt SDK")
     output = a.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="agterm-deb-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="shellstead-deb-") as temporary:
         work = Path(temporary)
         root = work / "root"
-        runtime = root / "usr/lib/agterm-x"
-        for name in ("agterm", "agterm-muxd", "agtermctl"):
+        runtime = root / "usr/lib/shellstead"
+        for name in ("shellstead", "shellstead-muxd", "shellsteadctl"):
             target = runtime / "bin" / name
             copy_file(build / name, target)
             target.chmod(0o755)
         copy_file(ASSETS / "qt.conf", runtime / "bin/qt.conf")
-        for public, program in (("agterm-x", "agterm"), ("agtermctl", "agtermctl")):
+        for public, program in (("shellstead", "shellstead"), ("shellsteadctl", "shellsteadctl")):
             target = root / "usr/bin" / public
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text((ASSETS / "launcher.sh.in").read_text().replace("@PROGRAM@", program))
             target.chmod(0o755)
-        (root / "usr/bin/agterm-xctl").symlink_to("agtermctl")
+        for alias, target in (("agterm", "shellstead"), ("agterm-x", "shellstead"),
+                              ("agtermctl", "shellsteadctl"), ("agterm-xctl", "shellsteadctl")):
+            (root / "usr/bin" / alias).symlink_to(target)
 
         # Include the actual QML import closure, preserving module-relative paths.
         modules = json.loads(run(qt / "libexec/qmlimportscanner", "-rootPath",
@@ -151,21 +153,21 @@ def main():
         if component.find("releases/release").get("version") != version:
             raise RuntimeError("Update AppStream release metadata to match the binary")
         # Local catalog maps this application to the apt/dpkg package for Discover.
-        catalog = ET.Element("components", version="1.0", origin="agterm-x-local")
+        catalog = ET.Element("components", version="1.0", origin="shellstead-local")
         entry = copy.deepcopy(component)
-        ET.SubElement(entry, "pkgname").text = "agterm-x"
+        ET.SubElement(entry, "pkgname").text = "shellstead"
         ET.SubElement(entry, "icon", type="stock").text = APP_ID
         catalog.append(entry)
-        catalog_file = root / "usr/share/swcatalog/xml/agterm-x.xml.gz"
+        catalog_file = root / "usr/share/swcatalog/xml/shellstead.xml.gz"
         catalog_file.parent.mkdir(parents=True)
         catalog_file.write_bytes(gzip.compress(ET.tostring(catalog, encoding="utf-8", xml_declaration=True), mtime=0))
 
-        doc = root / "usr/share/doc/agterm-x"
+        doc = root / "usr/share/doc/shellstead"
         shutil.copytree(notices, doc / "third-party")
         copy_file(ASSETS / "copyright", doc / "copyright")
         copy_file(REPO / "docs/installation-linux.md", doc / "README.md")
         # Ship optional hook tools, but never edit agent configuration on install.
-        share = root / "usr/share/agterm-x"
+        share = root / "usr/share/shellstead"
         shutil.copytree(REPO / "hooks", share / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
         copy_file(REPO / "scripts/install_hooks.py", share / "scripts/install_hooks.py")
 
@@ -199,8 +201,9 @@ def main():
         control.mkdir()
         size = sum(x.stat().st_size for x in root.rglob("*") if x.is_file()) // 1024
         (control / "control").write_text(
-            f"Package: agterm-x\nVersion: {version}-{a.revision}\nArchitecture: amd64\n"
-            "Section: utils\nPriority: optional\nMaintainer: agterm-x local build <noreply@localhost>\n"
+            f"Package: shellstead\nVersion: {version}-{a.revision}\nArchitecture: amd64\n"
+            "Section: utils\nPriority: optional\nMaintainer: shellstead local build <noreply@localhost>\n"
+            "Conflicts: agterm-x\nReplaces: agterm-x\n"
             f"Installed-Size: {size}\nDepends: {deps}\nRecommends: fonts-dejavu-mono\n"
             "Description: Native terminal with workspaces and persistent sessions\n"
             " Local development build with a Qt Quick GPU interface, split panes,\n"

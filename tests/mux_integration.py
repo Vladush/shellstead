@@ -28,9 +28,9 @@ class Host:
     def __init__(self, binary, cli, directory, tcp_only, restore='layout'):
         self.root = Path(directory)
         self.cli = str(Path(cli).resolve())
-        self.token_path = self.root / 'agterm.token'
+        self.token_path = self.root / 'shellstead.token'
         self.log = (self.root / 'daemon.log').open('a+', encoding='utf8')
-        self.process = subprocess.Popen([str(Path(binary).resolve()), '--socket', str(self.root/'agterm.sock'),
+        self.process = subprocess.Popen([str(Path(binary).resolve()), '--socket', str(self.root/'shellstead.sock'),
             '--tcp-port', '0', '--token-file', str(self.token_path), '--layout-file', str(self.root/'layout.json'),
             '--restore-mode', restore, '--cwd', str(self.root), *(['--tcp-only'] if tcp_only else []),
             '--', *([os.environ.get('COMSPEC','cmd.exe'), '/D', '/Q'] if os.name == 'nt' else ['/bin/sh','-i'])],
@@ -102,19 +102,27 @@ def run(opts):
             anchor = host.command('events','read')['result']['events']
             host.command('session','type','echo mux_ready\n')
             eventually(lambda: re.search(r'(?m)^mux_ready\s*$', host.text()))
-            viewer = host.rpc('agterm-x.attach')
+            # Both wire extension spellings reach the same daemon.
+            legacy_viewer = host.rpc('agterm-x.attach')
+            host.rpc('agterm-x.detach', target=legacy_viewer['client'])
+            if os.name != 'nt':
+                checks = ' && '.join('[ -n "$SHELLSTEAD_'+k+'" ] && [ "$SHELLSTEAD_'+k+'" = "$AGTERM_'+k+'" ]'
+                    for k in ('SOCKET','SESSION_ID','PANE_ID','TOKEN_FILE'))
+                host.command('session','type',checks+" && printf 'ALIASES_%s\\n' OK\n")
+                eventually(lambda: re.search(r'(?m)^ALIASES_OK\s*$', host.text()))
+            viewer = host.rpc('shellstead.attach')
             client = viewer['client']
             def snapshot(frames=()):
-                return host.rpc('agterm-x.snapshot', {'client':client,'frames':list(frames)})
+                return host.rpc('shellstead.snapshot', {'client':client,'frames':list(frames)})
             pane = host.sessions()[0]['surfaces'][0]['paneID']
             first = snapshot([{'id':pane}])['frames'][0]
             assert len(first['lines']) == first['rows'] and first['full']
             assert 'mux_ready' in ''.join(c[0] for row in first['lines'] for c in row['cells'])
             assert snapshot([{'id':pane,'since':first['revision']}])['frames'][0]['lines'] == []
             # A second viewer always gets its own complete frame.
-            other = host.rpc('agterm-x.attach')['client']
-            assert host.rpc('agterm-x.snapshot',{'client':other,'frames':[{'id':pane}]})['frames'][0]['full']
-            host.rpc('agterm-x.detach',target=other)
+            other = host.rpc('shellstead.attach')['client']
+            assert host.rpc('shellstead.snapshot',{'client':other,'frames':[{'id':pane}]})['frames'][0]['full']
+            host.rpc('shellstead.detach',target=other)
             host.command('session','split','on','--axis','horizontal')
             host.command('session','type','echo split_ready\n','--pane','right')
             eventually(lambda: re.search(r'(?m)^split_ready\s*$',host.text(pane='right')))
@@ -145,23 +153,23 @@ def run(opts):
             assert result['result']['overlay']['exitCode']==7 and host.text(pane='left')==before
             long_command = 'ping -n 20 127.0.0.1 > nul' if os.name=='nt' else 'sleep 20'
             opened = host.command('session','overlay','open',long_command)['result']
-            wait = host.connect('agterm-x.wait',target=opened['jobID'])
+            wait = host.connect('shellstead.wait',target=opened['jobID'])
             time.sleep(.1); assert host.rpc('tree') # normal requests remain responsive
             wait.close()
-            eventually(lambda: host.rpc('agterm-x.overlay.result',target=opened['jobID'])['overlay']['result']=='cancelled')
+            eventually(lambda: host.rpc('shellstead.overlay.result',target=opened['jobID'])['overlay']['result']=='cancelled')
             assert not host.sessions()[0]['overlay']
             # Actual CLI blocks for ask and pick. Only an attached viewer may answer.
             ask = host.cli_start('ask','Continue?','--input','line','--button','go=Continue'); children.append(ask)
             job = eventually(lambda: snapshot()['dialogs'])[0]
             assert ask.poll() is None
-            host.rpc('agterm-x.answer',{'client':'invalid','id':'go'},job['id'],ok=False)
-            host.rpc('agterm-x.answer',{'client':client,'id':'go','text':'typed answer'},job['id'])
+            host.rpc('shellstead.answer',{'client':'invalid','id':'go'},job['id'],ok=False)
+            host.rpc('shellstead.answer',{'client':client,'id':'go','text':'typed answer'},job['id'])
             out,err=ask.communicate(timeout=5); assert ask.returncode==0,(out,err)
             assert json.loads(out)['result']['ask']['text']=='typed answer'
             pick=host.cli_start('pick','--prompt','Choose'); children.append(pick)
             pick.stdin.write('alpha\nbeta\n');pick.stdin.close();pick.stdin=None
             job=eventually(lambda:snapshot()['dialogs'])[0]
-            host.rpc('agterm-x.answer',{'client':client,'id':'beta'},job['id'])
+            host.rpc('shellstead.answer',{'client':client,'id':'beta'},job['id'])
             out,err=pick.communicate(timeout=5);assert pick.returncode==0,(out,err)
             assert json.loads(out)['result']['pick']['id']=='beta'
             cancel=host.cli_start('ask','Cancel me');children.append(cancel)
@@ -170,17 +178,17 @@ def run(opts):
             eventually(lambda:host.rpc('ask.result',target=job['id'])['ask']['result']=='cancelled')
             # Disconnecting the last viewer cancels a pending nonblocking prompt.
             opened=host.command('ask','Unattended','--no-block')['result']['id']
-            host.rpc('agterm-x.detach',target=client)
+            host.rpc('shellstead.detach',target=client)
             eventually(lambda:host.rpc('ask.result',target=opened)['ask']['result']=='cancelled')
             # Live state after all viewers disconnect; prove shell-local variable + PID.
             if os.name!='nt':
                 host.command('session','type',"SURVIVOR=retained; printf 'PID=%s\\n' \"$$\"\n",'--pane','left')
                 baseline=eventually(lambda: re.search(r'(?m)^PID=(\d+)\s*$',host.text(pane='left'))).group(1)
-                client=host.rpc('agterm-x.attach')['client']
+                client=host.rpc('shellstead.attach')['client']
                 host.command('session','type',"printf 'RESTORED=%s PID=%s\\n' \"$SURVIVOR\" \"$$\"\n",'--pane','left')
                 eventually(lambda:re.search(r'(?m)^RESTORED=retained PID='+baseline+r'\s*$',host.text(pane='left')))
                 # Damage updates preserve true color, wide graphemes and cursor position.
-                host.rpc('agterm-x.resize',{'cols':80,'rows':24},pane)
+                host.rpc('shellstead.resize',{'cols':80,'rows':24},pane)
                 host.command('session','type',"printf '\\033[2J\\033[H\\033[38;2;12;34;56m界é\\033[0m'\n",'--pane','left')
                 eventually(lambda:host.text(pane='left').startswith('界é'))
                 frame=snapshot([{'id':pane}])['frames'][0]
@@ -192,8 +200,8 @@ def run(opts):
                 key_sid=host.command('session','new','--command',cmd,'--name','keyboard')['result']['id']
                 eventually(lambda:'READY' in host.text(key_sid))
                 key_pane=next(s for s in host.sessions() if s['id']==key_sid)['surfaces'][0]['paneID']
-                host.rpc('agterm-x.key',{'key':'Up'},key_pane)
-                host.rpc('agterm-x.paste',{'text':'x'},key_pane)
+                host.rpc('shellstead.key',{'key':'Up'},key_pane)
+                host.rpc('shellstead.paste',{'text':'x'},key_pane)
                 eventually(lambda:'HEX=1b4f411b5b3230307e781b5b3230317e' in host.text(key_sid))
                 host.command('session','close','--target',key_sid)
             host.command('session','select','--target',sid)
@@ -202,19 +210,19 @@ def run(opts):
             assert events==again and any(e['kind']=='status' for e in events['items'])
             # Explicit session IDs route across windows; Quick Terminal is presented in one window.
             second=host.rpc('window.new')['id']
-            second_view=host.rpc('agterm-x.attach',{'window':second})['client']
+            second_view=host.rpc('shellstead.attach',{'window':second})['client']
             second_sid=host.rpc('tree',{'window':second})['tree']['workspaces'][0]['sessions'][0]['id']
             host.command('session','status','blocked','--target',second_sid)
             assert host.rpc('tree',{'window':second})['tree']['workspaces'][0]['sessions'][0]['status']=='blocked'
             host.rpc('quick',{'mode':'show','window':second})
             assert not snapshot()['quickVisible']
-            assert host.rpc('agterm-x.snapshot',{'window':second,'client':second_view})['quickVisible']
-            host.rpc('quick',{'mode':'hide'});host.rpc('agterm-x.detach',target=second_view)
+            assert host.rpc('shellstead.snapshot',{'window':second,'client':second_view})['quickVisible']
+            host.rpc('quick',{'mode':'hide'});host.rpc('shellstead.detach',target=second_view)
             # Parent close also cancels companion overlays and fixes selection.
             host.command('session','select','--target',child)
             job=host.command('session','overlay','open',long_command)['result']['jobID']
             host.command('session','close','--target',sid)
-            assert host.rpc('agterm-x.overlay.result',target=job)['overlay']['result']=='cancelled'
+            assert host.rpc('shellstead.overlay.result',target=job)['overlay']['result']=='cancelled'
             assert len(host.sessions())==1 and host.sessions()[0]['id']==new and host.sessions()[0]['active']
             eventually(lambda: json.loads((Path(d)/'layout.json').read_text())['windows'][0]['workspaces'][1]['sessions'][0]['name']=='build')
             if os.name!='nt':

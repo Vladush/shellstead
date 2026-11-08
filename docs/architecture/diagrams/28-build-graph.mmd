@@ -2,14 +2,14 @@ flowchart TD
     json["nlohmann/json | pinned headers"]
     cli11["CLI11 | pinned headers"]
     ghostty["ghostty-vt-static | pinned Zig build"]
-    control["agterm_control | platform and IPC"]
-    pty["agterm_pty | VT, frames, input and platform PTY"]
-    mux["agterm_mux | domain model and jobs"]
-    ctl["agtermctl"]
-    headless["agterm-headless | original M1 host"]
-    daemon["agterm-muxd"]
+    control["shellstead_control | platform and IPC"]
+    pty["shellstead_pty | VT, frames, input and platform PTY"]
+    mux["shellstead_mux | domain model and jobs"]
+    ctl["shellsteadctl"]
+    headless["shellstead-headless | original M1 host"]
+    daemon["shellstead-muxd"]
     qt["Qt 6.8+ | Quick, GuiPrivate, ShaderTools"]
-    gui["agterm | optional GUI"]
+    gui["shellstead | optional GUI"]
     json --> control
     json --> pty
     ghostty --> pty

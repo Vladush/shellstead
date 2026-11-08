@@ -9,7 +9,7 @@
 #include <string>
 #include <utility>
 #include <vector>
-namespace agterm::win {
+namespace shellstead::win {
 inline std::runtime_error error(const char* operation) {
     return std::runtime_error(std::string(operation) + " failed (Win32 " + std::to_string(GetLastError()) + ")");
 }

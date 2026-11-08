@@ -1,9 +1,9 @@
 flowchart TD
-    launch["Start agterm"]
+    launch["Start shellstead"]
     resolve["Resolve endpoint and optional token / readiness file"]
     probe{"tree request succeeds?"}
     allowed{"Local path and launch allowed?"}
-    spawn["Start sibling agterm-muxd detached"]
+    spawn["Start sibling shellstead-muxd detached"]
     restore{"Saved layout exists?"}
     mode{"Explicit daemon restore mode?"}
     fresh["Create default workspace and shell"]

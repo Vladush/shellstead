@@ -1,5 +1,5 @@
 #pragma once
-#include "agterm/protocol.hpp"
+#include "shellstead/protocol.hpp"
 #include <QObject>
 #include <QVariantList>
 #include <QVariantMap>
@@ -41,11 +41,11 @@ signals:
     void commandFinished(const QString& command, const QVariantMap& response);
 private:
     void loop(std::stop_token);
-    void apply(agterm::Json);
+    void apply(shellstead::Json);
     void failure(const QString&);
     std::string endpoint_, token_, window_;
     std::mutex mutex_;
-    std::deque<agterm::Json> commands_;
+    std::deque<shellstead::Json> commands_;
     std::map<std::string, int> surfaces_;
     std::jthread worker_;
     QVariantList workspaces_, dashboard_, dialogs_;

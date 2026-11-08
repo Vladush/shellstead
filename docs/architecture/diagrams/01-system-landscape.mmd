@@ -1,12 +1,12 @@
 flowchart TD
     user["Developer | Person"]
     automation["Local scripts and coding agents | External software systems"]
-    terminal["agterm-x | Software system"]
+    terminal["shellstead | Software system"]
     programs["Shells, editors and build tools | External software systems"]
     desktop["Desktop environment | External software system"]
     upstream["umputun/agterm | Protocol reference"]
     user -->|"Types, navigates and answers prompts"| terminal
-    automation -->|"Inspects and controls via agtermctl"| terminal
+    automation -->|"Inspects and controls via shellsteadctl"| terminal
     terminal -->|"Starts processes and transports terminal bytes"| programs
     programs -->|"Output and lifecycle signals"| terminal
     terminal -->|"Displays windows and registers shortcuts"| desktop

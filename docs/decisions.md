@@ -11,13 +11,13 @@ structure and [remaining work](remaining-work.md) for acceptance gates.
 
 Qt supplies windows, QML controls, font fallback, input methods and a rendering
 interface. TerminalItem is a QQuickRhiItem and TerminalRenderer builds a glyph atlas
-and per-row GPU vertices. agtermctl and agterm-muxd do not depend on Qt.
+and per-row GPU vertices. shellsteadctl and shellstead-muxd do not depend on Qt.
 
 | Alternative | Benefit | Cost relative to the implementation |
 |---|---|---|
 | Rust GUI toolkit | Different ecosystem and reusable terminal/UI crates | Rebuild current UI, platform integration and C++ interfaces |
 | Native UI per OS | Direct platform integration | Multiple UI implementations and behavior to maintain |
-| WezTerm shim | Quick reuse of a mature terminal | Different process/model ownership; raw CLI translation does not guarantee agterm wire/tree parity |
+| WezTerm shim | Quick reuse of a mature terminal | Different process/model ownership; raw CLI translation does not guarantee shellstead wire/tree parity |
 
 **Consequences:** matching Qt 6.8+ private Gui/QRhi headers are a build constraint.
 The renderer is custom: full terminal input, accessibility and text fidelity are
@@ -45,7 +45,7 @@ configuration disables Kitty graphics. Windows host pipe endpoints are overlappe
 ConPTY-facing endpoints are synchronous. Resize releases the VT mutex before the
 native console call so output can continue draining.
 
-Sources: [PTY interface](../include/agterm/pty_session.hpp),
+Sources: [PTY interface](../include/shellstead/pty_session.hpp),
 [POSIX adapter](../src/pty_posix.cpp), [Windows adapter](../src/pty_windows.cpp).
 
 ## ADR-03 — Upstream-shaped JSON over AF_UNIX, optional token-authenticated loopback
@@ -74,7 +74,7 @@ Sources: [IPC](../src/ipc_server.cpp), [platform helpers](../src/platform.cpp),
 
 **Status:** implemented and covered by actual GUI close/reopen tests on Linux.
 
-agterm-muxd owns the model, PTYs, Ghostty terminals, jobs and event ring. GUI clients
+shellstead-muxd owns the model, PTYs, Ghostty terminals, jobs and event ring. GUI clients
 hold renewable viewer leases and local frame caches. Closing the GUI detaches its
 lease but does not release a PTY owner.
 
@@ -114,7 +114,7 @@ Sources: [mux domain](../src/mux.cpp), [session presentation](../src/gui/qml/Ses
 
 **Status:** implemented with a project-specific open/wait protocol.
 
-Open creates a job, then the CLI issues a separate agterm-x.wait RPC. A worker polls
+Open creates a job, then the CLI issues a separate agterm-x.wait RPC (also accepted as shellstead.wait). A worker polls
 the future and socket, invoking cancellation on disconnect. GUI answers arrive as
 ordinary commands and validate the viewer/window relationship.
 
@@ -130,7 +130,7 @@ The open-to-wait interval remains an ownership gap; nonblocking jobs intentional
 need explicit cancellation/result retrieval. Upstream remote-overlay streaming is
 not implemented by this wait extension.
 
-Sources: [ControlReply](../include/agterm/ipc.hpp), [worker loop](../src/ipc_server.cpp),
+Sources: [ControlReply](../include/shellstead/ipc.hpp), [worker loop](../src/ipc_server.cpp),
 [extended CLI](../src/cli_extended.cpp).
 
 ## ADR-07 — Revisioned row snapshots and independent event cursors
@@ -150,7 +150,7 @@ lifecycle complexity.
 is not a latency or presentation guarantee. Profiling must precede a transport
 rewrite. Event expiry is reported as a gap with a new anchor, not silently replayed.
 
-Sources: [VT frames](../src/pty_frame.cpp), [event ring](../include/agterm/protocol.hpp),
+Sources: [VT frames](../src/pty_frame.cpp), [event ring](../include/shellstead/protocol.hpp),
 [Bridge](../src/gui/bridge.cpp).
 
 ## ADR-08 — Bounded queues and explicit thread ownership

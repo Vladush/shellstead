@@ -36,8 +36,37 @@ with tempfile.TemporaryDirectory(prefix='agx-hooks-') as d:
     assert parsed['hooks']['Stop'][0]['hooks'][0]['command']=='echo user hook'
     assert len(parsed['hooks']['Stop'])==2
     if os.name!='nt':assert stat.S_IMODE(config.stat().st_mode)==0o600
-    assert len(list(config.parent.glob('*.agterm-x-backup-*')))==1
-    common=root/'.config/agterm-x/hooks'
+    assert len(list(config.parent.glob('*.shellstead-backup-*')))==1
+    common=root/'.config/shellstead/hooks'
+    # Upgrade legacy managed configs without duplicate registrations or user-hook loss.
+    legacy_root=root/'legacy'; legacy_common=legacy_root/'.config/agterm-x/hooks'
+    old_emitter=legacy_common/'emit.py'; old_reporter=(legacy_common/'reporter.mjs').as_uri()
+    legacy_claude=legacy_root/'.claude/settings.json';legacy_claude.parent.mkdir(parents=True)
+    legacy_claude.write_text(json.dumps({'theme':'kept','hooks':{'Stop':[{'hooks':[
+        {'type':'command','command':'echo user'},
+        {'type':'command','command':sys.executable,'args':[str(old_emitter),'--agterm-x-hook','completed']}]}]}}))
+    legacy_codex=legacy_root/'.codex/config.toml';legacy_codex.parent.mkdir(parents=True)
+    legacy_codex.write_text('model = "kept"\n# BEGIN agterm-x agent hooks\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "old"\n# END agterm-x agent hooks\n')
+    legacy_pi=legacy_root/'.pi/agent/extensions/agterm-x-status.ts';legacy_pi.parent.mkdir(parents=True)
+    legacy_pi.write_text("import { reporter } from '"+old_reporter+"';\n")
+    old_plugin=legacy_root/'.config/opencode/agterm-x-status'
+    old_plugin.mkdir(parents=True);(old_plugin/'tui.js').write_text("import { reporter } from '"+old_reporter+"';\n")
+    plugin_config=old_plugin.parent/'cli.json'
+    plugin_config.write_text(json.dumps({'plugins':['user-plugin',str(old_plugin)]}))
+    migration=argparse.Namespace(root=legacy_root,cli=opts.cli,python=sys.executable,agent='all',opencode='v2',dry_run=True)
+    installer.install(migration)
+    assert legacy_pi.exists() and '--agterm-x-hook' in legacy_claude.read_text()
+    migration.dry_run=False;installer.install(migration)
+    assert not legacy_pi.exists() and not (old_plugin/'tui.js').exists()
+    assert list(legacy_pi.parent.glob('agterm-x-status.ts.shellstead-backup-*'))
+    migrated=json.loads(legacy_claude.read_text())
+    assert migrated['theme']=='kept' and '--agterm-x-hook' not in legacy_claude.read_text()
+    assert len(migrated['hooks']['Stop'])==2
+    assert len(tomllib.loads(legacy_codex.read_text())['hooks']['Stop'])==1
+    assert json.loads(plugin_config.read_text())['plugins']==['user-plugin',str(old_plugin.parent/'shellstead-status')]
+    assert 'agterm-x agent hooks' not in legacy_codex.read_text()
+    plans=installer.install(migration);before={path:path.read_bytes() for path in plans}
+    installer.install(migration);assert before=={path:path.read_bytes() for path in plans}
     home=root/'invalid';(home/'.codex').mkdir(parents=True)
     (home/'.codex/config.toml').write_text('bad = [')
     args.root=home
@@ -48,8 +77,8 @@ with tempfile.TemporaryDirectory(prefix='agx-hooks-') as d:
         host=Host(opts.daemon,opts.cli,hd,opts.tcp_only)
         try:
             sid=host.sessions()[0]['id']
-            env=os.environ|{'AGTERM_SOCKET':host.endpoint,'AGTERM_TOKEN_FILE':str(host.token_path),
-                'AGTERM_SESSION_ID':sid,'AGTERM_PANE_ID':host.sessions()[0]['surfaces'][0]['paneID']}
+            env=os.environ|{'SHELLSTEAD_SOCKET':host.endpoint,'SHELLSTEAD_TOKEN_FILE':str(host.token_path),
+                'SHELLSTEAD_SESSION_ID':sid,'SHELLSTEAD_PANE_ID':host.sessions()[0]['surfaces'][0]['paneID']}
             handler=json.loads(config.read_text())['hooks']['PermissionRequest'][0]['hooks'][0]
             subprocess.run([handler['command'],*handler['args']],env=env,check=True,timeout=5)
             assert host.sessions()[0]['status']=='blocked'
@@ -58,20 +87,24 @@ with tempfile.TemporaryDirectory(prefix='agx-hooks-') as d:
             if os.name!='nt':
                 subprocess.run(command,shell=True,env=env,check=True,timeout=5)
                 assert host.sessions()[0]['status']=='completed'
-            clean={k:v for k,v in env.items() if not k.startswith('AGTERM_')}
+            legacy_env={k:v for k,v in os.environ.items() if not k.startswith(('SHELLSTEAD_','AGTERM_'))}
+            legacy_env.update({k.replace('SHELLSTEAD_','AGTERM_'):v for k,v in env.items() if k.startswith('SHELLSTEAD_')})
+            subprocess.run([sys.executable,str(common/'emit.py'),'active'],env=legacy_env,check=True,timeout=5)
+            assert host.sessions()[0]['status']=='active'
+            clean={k:v for k,v in env.items() if not k.startswith(('SHELLSTEAD_','AGTERM_'))}
             subprocess.run([sys.executable,str(common/'emit.py'),'idle'],env=clean,check=True,timeout=5)
             assert host.sessions()[0]['status']!='idle'
             node=shutil.which('node')
             if node:
                 # Remove only TypeScript's type syntax to run the same Pi logic in the fixture.
-                pi=(root/'.pi/agent/extensions/agterm-x-status.ts').read_text()
+                pi=(root/'.pi/agent/extensions/shellstead-status.ts').read_text()
                 pi='\n'.join(line for line in pi.splitlines() if not line.startswith('import type')).replace('(pi: ExtensionAPI)','(pi)')
                 fixture=root/'pi-test.mjs';fixture.write_text(pi)
                 script=root/'events-test.mjs'
                 script.write_text('''import assert from 'node:assert/strict';
 import { AgentState } from '''+json.dumps((common/'opencode-state.mjs').as_uri())+''';
 import piPlugin from '''+json.dumps(fixture.as_uri())+''';
-import plugin from '''+json.dumps((root/'.config/opencode/agterm-x-status/tui.js').as_uri())+''';
+import plugin from '''+json.dumps((root/'.config/opencode/shellstead-status/tui.js').as_uri())+''';
 const state = new AgentState();
 state.update('session.execution.started',{sessionID:'parent'});
 state.update('session.execution.started',{sessionID:'child'});

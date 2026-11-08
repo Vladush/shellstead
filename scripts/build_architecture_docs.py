@@ -118,7 +118,7 @@ def chapter(section, items):
     return "\n".join(lines)
 
 def index(catalog):
-    lines = ["# agterm-x architecture atlas", "", f"Reviewed {catalog['date']} against prototype {catalog['project_version']}.",
+    lines = ["# shellstead architecture atlas", "", f"Reviewed {catalog['date']} against prototype {catalog['project_version']}.",
       "All four C4 levels are included, with system landscape, dynamic and deployment supporting views.",
       "Class diagrams form C4 level 4; C4 is notation-independent, so the structural views use labelled Mermaid flowcharts.",
       "", "[Open the offline rendered atlas](atlas.html) · [Remaining work](../remaining-work.md) · "
@@ -151,7 +151,7 @@ def index(catalog):
 
 def atlas(catalog, receipts):
     esc = html.escape
-    nav = ['<nav><strong>agterm-x</strong><p>Architecture atlas · prototype 0.4.0</p>',
+    nav = ['<nav><strong>Shellstead</strong><p>Architecture atlas · prototype 0.5.0</p>',
            '<label for="filter">Find a view</label><input id="filter" type="search" placeholder="e.g. restore, PTY, Windows">']
     for key, title in SECTIONS.items():
         nav.append(f"<h3>{esc(title)}</h3>")
@@ -159,9 +159,9 @@ def atlas(catalog, receipts):
             if item["section"] == key:
                 nav.append(f'<a href="#{item["id"]}">{item["id"][:2]} · {esc(item["title"])}</a>')
     nav.append('</nav>')
-    main = ['<main><header><div class="eyebrow">Engineering reference · 07 November 2026</div>',
+    main = ['<main><header><div class="eyebrow">Engineering reference · 08 November 2026</div>',
        '<h1>A native terminal.<br>One persistent process owner.</h1>',
-       '<p>The implemented agterm-x architecture, from system context to C++ ownership, threads and control flows. '
+       '<p>The implemented Shellstead architecture, from system context to C++ ownership, threads and control flows. '
        'Every view links to source files and calls out its limits.</p>',
        '<div class="badges"><span class="badge">32 diagrams</span><span class="badge">All 4 C4 levels</span>'
        '<span class="badge">Offline SVG atlas</span><span class="badge">C++23 · Qt 6.8 · Ghostty</span></div></header>',
@@ -188,7 +188,7 @@ def atlas(catalog, receipts):
              'Rendered with Mermaid CLI ' + esc(receipts["mermaid_cli"]) + '. '
              'No external scripts, fonts or image requests are required.</p></main>']
     return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' \
-        '<title>agterm-x — Architecture atlas</title><style>' + CSS + '</style></head><body>' \
+        '<title>Shellstead — Architecture atlas</title><style>' + CSS + '</style></head><body>' \
         + ''.join(nav + main) + '<script>' + SCRIPT + '</script></body></html>\n'
 
 def check_links():

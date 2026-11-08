@@ -1,5 +1,5 @@
 #ifndef _WIN32
-#include "agterm/pty_session.hpp"
+#include "shellstead/pty_session.hpp"
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -18,7 +18,7 @@
 extern char** environ;
 #endif
 
-namespace agterm {
+namespace shellstead {
 namespace {
 std::runtime_error os_error(const char* what) { return std::runtime_error(std::string(what) + ": " + std::strerror(errno)); }
 class PosixPty final : public IPtyProcess {

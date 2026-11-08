@@ -1,4 +1,4 @@
-# agterm-x
+# Shellstead
 
 C++23 terminal prototype with a native Qt 6.8 QRhi interface, real Ghostty VT cells,
 POSIX `forkpty` / Windows ConPTY, a detached PTY daemon, and an agterm-shaped CLI.
@@ -9,24 +9,24 @@ complete source, shaders, hook installer, tests, and three-platform CI workflow.
 horizontal and vertical splits; persistent scratch and floating Quick Terminal;
 process overlays; blocking fuzzy pickers and prompts; a nine-session view-only
 dashboard; and live shells/screens across GUI exits. The native GUI is a client of
-`agterm-muxd`; closing it leaves the daemon and its PTYs running.
+`shellstead-muxd`; closing it leaves the daemon and its PTYs running.
 
 This is an engineering prototype with a **documented compatibility subset**, not a
-100%-compatible agterm release. See [compatibility](docs/compatibility.md),
+100%-compatible upstream agterm release. See [compatibility](docs/compatibility.md),
 [architecture](docs/architecture.md), and [actual validation](docs/validation.md).
 Native Windows/macOS runtime verification and release hardening remain open.
 
 ## Kubuntu desktop package
 
-The local amd64 package **agterm-x_0.4.1-1_amd64.deb** includes the application-menu
+The local amd64 package **shellstead_0.5.0-1_amd64.deb** includes the application-menu
 entry, icon, AppStream metadata and its matching private Qt runtime, with Wayland
 and X11 plugins. Open the downloaded package with Discover or install it with:
 
 ```sh
-sudo apt install ./agterm-x_0.4.1-1_amd64.deb
+sudo apt install ./shellstead_0.5.0-1_amd64.deb
 ```
 
-Then search the application menu for **agterm-x**. See [Linux installation](docs/installation-linux.md)
+Then search the application menu for **Shellstead**. See [Linux installation](docs/installation-linux.md)
 for state locations, upgrades, removal and package reproduction. The package was
 launch-tested in the available Debian runner; the user's Kubuntu machine was not
 connected, so installation and native Plasma validation have not been performed.
@@ -40,11 +40,11 @@ repository. Start with [what remains](docs/remaining-work.md), the
 C4 levels, class diagrams, deployment, concurrency and runtime flows.
 [Architecture decisions](docs/decisions.md) record the implemented trade-offs.
 
-For continuation by another coding agent, use the comprehensive
+For continuation, start with [Shellstead 0.5.0 migration](docs/rebrand-0.5.0.md) and the comprehensive
 [Gemini Argon 4 High handover](docs/handover-gemini-argon-4-high.md).
 
-The requested location is `/home/vlad/Projects/agterm-x`. It was created in the
-available execution environment; the user's computer was not mounted here.
+The import defaults to `/home/vlad/Projects/shellstead`. Development and testing
+occurred in the execution workspace; the user's computer was not mounted here.
 The portable Git bundle preserves the complete history for import into that same
 path locally. See [local repository setup](docs/local-repository.md).
 
@@ -57,14 +57,14 @@ the GUI test driver. Use one matching Qt SDK: QRhi's private headers are version
 specific. GCC 14.2 and Qt 6.8.3 were used for Linux validation.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAGTERM_BUILD_GUI=ON \
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON \
   -DCMAKE_PREFIX_PATH=/path/to/Qt/6.8.3/gcc_64
 cmake --build build --config Release --parallel 2
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Omit `AGTERM_BUILD_GUI=ON` to build only `agtermctl`, `agterm-muxd`, and the original
-single-session `agterm-headless`. None of those binaries depends on Qt.
+Omit `SHELLSTEAD_BUILD_GUI=ON` to build only `shellsteadctl`, `shellstead-muxd`, and the original
+single-session `shellstead-headless`. None of those binaries depends on Qt.
 For Windows use the MSVC Qt SDK and a recent Windows SDK with ConPTY/AF_UNIX.
 For macOS use the corresponding Qt clang SDK. Linux needs OpenGL development
 libraries, xkbcommon, and optionally X11 development headers for the global hotkey.
@@ -83,12 +83,12 @@ and selects a baseline CPU target for portable binaries.
 Use a dedicated endpoint to coexist with upstream agterm:
 
 ```sh
-mkdir -p "$HOME/.agterm-x"
-chmod 700 "$HOME/.agterm-x"
-build/agterm --socket "$HOME/.agterm-x/agterm.sock"
+mkdir -p "$HOME/.shellstead"
+chmod 700 "$HOME/.shellstead"
+build/shellstead --socket "$HOME/.shellstead/shellstead.sock"
 ```
 
-The GUI starts its sibling `agterm-muxd` if needed. Reopen the same command to
+The GUI starts its sibling `shellstead-muxd` if needed. Reopen the same command to
 reattach. The daemon's layout, readiness and diagnostic files sit beside the socket.
 `--no-start` attaches without launching a daemon. `--graphics` selects `auto`,
 `vulkan`, `opengl`, `metal`, `d3d11`, or `d3d12`; availability depends on Qt and the
@@ -97,36 +97,36 @@ host driver. The Qt **software scenegraph** cannot draw `QQuickRhiItem` surfaces
 On Windows, run from PowerShell after building:
 
 ```powershell
-$state = Join-Path $env:LOCALAPPDATA 'agterm-x'
+$state = Join-Path $env:LOCALAPPDATA 'shellstead'
 New-Item -ItemType Directory -Force $state | Out-Null
-.\build\Release\agterm.exe --socket (Join-Path $state 'agterm.sock')
+.\build\Release\shellstead.exe --socket (Join-Path $state 'shellstead.sock')
 ```
 
 The **Window +** button creates and opens another native window. Multiple GUI
 processes share one daemon. To attach explicitly, create a logical window with
-`agtermctl window new --json`, then pass its `result.id` to `agterm --window ID`.
+`shellsteadctl window new --json`, then pass its `result.id` to `shellstead --window ID`.
 The CLI alone creates the logical window; it does not launch a GUI process.
 
 ## Control examples
 
-Spawned shells receive `AGTERM_SOCKET`, `AGTERM_STATE_DIR`, `AGTERM_SESSION_ID`, and
-`AGTERM_PANE_ID`. Put the built `agtermctl` on PATH, then from such a shell:
+Spawned shells receive `SHELLSTEAD_SOCKET`, `SHELLSTEAD_STATE_DIR`, `SHELLSTEAD_SESSION_ID`, and
+`SHELLSTEAD_PANE_ID`. Put the built `shellsteadctl` on PATH, then from such a shell:
 
 ```sh
-agtermctl tree --json
-agtermctl session new --name build --cwd /path/to/project
-agtermctl session split on --axis horizontal
-agtermctl session type 'echo hello_agterm
+shellsteadctl tree --json
+shellsteadctl session new --name build --cwd /path/to/project
+shellsteadctl session split on --axis horizontal
+shellsteadctl session type 'echo hello_shellstead
 ' --pane right
-agtermctl session text --pane right --all
-agtermctl session companion new --name watcher --command 'tail -f app.log' --no-select
-agtermctl session scratch on
-agtermctl quick show
-agtermctl overlay 'python -m my_interactive_tool' --size-percent 80
-printf 'alpha\nbeta\n' | agtermctl pick --prompt 'Choose a project'
-agtermctl ask 'Continue?' --input line --button yes=Continue --button cancel=Cancel --json
-agtermctl session status blocked --target "$AGTERM_SESSION_ID"
-agtermctl events read --json
+shellsteadctl session text --pane right --all
+shellsteadctl session companion new --name watcher --command 'tail -f app.log' --no-select
+shellsteadctl session scratch on
+shellsteadctl quick show
+shellsteadctl overlay 'python -m my_interactive_tool' --size-percent 80
+printf 'alpha\nbeta\n' | shellsteadctl pick --prompt 'Choose a project'
+shellsteadctl ask 'Continue?' --input line --button yes=Continue --button cancel=Cancel --json
+shellsteadctl session status blocked --target "$SHELLSTEAD_SESSION_ID"
+shellsteadctl events read --json
 ```
 
 Options follow the leaf subcommand. Outside the terminal, append `--socket PATH`.
@@ -154,19 +154,19 @@ The dashboard scales existing grids and never sends input or resizes their PTYs.
 * **Layout (Mode 1):** after the daemon stops, start it with a saved `--layout-file`
   and `--restore-mode layout`. Rebuilds workspaces/sessions/companions/splits with fresh
   shells. This is the GUI launcher's default on daemon restart.
-* **Commands (Mode 2):** manually launch `agterm-muxd --restore-mode commands` with the
+* **Commands (Mode 2):** manually launch `shellstead-muxd --restore-mode commands` with the
   same layout path to rerun recorded **startup commands**. It does not capture and
   replay arbitrary interactive shell history.
 
 Live restore requires the daemon to survive. It does not preserve processes through
-logout, reboot or daemon crashes. `agtermctl daemon stop` shuts down the daemon and
+logout, reboot or daemon crashes. `shellsteadctl daemon stop` shuts down the daemon and
 its owned PTYs; closing a GUI window merely disconnects it.
 
 ## Agent hooks
 
 ```sh
-python scripts/install_hooks.py --agent all --cli /absolute/path/to/agtermctl --dry-run
-python scripts/install_hooks.py --agent all --cli /absolute/path/to/agtermctl
+python scripts/install_hooks.py --agent all --cli /absolute/path/to/shellsteadctl --dry-run
+python scripts/install_hooks.py --agent all --cli /absolute/path/to/shellsteadctl
 ```
 
 The installer merges Claude Code and Codex hooks and installs Pi/OpenCode adapters.
@@ -178,21 +178,21 @@ isolated homes; no real agent configuration was changed while building this arch
 
 ## TCP bridge and tests
 
-`agterm-muxd --tcp-port 0 --socket PATH` adds authenticated IPv4 loopback TCP alongside
+`shellstead-muxd --tcp-port 0 --socket PATH` adds authenticated IPv4 loopback TCP alongside
 AF_UNIX. The readiness JSON gives the port; the token is a private file beside the
 socket. Clients use `--socket tcp://127.0.0.1:PORT --token-file PATH`.
 For runners that prohibit AF_UNIX, choose `--tcp-only` explicitly; configure tests
-with `-DAGTERM_TEST_TCP_ONLY=ON`. The GUI's `--tcp-only --socket PATH` launcher writes
+with `-DSHELLSTEAD_TEST_TCP_ONLY=ON`. The GUI's `--tcp-only --socket PATH` launcher writes
 and reuses a private readiness file. No transport fallback is silent.
 
 WSL mirrored networking/localhost forwarding may reach the listener. Default WSL
 NAT and Docker networking are not transparently covered; the server does not bind
-to a public interface. The bridge is an agterm-x extension, not upstream wire parity.
+to a public interface. The bridge is an shellstead extension, not upstream wire parity.
 
 On a graphical desktop, run the actual GUI regression separately:
 
 ```sh
-python tests/gui_smoke.py --daemon build/agterm-muxd --cli build/agtermctl \
+python tests/gui_smoke.py --daemon build/shellstead-muxd --cli build/shellsteadctl \
   --driver build/gui-driver --output build/gui-results
 ```
 

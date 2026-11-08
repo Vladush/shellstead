@@ -63,15 +63,15 @@ Those streaming commands are out of scope here.
 | `pick`, `ask`, their `open/result/cancel` forms | Basic fuzzy items, custom value, buttons and text input; no full upstream choice/style/follow contract |
 | `events --json` | Polls events.read and prints bare event objects; simplified human formatting |
 | `events read --json` | Extension: one event batch |
-| `daemon stop`, `agterm-x.*` | Extensions for daemon shutdown, GUI frames/input/leases and promise waits |
+| `daemon stop`, `shellstead.*` | Extensions for daemon shutdown, GUI frames/input/leases and promise waits |
 
-The old `agterm-headless` deliberately retains its single-session M1 behavior and
-regression suite; use `agterm-muxd` for the features above. Explicit session targets
+The old `shellstead-headless` deliberately retains its single-session M1 behavior and
+regression suite; use `shellstead-muxd` for the features above. Explicit session targets
 can resolve across windows; `--window` restricts the lookup. Targets accept `active`,
 UUIDs/prefixes, and pane suffixes. GUI frames and raw input use stable pane IDs.
 Companion rows are included in JSON; human tree output remains simplified.
 
-Blocking CLI calls use a second `agterm-x.wait` RPC after upstream-shaped open calls.
+Blocking CLI calls use a second `agterm-x.wait` RPC (alias: `shellstead.wait`) after upstream-shaped open calls.
 This protocol extension is required by this implementation's CLI. It is **not** the
 upstream overlay helper handshake, and an upstream client will not have the same
 blocking/cancellation behavior. `--block`, `--no-block` and the implemented option
@@ -90,13 +90,23 @@ Pinned upstream CLI resolution is `--socket`, then `AGTERM_STATE_DIR/agterm.sock
 then macOS application support (or `/tmp/agterm/agterm.sock`). It does **not** read
 `AGTERM_SOCKET` in the inspected implementation.
 
-This project deliberately implements the requested cross-platform extension:
-`--socket` > `AGTERM_SOCKET` > `AGTERM_STATE_DIR/agterm.sock` > OS fallback.
-Linux uses `$XDG_RUNTIME_DIR/agterm.sock`, or a private `/tmp/agterm-UID/agterm.sock`.
-Windows uses `%LOCALAPPDATA%\agterm\agterm.sock`. macOS uses upstream's fallback.
-Each child receives both `AGTERM_SOCKET` and `AGTERM_STATE_DIR`, plus session and pane IDs.
+Shellstead resolution is `--socket` > `SHELLSTEAD_SOCKET` >
+`SHELLSTEAD_STATE_DIR/shellstead.sock` > `AGTERM_SOCKET` >
+`AGTERM_STATE_DIR/agterm.sock` > the OS default. The new family wins over legacy
+configuration. Linux uses `$XDG_RUNTIME_DIR/shellstead.sock` or
+`/tmp/shellstead-UID/shellstead.sock`; Windows uses
+`%LOCALAPPDATA%\shellstead\shellstead.sock`; macOS uses
+`~/Library/Application Support/shellstead/shellstead.sock` (or `/tmp/shellstead/shellstead.sock`).
+The package wrapper defaults to `$XDG_STATE_HOME/shellstead`, or
+`~/.local/state/shellstead`, only when neither family is configured.
+Children receive both variable families with identical endpoint/session/pane values.
+Token-file lookup accepts `SHELLSTEAD_TOKEN_FILE`, falling back to `AGTERM_TOKEN_FILE`.
 
-The TCP `token` field and `tcp://127.0.0.1:PORT` endpoint syntax are extensions.
+Servers accept both `shellstead.*` and legacy `agterm-x.*` extension commands.
+Clients retain the old extension spelling on the wire for existing daemon compatibility;
+ordinary upstream-shaped commands are unchanged. Legacy executable aliases are installed.
+These are Shellstead compatibility extensions, not claims of upstream full parity.
+
 They are not additions required by upstream. WSL2 localhost requires an appropriate
 networking configuration; NAT mode and Docker are not transparently covered.
 

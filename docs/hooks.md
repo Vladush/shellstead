@@ -10,12 +10,12 @@ modify arbitrary project-local agent configs.
 |---|---|---|
 | Claude Code | `.claude/settings.json` | SessionStart/End idle; prompt/tool activity active; PermissionRequest and permission notifications blocked; Stop completed |
 | Codex CLI | `.codex/config.toml` | Inline lifecycle hooks; features.hooks enabled; start/end idle, prompt/tool active, permission blocked, stop completed |
-| Pi | `.pi/agent/extensions/agterm-x-status.ts` | agent_start active; agent_settled completed; ui_prompt_start blocked; ui_prompt_end resumes previous activity; shutdown idle |
-| OpenCode current TUI | `.config/opencode/agterm-x-status/` and `cli.json` | Selected session family; execution boundaries active/completed/blocked; permission and form waits blocked |
-| OpenCode v1 option | `.config/opencode/plugins/agterm-x-status.js` | Legacy session.status / permission / question events; server must be launched within the terminal |
+| Pi | `.pi/agent/extensions/shellstead-status.ts` | agent_start active; agent_settled completed; ui_prompt_start blocked; ui_prompt_end resumes previous activity; shutdown idle |
+| OpenCode current TUI | `.config/opencode/shellstead-status/` and `cli.json` | Selected session family; execution boundaries active/completed/blocked; permission and form waits blocked |
+| OpenCode v1 option | `.config/opencode/plugins/shellstead-status.js` | Legacy session.status / permission / question events; server must be launched within the terminal |
 
-Shared helpers live in `.config/agterm-x/hooks/`. Python invokes `agtermctl` with an
-argument vector and no shell, inherits AGTERM socket/token resolution, and returns
+Shared helpers live in `.config/shellstead/hooks/`. Python invokes `shellsteadctl` with an
+argument vector and no shell, inherits SHELLSTEAD socket/token resolution, and returns
 success even if the terminal has closed. Node adapters serialize reports so slow
 spawns cannot reorder status. No hook uploads data or logs agent prompts.
 

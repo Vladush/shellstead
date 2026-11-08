@@ -1,4 +1,4 @@
-#include "agterm/protocol.hpp"
+#include "shellstead/protocol.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <thread>
@@ -7,7 +7,7 @@ void require(bool condition, const char* message) {
     if (!condition) { std::cerr << message << '\n'; std::exit(1); }
 }
 int main() {
-    agterm::EventRingBuffer ring("test-run");
+    shellstead::EventRingBuffer ring("test-run");
     auto anchor = ring.read({});
     require(anchor["result"]["events"]["next"] == 0, "initial anchor");
     ring.publish("status", "a"); ring.publish("notify", "b"); ring.publish("status", "c");

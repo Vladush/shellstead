@@ -1,6 +1,6 @@
-# Install agterm-x on Kubuntu
+# Install Shellstead on Kubuntu
 
-The local package is `agterm-x_0.4.1-1_amd64.deb`, for Intel/AMD 64-bit Linux.
+The local package is `shellstead_0.5.0-1_amd64.deb`, for Intel/AMD 64-bit Linux.
 It includes the binaries and a private matching Qt 6.8.3 runtime, with Wayland and
 X11 plugins. Kubuntu's system Qt and graphics drivers remain distribution-managed.
 
@@ -11,13 +11,13 @@ If your file association opens another application, use **Open With → Discover
 or run this command in the directory containing the downloaded file:
 
 ```sh
-sudo apt install ./agterm-x_0.4.1-1_amd64.deb
+sudo apt install ./shellstead_0.5.0-1_amd64.deb
 ```
 
-Search the application menu for **agterm-x**, or find it in **System**. You can
-pin its launcher to the Plasma task manager. Run `agterm-x` from any terminal.
+Search the application menu for **Shellstead**, or find it in **System**. You can
+pin its launcher to the Plasma task manager. Run `shellstead` from any terminal.
 The package supplies an icon, desktop application ID and AppStream catalog so
-desktop menus and Discover can identify it as the `agterm-x` package.
+desktop menus and Discover can identify it as the `shellstead` package.
 
 The installation requires administrator authentication, like other system
 packages. Run the application as your normal user. No service or autostart entry
@@ -32,32 +32,36 @@ compatibility and input/accessibility limitations described in the repository.
 
 | Item | Location / behavior |
 |---|---|
-| GUI command | `/usr/bin/agterm-x` |
-| Control command | `/usr/bin/agtermctl`, also `/usr/bin/agterm-xctl` |
-| Private binaries, Qt, QML and plugins | `/usr/lib/agterm-x/` |
-| Desktop entry | `/usr/share/applications/local.agtermx.AgtermX.desktop` |
-| Icon | `/usr/share/icons/hicolor/scalable/apps/local.agtermx.AgtermX.svg` |
-| Application metadata | `/usr/share/metainfo/` and `/usr/share/swcatalog/xml/agterm-x.xml.gz` |
-| Instructions, build manifest and notices | `/usr/share/doc/agterm-x/` |
-| Optional hook installer | `/usr/share/agterm-x/scripts/install_hooks.py` |
-| Default state | `${XDG_STATE_HOME:-$HOME/.local/state}/agterm-x/` |
+| GUI command | `/usr/bin/shellstead` |
+| Control command | `/usr/bin/shellsteadctl`; legacy `agtermctl` and `agterm-xctl` aliases |
+| Private binaries, Qt, QML and plugins | `/usr/lib/shellstead/` |
+| Desktop entry | `/usr/share/applications/local.shellstead.Shellstead.desktop` |
+| Icon | `/usr/share/icons/hicolor/scalable/apps/local.shellstead.Shellstead.svg` |
+| Application metadata | `/usr/share/metainfo/` and `/usr/share/swcatalog/xml/shellstead.xml.gz` |
+| Instructions, build manifest and notices | `/usr/share/doc/shellstead/` |
+| Optional hook installer | `/usr/share/shellstead/scripts/install_hooks.py` |
+| Default state | `${XDG_STATE_HOME:-$HOME/.local/state}/shellstead/` |
 
 The socket, layout JSON, readiness file and diagnostic log live in the state
-directory. Existing `AGTERM_SOCKET` / `AGTERM_STATE_DIR` variables and explicit
+directory. Existing `SHELLSTEAD_SOCKET` / `SHELLSTEAD_STATE_DIR` variables, legacy
+`AGTERM_SOCKET` / `AGTERM_STATE_DIR`, and explicit
 `--socket` options retain precedence. The default avoids sharing upstream agterm's
 endpoint. No data from a previous source build is automatically moved or deleted.
 
-Closing a window leaves its daemon and shells running. Reopening agterm-x attaches
+Closing a window leaves its daemon and shells running. Reopening shellstead attaches
 to those shells. To stop **all** sessions deliberately, first save any work in
 them, then use:
 
 ```sh
-agtermctl daemon stop
+shellsteadctl daemon stop
 ```
 
-`agtermctl` is also the compatibility command used by hooks. If another installed
-package owns that path, apt/dpkg will report the conflict; do not force an
-overwrite. Select a non-conflicting control-command packaging policy first.
+The package also installs `agterm` and `agterm-x` GUI aliases. It declares
+`Conflicts: agterm-x` and `Replaces: agterm-x`, so apt removes the previous package
+while installing Shellstead. It does not overwrite an unrelated upstream package.
+
+See [migration](rebrand-0.5.0.md) before upgrading from 0.4.1. The new default state
+directory is separate; nothing automatically moves or deletes your old state.
 
 ## Upgrade and remove
 
@@ -69,7 +73,7 @@ kill shells. No online update repository is registered by this local package.
 Remove via Discover's installed-applications view or:
 
 ```sh
-sudo apt remove agterm-x
+sudo apt remove shellstead
 ```
 
 Stop sessions before removal if you want the daemon to exit. Removal leaves user
@@ -78,13 +82,13 @@ exit ends live processes; saved layouts can start fresh shells on a later launch
 
 ## Troubleshooting
 
-- Launch from a terminal to see errors; inspect `agterm.sock.log` in the state
+- Launch from a terminal to see errors; inspect `shellstead.sock.log` in the state
   directory for daemon errors.
-- The normal GPU backend is selected by Qt. `agterm-x --graphics opengl` selects
+- The normal GPU backend is selected by Qt. `shellstead --graphics opengl` selects
   OpenGL explicitly. The Qt software scenegraph cannot render the QRhi surface.
 - To compare the X11 path on a Wayland desktop with Xwayland installed, use
-  `QT_QPA_PLATFORM=xcb agterm-x`. Native Wayland plugins are included in the package.
-- On Wayland, the Quick Terminal shortcut currently works while agterm-x is
+  `QT_QPA_PLATFORM=xcb shellstead`. Native Wayland plugins are included in the package.
+- On Wayland, the Quick Terminal shortcut currently works while shellstead is
   focused; a system-wide shortcut portal implementation remains pending.
 - After installing while Discover is open, close and reopen Discover to refresh
   its view. Menu entries are installed as normal system desktop files.
@@ -107,7 +111,7 @@ python3 scripts/collect_package_notices.py \
   --uucode /path/to/uucode --output build/package-notices
 python3 scripts/package_linux.py --build build \
   --qt /path/to/Qt/6.8.3/gcc_64 --notices build/package-notices \
-  --output build/agterm-x_0.4.1-1_amd64.deb
+  --output build/shellstead_0.5.0-1_amd64.deb
 ```
 
 The first command downloads Qt source archives to collect unmodified license and
@@ -116,10 +120,10 @@ The matching dependency source URLs are recorded alongside notices in the packag
 The package can be inspected without installing it:
 
 ```sh
-dpkg-deb --info build/agterm-x_0.4.1-1_amd64.deb
-dpkg-deb --contents build/agterm-x_0.4.1-1_amd64.deb
-dpkg-deb --extract build/agterm-x_0.4.1-1_amd64.deb /tmp/agterm-x-package
-/tmp/agterm-x-package/usr/bin/agterm-x --version
+dpkg-deb --info build/shellstead_0.5.0-1_amd64.deb
+dpkg-deb --contents build/shellstead_0.5.0-1_amd64.deb
+dpkg-deb --extract build/shellstead_0.5.0-1_amd64.deb /tmp/shellstead-package
+/tmp/shellstead-package/usr/bin/shellstead --version
 ```
 
 ## Validation boundary

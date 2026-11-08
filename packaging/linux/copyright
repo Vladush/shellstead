@@ -1,13 +1,13 @@
-agterm-x local development package
+shellstead local development package
 
 The application source and build instructions accompany this package in the
-agterm-x repository delivery. No project-wide license has been selected for
-agterm-x; AppStream records LicenseRef-unlicensed rather than inventing one.
+shellstead repository delivery. No project-wide license has been selected for
+shellstead; AppStream records LicenseRef-unlicensed rather than inventing one.
 
 Third-party code retains its own licenses. The unmodified notices in third-party/
 cover Qt 6.8.3 (qtbase, qtdeclarative, qtwayland, qtsvg), ICU 73.2, Ghostty VT,
 uucode/Unicode data, nlohmann/json, and CLI11. Qt is dynamically linked; its shared
-libraries are replaceable under /usr/lib/agterm-x/lib. This package imposes no
+libraries are replaceable under /usr/lib/shellstead/lib. This package imposes no
 restriction on replacing or debugging those libraries. See Qt's LGPL/GPL and
 third-party license texts in third-party/qtbase/LICENSES and the other modules.
 

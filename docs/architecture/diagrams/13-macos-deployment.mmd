@@ -1,9 +1,9 @@
 flowchart TD
     subgraph mac["macOS workstation | User account"]
-        gui["agterm | Qt Quick process"]
+        gui["shellstead | Qt Quick process"]
         native["Native desktop | Qt platform integration, Metal, Carbon hotkey"]
-        mux["agterm-muxd | Detached process"]
-        ctl["agtermctl | Short-lived CLI"]
+        mux["shellstead-muxd | Detached process"]
+        ctl["shellsteadctl | Short-lived CLI"]
         child["Login-independent interactive shell | forkpty child"]
         files[("User state directory | Socket, layout, lock and readiness")]
         gui -->|"Window, rendering and hotkey APIs"| native

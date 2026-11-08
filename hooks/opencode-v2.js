@@ -1,10 +1,10 @@
 import { reporter } from '__REPORTER_URL__';
 import { AgentState } from '__STATE_URL__';
-// TUI context owns the local AGTERM_* environment, even with a remote/shared server.
+// TUI context owns the local SHELLSTEAD_* environment, even with a remote/shared server.
 export default {
-  id: 'agterm-x.status',
+  id: 'shellstead.status',
   setup(ctx) {
-    if (!process.env.AGTERM_SESSION_ID) return;
+    if (!(process.env.SHELLSTEAD_SESSION_ID || process.env.AGTERM_SESSION_ID)) return;
     const report = reporter();
     let root, state = new AgentState(), last, disposed = false;
     const family = new Set();

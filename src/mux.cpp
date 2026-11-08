@@ -1,11 +1,11 @@
-#include "agterm/mux.hpp"
-#include "agterm/pty_session.hpp"
+#include "shellstead/mux.hpp"
+#include "shellstead/pty_session.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <regex>
 
-namespace agterm {
+namespace shellstead {
 namespace {
 using Clock = std::chrono::steady_clock;
 bool toggle(const Json& args, bool current) {
@@ -50,7 +50,7 @@ struct MuxState::Impl {
         std::vector<std::shared_ptr<Session>> sessions;
     };
     struct Window {
-        std::string id = uuid(), name = "agterm-x", selected;
+        std::string id = uuid(), name = "shellstead", selected;
         std::vector<Workspace> workspaces;
     };
     struct Job {
@@ -123,10 +123,12 @@ struct MuxState::Impl {
             argv = {"/bin/sh", "-c", command};
 #endif
         }
-        SpawnOptions opts{argv, cwd, {{"AGTERM_SOCKET", options.child_endpoint}, {"AGTERM_SESSION_ID", sid},
-            {"AGTERM_PANE_ID", pane->id}, {"AGTERM_STATE_DIR", fs_string(fs_path(options.socket).parent_path())},
+        SpawnOptions opts{argv, cwd, {{"SHELLSTEAD_SOCKET", options.child_endpoint}, {"SHELLSTEAD_SESSION_ID", sid},
+            {"SHELLSTEAD_PANE_ID", pane->id}, {"SHELLSTEAD_STATE_DIR", fs_string(fs_path(options.socket).parent_path())},
             {"TERM", "xterm-256color"}, {"COLORTERM", "truecolor"}}, 100, 30};
-        if (!options.token_file.empty()) opts.environment["AGTERM_TOKEN_FILE"] = options.token_file;
+        if (!options.token_file.empty()) opts.environment["SHELLSTEAD_TOKEN_FILE"] = options.token_file;
+        for (const auto& [key, value] : opts.environment)
+            if (key.starts_with("SHELLSTEAD_")) opts.environment["AGTERM_" + key.substr(11)] = value;
         // The callback must never acquire the last Pane owner and destroy/join
         // its own PTY reader/waiter thread during concurrent session closure.
         pane->terminal.spawn(opts, [state = pane->exit_state](int code) {
@@ -253,7 +255,7 @@ struct MuxState::Impl {
             if (saved.value("version", 0) != 1 || !saved.at("windows").is_array()) throw std::runtime_error("unsupported layout file");
             for (auto& saved_w : saved.at("windows")) {
                 if (windows.size() >= 8) throw std::runtime_error("too many saved windows");
-                windows.emplace_back(); auto& w = windows.back(); w.name = saved_w.value("name", "agterm-x");
+                windows.emplace_back(); auto& w = windows.back(); w.name = saved_w.value("name", "shellstead");
                 for (auto& saved_ws : saved_w.at("workspaces")) {
                     w.workspaces.push_back({uuid(), saved_ws.at("name"), {}}); auto& ws = w.workspaces.back();
                     std::map<std::string, std::string> ids;
@@ -291,10 +293,12 @@ struct MuxState::Impl {
 
     ControlReply dispatch(const Json& request) {
         std::lock_guard lock(mutex);
-        const auto cmd = request.at("cmd").get<std::string>(); auto args = request.value("args", Json::object());
+        auto cmd = request.at("cmd").get<std::string>();
+        if (cmd.starts_with("agterm-x.")) cmd.replace(0, 9, "shellstead.");
+        auto args = request.value("args", Json::object());
         if (!args.is_object()) return failure("args must be an object");
         const auto target = request.value("target", std::string("active"));
-        if (cmd == "agterm-x.shutdown") { stopping = true; return success(); }
+        if (cmd == "shellstead.shutdown") { stopping = true; return success(); }
         if (cmd == "events.read") {
             std::optional<std::pair<std::string, std::uint64_t>> cursor;
             if (args.contains("run") != args.contains("after")) return failure("run and after must be supplied together");
@@ -315,15 +319,15 @@ struct MuxState::Impl {
             }
             return events.read(cursor, kinds, args.value("limit", 100));
         }
-        if (cmd == "agterm-x.wait") {
+        if (cmd == "shellstead.wait") {
             auto j = jobs.at(target);
             if (j->done) return job_response(j);
             if (j->waiting) return failure("job already has a blocking waiter");
             j->waiting = true;
             return ControlReply(j->future, [this, id = j->id] { cancel(id, "client-disconnected"); });
         }
-        if (cmd == "pick.result" || cmd == "ask.result" || cmd == "agterm-x.overlay.result") return job_response(jobs.at(target));
-        if (cmd == "pick.cancel" || cmd == "ask.cancel" || cmd == "agterm-x.cancel") {
+        if (cmd == "pick.result" || cmd == "ask.result" || cmd == "shellstead.overlay.result") return job_response(jobs.at(target));
+        if (cmd == "pick.cancel" || cmd == "ask.cancel" || cmd == "shellstead.cancel") {
             auto j = jobs.at(target); finish(j, {{"result", "cancelled"}}); return success({{"id", j->id}});
         }
         // Explicit session IDs are globally unique, including hooks from another window.
@@ -336,12 +340,12 @@ struct MuxState::Impl {
             if (!found.empty()) args["window"] = found;
         }
         auto& w = window(args);
-        if (cmd == "agterm-x.attach") {
+        if (cmd == "shellstead.attach") {
             const auto id = uuid(); clients[id] = {w.id};
             return success({{"client", id}, {"window", w.id}, {"protocol", 1}});
         }
-        if (cmd == "agterm-x.detach") { clients.erase(target); return success(); }
-        if (cmd == "agterm-x.snapshot") {
+        if (cmd == "shellstead.detach") { clients.erase(target); return success(); }
+        if (cmd == "shellstead.snapshot") {
             auto client = args.at("client").get<std::string>(); auto found = clients.find(client);
             if (found == clients.end() || found->second.window != w.id) return failure("viewer lease expired; attach again");
             found->second.seen = Clock::now();
@@ -359,7 +363,7 @@ struct MuxState::Impl {
                 payload["dialogs"].push_back({{"id", j->id}, {"kind", j->kind}, {"args", j->args}});
             return success(std::move(payload));
         }
-        if (cmd == "agterm-x.answer") {
+        if (cmd == "shellstead.answer") {
             auto j = jobs.at(target);
             auto viewer = clients.find(args.at("client").get<std::string>());
             if (viewer == clients.end() || viewer->second.window != j->window) return failure("viewer not attached to dialog window");
@@ -380,7 +384,7 @@ struct MuxState::Impl {
         if (cmd == "tree") return success({{"tree", tree(w)}});
         if (cmd == "window.new") {
             if (windows.size() >= 8) return failure("window limit reached");
-            windows.emplace_back(); auto& win = windows.back(); win.name = args.value("name", "agterm-x");
+            windows.emplace_back(); auto& win = windows.back(); win.name = args.value("name", "shellstead");
             win.workspaces.push_back({uuid(), "default", {}}); add_session(win, win.workspaces.front(), Json::object());
             return success({{"id", win.id}});
         }
@@ -432,16 +436,16 @@ struct MuxState::Impl {
             auto text = args.at("text").get<std::string>(); std::replace(text.begin(), text.end(), '\n', '\r');
             return quick->terminal.write_input(text) ? success() : failure("quick terminal unavailable");
         }
-        if (cmd == "agterm-x.input" || cmd == "agterm-x.resize" || cmd == "agterm-x.scroll" || cmd == "agterm-x.key" || cmd == "agterm-x.paste") {
+        if (cmd == "shellstead.input" || cmd == "shellstead.resize" || cmd == "shellstead.scroll" || cmd == "shellstead.key" || cmd == "shellstead.paste") {
             auto p = pane_id(target);
-            if (cmd == "agterm-x.resize") {
+            if (cmd == "shellstead.resize") {
                 const int cols = args.at("cols"), rows = args.at("rows");
                 if (cols < 1 || rows < 1 || cols > 512 || rows > 256) return failure("render size must be at most 512x256");
                 p->terminal.resize(cols, rows); return success();
             }
-            if (cmd == "agterm-x.scroll") { p->terminal.scroll(args.value("rows", 0)); return success(); }
-            if (cmd == "agterm-x.key") return !p->exited && p->terminal.key_input(args) ? success() : failure("pane unavailable");
-            if (cmd == "agterm-x.paste") return !p->exited && p->terminal.paste_input(args.at("text")) ? success() : failure("pane unavailable");
+            if (cmd == "shellstead.scroll") { p->terminal.scroll(args.value("rows", 0)); return success(); }
+            if (cmd == "shellstead.key") return !p->exited && p->terminal.key_input(args) ? success() : failure("pane unavailable");
+            if (cmd == "shellstead.paste") return !p->exited && p->terminal.paste_input(args.at("text")) ? success() : failure("pane unavailable");
             return !p->exited && p->terminal.write_input(args.at("text").get<std::string>()) ? success() : failure("pane unavailable");
         }
         auto s = session(w, target);

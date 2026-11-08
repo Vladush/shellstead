@@ -2,7 +2,7 @@ flowchart TD
     clients["GUI and CLI | External client processes"]
     child["Shell or application | Child process"]
     disk[("Private state files")]
-    subgraph daemon["agterm-muxd | Container"]
+    subgraph daemon["shellstead-muxd | Container"]
         main["muxd_main | Startup, 20 ms tick loop and shutdown"]
         server["ControlServer | AF_UNIX / optional TCP, 8 workers"]
         model["MuxState::Impl | Model, targeting, jobs, leases and layout"]

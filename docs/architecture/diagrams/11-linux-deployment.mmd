@@ -1,11 +1,11 @@
 flowchart TD
     subgraph linux["Linux workstation | User account"]
         subgraph ui["Desktop session"]
-            gui["agterm | Qt Quick / QRhi process"]
+            gui["shellstead | Qt Quick / QRhi process"]
             display["X11 or Wayland compositor | Vulkan / OpenGL driver"]
         end
-        mux["agterm-muxd | Detached process"]
-        ctl["agtermctl | Short-lived process"]
+        mux["shellstead-muxd | Detached process"]
+        ctl["shellsteadctl | Short-lived process"]
         children["Shells and applications | forkpty children"]
         state[("User-owned state directory | Socket, layout, lock, readiness, token")]
         gui -->|"Qt windows and GPU commands"| display

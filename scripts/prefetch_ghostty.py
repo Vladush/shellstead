@@ -29,7 +29,7 @@ def main():
     args = parser.parse_args()
     def fetch(package):
         url, expected = package
-        with tempfile.TemporaryDirectory(prefix='agterm-dep-') as temp:
+        with tempfile.TemporaryDirectory(prefix='shellstead-dep-') as temp:
             root = Path(temp)
             archive = root / 'source.tar.gz'
             with urllib.request.urlopen(url, timeout=60) as response:

@@ -1,11 +1,11 @@
 #pragma once
-#include "agterm/protocol.hpp"
+#include "shellstead/protocol.hpp"
 #include <functional>
 #include <future>
 #include <memory>
 #include <optional>
 
-namespace agterm {
+namespace shellstead {
 // A deferred response keeps this one request/connection open. cancel is invoked
 // when the client disconnects or the server stops, never on the GUI thread.
 struct ControlReply {
@@ -34,6 +34,6 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-// A tcp://127.0.0.1:PORT endpoint is an agterm-x extension; upstream is AF_UNIX.
+// A tcp://127.0.0.1:PORT endpoint is an shellstead extension; upstream is AF_UNIX.
 std::string rpc(const std::string& endpoint, const Json& request, int timeout_seconds = 5);
 }

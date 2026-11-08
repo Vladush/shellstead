@@ -5,7 +5,7 @@
 #include <windows.h>
 #elif defined(Q_OS_MACOS)
 #include <Carbon/Carbon.h>
-#elif defined(AGTERM_HAVE_X11)
+#elif defined(SHELLSTEAD_HAVE_X11)
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
 #endif
@@ -22,7 +22,7 @@ GlobalHotkey::GlobalHotkey(std::function<void()> action, QObject* parent) : QObj
         registered_ = RegisterEventHotKey(50, controlKey, id, GetApplicationEventTarget(), 0, &key) == noErr;
         platform_ = key;
     }
-#elif defined(AGTERM_HAVE_X11)
+#elif defined(SHELLSTEAD_HAVE_X11)
     if (qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland") return;
     auto display = XOpenDisplay(nullptr); if (!display) return; platform_ = display;
     const auto key = XKeysymToKeycode(display, XK_grave);
@@ -46,7 +46,7 @@ GlobalHotkey::~GlobalHotkey() {
 #elif defined(Q_OS_MACOS)
     if (platform_) UnregisterEventHotKey(static_cast<EventHotKeyRef>(platform_));
     if (handler_) RemoveEventHandler(static_cast<EventHandlerRef>(handler_));
-#elif defined(AGTERM_HAVE_X11)
+#elif defined(SHELLSTEAD_HAVE_X11)
     for (auto notifier : findChildren<QSocketNotifier*>()) notifier->setEnabled(false);
     if (platform_) XCloseDisplay(static_cast<Display*>(platform_));
 #endif

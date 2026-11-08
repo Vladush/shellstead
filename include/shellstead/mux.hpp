@@ -1,8 +1,8 @@
 #pragma once
-#include "agterm/ipc.hpp"
+#include "shellstead/ipc.hpp"
 #include <vector>
 
-namespace agterm {
+namespace shellstead {
 struct MuxOptions {
     std::string socket, child_endpoint, token_file, cwd, layout_file;
     std::vector<std::string> shell;

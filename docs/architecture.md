@@ -7,8 +7,8 @@ The [decision records](decisions.md) explain the implemented trade-offs, and
 
 ## Ownership
 
-`agterm-muxd` owns the model, PTYs, Ghostty terminals, event ring and control listeners.
-`agterm` owns Qt windows, QML controls, glyph atlases and GPU resources. `agtermctl`
+`shellstead-muxd` owns the model, PTYs, Ghostty terminals, event ring and control listeners.
+`shellstead` owns Qt windows, QML controls, glyph atlases and GPU resources. `shellsteadctl`
 is a stateless client. No GUI destructor can destroy a PTY. Each GUI has a renewable
 viewer lease; losing every viewer preserves shells but cancels prompts requiring UI.
 The daemon also accepts headless control without a GUI.
@@ -47,7 +47,7 @@ release gaps, not substitutes for the implemented QRhi terminal surface.
 ## Interactive commands — Milestone 3
 
 Opening a picker, prompt or overlay creates a promise-backed job. The CLI opens it,
-then holds one `agterm-x.wait` connection until the job resolves. The control worker
+then holds one `shellstead.wait` connection until the job resolves. The control worker
 polls both the future and client socket; EOF, trailing input or server shutdown
 cancels the job. UI answers are marshaled through normal control commands and must
 carry a valid viewer lease for that window. A completed job retains its result for
@@ -61,7 +61,7 @@ continues while dialogs wait. The open-to-wait handoff is two RPCs: disconnect
 cancellation is attached after the wait request arrives. An intentionally nonblocking
 job is controlled through explicit result/cancel calls instead.
 
-Internal `agterm-x.*` commands are versioned by the viewer attach result's
+Internal `shellstead.*` commands are versioned by the viewer attach result's
 `protocol: 1`. They include attach/detach, snapshot, raw input, key, paste, resize,
 scroll, answer, wait/cancel, overlay result and shutdown. They are private extensions,
 not additions to upstream's compatibility contract. Snapshot requests contain up to

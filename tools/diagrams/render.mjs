@@ -18,9 +18,9 @@ const cliRoot = resolve(dirname(fileURLToPath(import.meta.resolve('@mermaid-js/m
 const cliVersion = JSON.parse(await readFile(join(cliRoot, 'package.json'), 'utf8')).version;
 await mkdir(join(folder, 'rendered'), { recursive: true });
 const browser = await puppeteer.launch({
-  headless: process.env.AGTERM_DOCS_HEADLESS_SHELL === '1' ? 'shell' : true,
+  headless: process.env.SHELLSTEAD_DOCS_HEADLESS_SHELL === '1' ? 'shell' : true,
   ...(process.env.PUPPETEER_EXECUTABLE_PATH ? { executablePath: process.env.PUPPETEER_EXECUTABLE_PATH } : {}),
-  args: process.env.AGTERM_DOCS_NO_SANDBOX === '1' ? ['--no-sandbox'] : []
+  args: process.env.SHELLSTEAD_DOCS_NO_SANDBOX === '1' ? ['--no-sandbox'] : []
 });
 const receipt = { schema: 1, mermaid_cli: cliVersion, browser: await browser.version(), diagrams: [] };
 try {

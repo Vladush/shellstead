@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>local.agtermx.AgtermX</id>
+  <id>local.shellstead.Shellstead</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>LicenseRef-unlicensed</project_license>
-  <name>agterm-x</name>
+  <name>Shellstead</name>
   <summary>Terminal with workspaces and persistent sessions</summary>
   <description>
     <p>A native terminal for organizing shells and coding agents into workspaces.
@@ -12,13 +12,13 @@
     <p>This local development build includes a GPU terminal surface, an agent status
     sidebar, a control command, blocking pickers and process overlays.</p>
   </description>
-  <launchable type="desktop-id">local.agtermx.AgtermX.desktop</launchable>
-  <provides><binary>agterm-x</binary><binary>agtermctl</binary></provides>
+  <launchable type="desktop-id">local.shellstead.Shellstead.desktop</launchable>
+  <provides><binary>shellstead</binary><binary>shellsteadctl</binary></provides>
   <categories><category>System</category><category>TerminalEmulator</category></categories>
   <keywords><keyword>terminal</keyword><keyword>shell</keyword><keyword>workspace</keyword></keywords>
   <releases>
-    <release version="0.4.1" date="2026-11-08">
-      <description><p>Add Linux desktop integration and a local Debian package with a matching Qt runtime.</p></description>
+    <release version="0.5.0" date="2026-11-08">
+      <description><p>Rename AgTerm-X to Shellstead, retain legacy command and environment aliases, and migrate managed agent hooks.</p></description>
     </release>
   </releases>
   <content_rating type="oars-1.1"/>

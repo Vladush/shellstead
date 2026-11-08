@@ -1,18 +1,18 @@
 #ifdef _WIN32
-#include "agterm/pty_session.hpp"
-#include "agterm/protocol.hpp"
+#include "shellstead/pty_session.hpp"
+#include "shellstead/protocol.hpp"
 #include "windows_util.hpp"
 #include <algorithm>
 #include <cwchar>
 
-namespace agterm {
+namespace shellstead {
 namespace {
 struct CaseInsensitive {
     bool operator()(const std::wstring& a, const std::wstring& b) const { return _wcsicmp(a.c_str(), b.c_str()) < 0; }
 };
 struct PipePair { win::Handle host, conpty; };
 PipePair make_pipe(bool host_reads) {
-    const auto name = L"\\\\.\\pipe\\agterm-x-" + win::wide(random_hex(16));
+    const auto name = L"\\\\.\\pipe\\shellstead-" + win::wide(random_hex(16));
     win::PrivateSecurity security;
     PipePair pipe;
     pipe.host.reset(CreateNamedPipeW(name.c_str(),

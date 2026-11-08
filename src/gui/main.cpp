@@ -1,7 +1,7 @@
 #include "bridge.hpp"
 #include "hotkey.hpp"
 #include "terminal_item.hpp"
-#include "agterm/ipc.hpp"
+#include "shellstead/ipc.hpp"
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -15,8 +15,8 @@
 #include <iostream>
 
 int main(int argc, char** argv) {
-    CLI::App cli{"agterm-x native terminal"}; argv = cli.ensure_utf8(argv);
-    cli.set_version_flag("--version", AGTERM_VERSION);
+    CLI::App cli{"shellstead native terminal"}; argv = cli.ensure_utf8(argv);
+    cli.set_version_flag("--version", SHELLSTEAD_VERSION);
     std::string endpoint, token_file, window, screenshot, graphics = "auto";
     bool no_start = false, tcp_only = false; int quit_after = 0;
     cli.add_option("--socket", endpoint); cli.add_option("--token-file", token_file); cli.add_option("--window", window);
@@ -27,49 +27,49 @@ int main(int argc, char** argv) {
     CLI11_PARSE(cli, argc, argv);
     // CLI11 has consumed our options; Qt should not reinterpret them.
     int qt_argc = 1; char* qt_argv[] = {argv[0], nullptr};
-    QGuiApplication app(qt_argc, qt_argv); app.setApplicationName("agterm-x"); app.setOrganizationName("agterm-x");
-    app.setApplicationDisplayName("agterm-x");
-    app.setApplicationVersion(AGTERM_VERSION);
-    app.setDesktopFileName("local.agtermx.AgtermX");
-    app.setWindowIcon(QIcon(":/packaging/linux/local.agtermx.AgtermX.svg"));
+    QGuiApplication app(qt_argc, qt_argv); app.setApplicationName("shellstead"); app.setOrganizationName("shellstead");
+    app.setApplicationDisplayName("Shellstead");
+    app.setApplicationVersion(SHELLSTEAD_VERSION);
+    app.setDesktopFileName("local.shellstead.Shellstead");
+    app.setWindowIcon(QIcon(":/packaging/linux/local.shellstead.Shellstead.svg"));
     QQuickStyle::setStyle("Fusion");
     if (graphics != "auto") qputenv("QSG_RHI_BACKEND", QByteArray::fromStdString(graphics));
-    qmlRegisterType<TerminalItem>("Agterm", 1, 0, "TerminalSurface");
-    qmlRegisterUncreatableType<Bridge>("Agterm", 1, 0, "Bridge", "Provided by the application");
+    qmlRegisterType<TerminalItem>("Shellstead", 1, 0, "TerminalSurface");
+    qmlRegisterUncreatableType<Bridge>("Shellstead", 1, 0, "Bridge", "Provided by the application");
     try {
-        if (endpoint.empty()) endpoint = agterm::default_socket();
+        if (endpoint.empty()) endpoint = shellstead::default_socket();
         std::string token;
-        if (token_file.empty()) token_file = agterm::environment_value("AGTERM_TOKEN_FILE");
-        auto read_token = [&] { token = token_file.empty() ? "" : agterm::read_token(token_file); };
+        if (token_file.empty()) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+        auto read_token = [&] { token = token_file.empty() ? "" : shellstead::read_token(token_file); };
         if (endpoint.starts_with("tcp://")) read_token();
         const auto socket_path = endpoint;
         const auto ready_file = socket_path + ".ready.json";
         if (tcp_only && !endpoint.starts_with("tcp://")) {
-            if (token_file.empty()) token_file = agterm::fs_string(agterm::fs_path(socket_path).parent_path() / "agterm.token");
-            if (std::filesystem::exists(agterm::fs_path(ready_file))) {
-                std::ifstream file(agterm::fs_path(ready_file)); agterm::Json ready; file >> ready; endpoint = ready.at("socket"); read_token();
+            if (token_file.empty()) token_file = shellstead::fs_string(shellstead::fs_path(socket_path).parent_path() / "shellstead.token");
+            if (std::filesystem::exists(shellstead::fs_path(ready_file))) {
+                std::ifstream file(shellstead::fs_path(ready_file)); shellstead::Json ready; file >> ready; endpoint = ready.at("socket"); read_token();
             }
         }
         auto available = [&] {
-            try { agterm::Json request = {{"cmd", "tree"}}; if (!token.empty()) request["token"] = token;
-                return agterm::Json::parse(agterm::rpc(endpoint, request, 1)).value("ok", false); } catch (...) { return false; }
+            try { shellstead::Json request = {{"cmd", "tree"}}; if (!token.empty()) request["token"] = token;
+                return shellstead::Json::parse(shellstead::rpc(endpoint, request, 1)).value("ok", false); } catch (...) { return false; }
         };
         if (!available() && !no_start && !socket_path.starts_with("tcp://")) {
-            auto executable = QCoreApplication::applicationDirPath() + "/agterm-muxd";
+            auto executable = QCoreApplication::applicationDirPath() + "/shellstead-muxd";
 #ifdef Q_OS_WIN
             executable += ".exe";
 #endif
-            agterm::private_directory(agterm::fs_string(agterm::fs_path(socket_path).parent_path()));
+            shellstead::private_directory(shellstead::fs_string(shellstead::fs_path(socket_path).parent_path()));
             QStringList arguments{"--socket", QString::fromStdString(socket_path), "--ready-file", QString::fromStdString(ready_file),
                 "--layout-file", QString::fromStdString(socket_path + ".layout.json")};
             if (tcp_only) arguments << "--tcp-only" << "--tcp-port" << "0" << "--token-file" << QString::fromStdString(token_file);
             QProcess daemon; daemon.setProgram(executable); daemon.setArguments(arguments);
             daemon.setStandardOutputFile(QString::fromStdString(socket_path + ".log"), QIODevice::Append);
             daemon.setStandardErrorFile(QString::fromStdString(socket_path + ".log"), QIODevice::Append);
-            if (!daemon.startDetached()) throw std::runtime_error("could not start agterm-muxd");
+            if (!daemon.startDetached()) throw std::runtime_error("could not start shellstead-muxd");
             for (int i = 0; i < 100; ++i) {
-                if (tcp_only && std::filesystem::exists(agterm::fs_path(ready_file))) {
-                    try { std::ifstream file(agterm::fs_path(ready_file)); agterm::Json ready; file >> ready; endpoint = ready.at("socket"); read_token(); } catch (...) {}
+                if (tcp_only && std::filesystem::exists(shellstead::fs_path(ready_file))) {
+                    try { std::ifstream file(shellstead::fs_path(ready_file)); shellstead::Json ready; file >> ready; endpoint = ready.at("socket"); read_token(); } catch (...) {}
                 }
                 if (available()) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -97,5 +97,5 @@ int main(int argc, char** argv) {
             app.quit();
         });
         return app.exec();
-    } catch (const std::exception& error) { std::cerr << "agterm: " << error.what() << '\n'; return 1; }
+    } catch (const std::exception& error) { std::cerr << "shellstead: " << error.what() << '\n'; return 1; }
 }

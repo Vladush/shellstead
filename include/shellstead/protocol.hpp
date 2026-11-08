@@ -12,7 +12,7 @@
 #include <string_view>
 #include <utility>
 
-namespace agterm {
+namespace shellstead {
 using Json = nlohmann::json;
 inline std::filesystem::path fs_path(std::string_view value) {
     return std::filesystem::path(std::u8string(value.begin(), value.end()));

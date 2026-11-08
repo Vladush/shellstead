@@ -1,7 +1,7 @@
 // Native Qt integration driver: real QML controls, input events and QRhi rendering.
 #include "bridge.hpp"
 #include "terminal_item.hpp"
-#include "agterm/ipc.hpp"
+#include "shellstead/ipc.hpp"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -11,13 +11,13 @@
 #include <QClipboard>
 #include <iostream>
 
-using agterm::Json;
+using shellstead::Json;
 int main(int argc,char**argv) {
     if (argc != 5) return 2;
-    const std::string endpoint=argv[1],token=agterm::read_token(argv[2]), screenshot=argv[3], mode=argv[4];
+    const std::string endpoint=argv[1],token=shellstead::read_token(argv[2]), screenshot=argv[3], mode=argv[4];
     int count=1; QGuiApplication app(count,argv);QQuickStyle::setStyle("Fusion");
-    qmlRegisterType<TerminalItem>("Agterm",1,0,"TerminalSurface");
-    qmlRegisterUncreatableType<Bridge>("Agterm",1,0,"Bridge","Provided by application");
+    qmlRegisterType<TerminalItem>("Shellstead",1,0,"TerminalSurface");
+    qmlRegisterUncreatableType<Bridge>("Shellstead",1,0,"Bridge","Provided by application");
     Bridge bridge(endpoint,token,"");QQmlApplicationEngine engine;engine.rootContext()->setContextProperty("controller",&bridge);
     engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));if(engine.rootObjects().isEmpty())return 3;
     auto window=qobject_cast<QQuickWindow*>(engine.rootObjects().front());
@@ -25,7 +25,7 @@ int main(int argc,char**argv) {
     auto wait=[&](auto condition,const char*message){require(QTest::qWaitFor(condition,8000),message);};
     auto rpc=[&](std::string cmd,Json args=Json::object(),std::string target="active") {
         if(args.is_null())args=Json::object();
-        auto result=Json::parse(agterm::rpc(endpoint,{{"cmd",cmd},{"args",args},{"target",target},{"token",token}}));
+        auto result=Json::parse(shellstead::rpc(endpoint,{{"cmd",cmd},{"args",args},{"target",target},{"token",token}}));
         if(!result.value("ok",false))throw std::runtime_error(result.dump());return result.at("result");
     };
     auto find=[&](const char* name)->QObject* {

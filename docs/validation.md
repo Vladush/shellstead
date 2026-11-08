@@ -149,3 +149,34 @@ Add `--tcp-only` only for a runner that prohibits AF_UNIX. The installed applica
 uses its normal local socket by default. The test cleans up only its own temporary
 daemon and state. It does not install packages, modify user agent configuration,
 or assert that a package-manager transaction occurred.
+
+## Shellstead 0.5.0 rebrand — 2026-11-08
+
+The release is renamed from AgTerm-X. Original 0.4.1 evidence above is historical;
+this entry describes the current source and binaries. The original four Git commits
+remain intact. The previous uncommitted rename was unavailable, so the work resumed
+from the saved `1bd7e04` bundle and was implemented in the current workspace.
+
+| Check | Result / boundary |
+|---|---|
+| Release build | PASS: GCC 14.2, Qt 6.8.3, Zig 0.17.1; all four renamed executables and GUI driver |
+| Core CTest | PASS: 6/6, including new environment-precedence test, both wire extension prefixes, dual child environment, legacy hook migration and legacy emitter environment |
+| Original 0.4.1 regressions | PASS: unchanged CLI-wire, headless integration, mux integration and hook suites against the renamed binaries through legacy executable aliases |
+| Real GUI controls and reconnect | PASS: QRhi Vulkan/SwiftShader on authenticated TCP Xvfb; splits, scratch, Quick, prompts, picker, dashboard, and separate GUI restart preserving shell/session state |
+| Actual GUI launcher | PASS: detached daemon auto-launch and reattach retain shell PID and variable; fixed a token-filename mismatch found during rename validation |
+| Extracted `.deb` | PASS: private Qt/ICU linkage, new state default, new window class and icon, clean child Qt environment, live reconnect, public legacy command aliases and `--version` = 0.5.0 |
+| CMake installation | PASS: new binaries and six legacy executable aliases; installed aliases copy the installed binaries after RPATH processing |
+| Desktop/package identity | PASS: desktop-file-validate; package `shellstead` 0.5.0-1 with Conflicts/Replaces for `agterm-x`; new AppStream ID and release metadata |
+| Architecture | PASS: 32 Mermaid diagrams re-rendered; seven generated documents; source/hash/link checks; offline atlas loads all 32 images without JavaScript errors and fits desktop/mobile viewports |
+| Git delivery | Exporter verifies a clean main branch and bundle integrity; see DELIVERY.json for the exact commit and checksum |
+
+QtWayland runtime files and third-party notices were recovered from the saved,
+validated 0.4.1 package because those exact dependency versions are unchanged.
+The application was rebuilt from the renamed source. The final package records its
+source commit and clean/dirty status in `/usr/share/doc/shellstead/build-manifest.json`.
+
+This pass did not run native Kubuntu/Discover install, upgrade or removal, native
+AF_UNIX, Wayland compositor execution, physical-GPU measurements, Windows/macOS
+runtime tests, or sanitizers. Legacy suites and core tests used authenticated TCP
+explicitly because the runner restricts AF_UNIX. No user machine was installed,
+no real agent settings were modified, and no remote repository was published.

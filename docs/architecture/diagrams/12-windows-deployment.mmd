@@ -1,8 +1,8 @@
 flowchart TD
     subgraph win["Windows 11 host | User account"]
-        gui["agterm.exe | Qt Quick, selectable Direct3D backend"]
-        ctl["agtermctl.exe | Native AF_UNIX client"]
-        mux["agterm-muxd.exe | AF_UNIX and optional 127.0.0.1 listener"]
+        gui["shellstead.exe | Qt Quick, selectable Direct3D backend"]
+        ctl["shellsteadctl.exe | Native AF_UNIX client"]
+        mux["shellstead-muxd.exe | AF_UNIX and optional 127.0.0.1 listener"]
         conpty["ConPTY and Job Object | Native process ownership"]
         child["cmd.exe / user-selected shell / applications"]
         files[("Private state files | Default under LOCALAPPDATA")]
@@ -13,7 +13,7 @@ flowchart TD
         mux -->|"Token, layout, readiness and lock"| files
     end
     subgraph guest["Optional WSL2 guest"]
-        wsl["Linux agtermctl | TCP token client"]
+        wsl["Linux shellsteadctl | TCP token client"]
     end
     wsl -.->|"Conditional localhost reachability, token-authenticated NDJSON"| mux
     wsl -.->|"Read permitted token path through mounted Windows filesystem"| files

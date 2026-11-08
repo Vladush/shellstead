@@ -1,6 +1,6 @@
 # Dependency sources
 
-The source archive contains agterm-x implementation, GLSL shaders, hooks and tests. Third-party libraries
+The source archive contains shellstead implementation, GLSL shaders, hooks and tests. Third-party libraries
 are fetched by CMake at immutable commits; their repositories retain their licenses.
 
 | Dependency | Pin | Top-level license |

@@ -25,7 +25,7 @@ def main():
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
-    for name in ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QML_IMPORT_PATH", "QML2_IMPORT_PATH", "AGTERM_SOCKET", "AGTERM_STATE_DIR"):
+    for name in ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QML_IMPORT_PATH", "QML2_IMPORT_PATH", "SHELLSTEAD_SOCKET", "SHELLSTEAD_STATE_DIR", "AGTERM_SOCKET", "AGTERM_STATE_DIR"):
         env.pop(name, None)
     env["PATH"] = str(root / "usr/bin") + os.pathsep + env["PATH"]
     evidence = {}
@@ -33,12 +33,12 @@ def main():
         state = Path(temp)
         endpoint = None
         env["XDG_STATE_HOME"] = str(state)
-        sock = str(state / "agterm-x/agterm.sock")
-        token = str(state / "agterm-x/agterm.token")
+        sock = str(state / "shellstead/shellstead.sock")
+        token = str(state / "shellstead/shellstead.token")
         ready = Path(sock + ".ready.json")
 
         def cli(*args):
-            command = [str(root / "usr/bin/agtermctl"), *args, "--json"]
+            command = [str(root / "usr/bin/shellsteadctl"), *args, "--json"]
             if a.tcp_only:
                 command += ["--socket", endpoint, "--token-file", token]
             result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=8)
@@ -48,29 +48,29 @@ def main():
         process = None
         try:
             with (out / "package-launch.log").open("w") as log:
-                args = [str(root / "usr/bin/agterm-x"), "--quit-after", "5000", "--screenshot", str(out / "package.png")]
+                args = [str(root / "usr/bin/shellstead"), "--quit-after", "5000", "--screenshot", str(out / "package.png")]
                 if a.tcp_only:
                     args += ["--tcp-only"]
                 process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
                 eventually(lambda: ready.exists())
                 endpoint = json.loads(ready.read_text())["socket"]
-                evidence["state_directory"] = "XDG_STATE_HOME/agterm-x"
+                evidence["state_directory"] = "XDG_STATE_HOME/shellstead"
                 evidence["session_id"] = cli("tree")["tree"]["workspaces"][0]["sessions"][0]["id"]
                 maps = eventually(lambda: Path(f"/proc/{process.pid}/maps").read_text())
                 qt_maps = sorted({line.split()[-1] for line in maps.splitlines()
                                   if "libQt6" in line or "libicu" in line})
-                assert qt_maps and all(Path(x).is_relative_to(root / "usr/lib/agterm-x") for x in qt_maps), qt_maps
+                assert qt_maps and all(Path(x).is_relative_to(root / "usr/lib/shellstead") for x in qt_maps), qt_maps
                 evidence["qt_loaded_only_from_package"] = True
                 evidence["qt_libraries_loaded"] = [Path(x).name for x in qt_maps]
                 if env.get("QT_QPA_PLATFORM") == "xcb" and shutil.which("xprop"):
                     def window_properties():
-                        result = subprocess.run(["xprop", "-name", "agterm-x", "WM_CLASS", "_NET_WM_ICON"],
+                        result = subprocess.run(["xprop", "-name", "Shellstead", "WM_CLASS", "_NET_WM_ICON"],
                                                 env=env, capture_output=True, text=True)
                         return result.stdout if result.returncode == 0 else ""
                     props = eventually(window_properties)
                     wm_class = props.splitlines()[0]
                     evidence["wm_class"] = wm_class
-                    assert '"agterm-x"' in wm_class, wm_class
+                    assert '"shellstead"' in wm_class, wm_class
                     evidence["window_icon_present"] = "_NET_WM_ICON(CARDINAL)" in props
                     assert evidence["window_icon_present"], props[:200]
                 cli("session", "type", "DEB_SESSION=alive; printf 'DEB_PID=%s LD=%s QT=%s QML=%s\\n' \"$$\" \"$LD_LIBRARY_PATH\" \"$QT_PLUGIN_PATH\" \"$QML_IMPORT_PATH\"\n")
@@ -80,7 +80,7 @@ def main():
                 assert process.wait(timeout=15) == 0
                 assert (out / "package.png").stat().st_size > 1000
             with (out / "package-reconnect.log").open("w") as log:
-                args = [str(root / "usr/bin/agterm-x"), "--quit-after", "1200"]
+                args = [str(root / "usr/bin/shellstead"), "--quit-after", "1200"]
                 if a.tcp_only:
                     args += ["--tcp-only"]
                 process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
