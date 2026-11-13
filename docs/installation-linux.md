@@ -77,8 +77,12 @@ exit ends live processes; saved layouts can start fresh shells on a later launch
   OpenGL explicitly. The Qt software scenegraph cannot render the QRhi surface.
 - To compare the X11 path on a Wayland desktop with Xwayland installed, use
   `QT_QPA_PLATFORM=xcb shellstead`. Native Wayland plugins are included in the package.
-- On Wayland, the Quick Terminal shortcut currently works while shellstead is
-  focused; a system-wide shortcut portal implementation remains pending.
+- On Wayland and Xwayland, shellstead registers the Quick Terminal shortcut
+  (`Ctrl+\`` preferred trigger) through `org.freedesktop.portal.GlobalShortcuts`
+  over D-Bus using an exclusive lock so only one GUI instance holds the global
+  binding at a time, and applies `XDG_ACTIVATION_TOKEN` when raising the Quick
+  window; compositors that withhold or remap the binding still support the
+  in-window `Ctrl+\`` shortcut.
 - After installing while Discover is open, close and reopen Discover to refresh
   its view. Menu entries are installed as normal system desktop files.
 

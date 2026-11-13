@@ -48,10 +48,14 @@ classDiagram
         #render(commandBuffer)
     }
     class GlobalHotkey {
-        -action_
+        -ownership_
+        -ownershipTimer_
         -registered_
         +nativeEventFilter()
         +registered() bool
+    }
+    class PortalShortcut {
+        <<QObject>>
     }
     class MainQml["Main.qml"] {
         <<QML>>
@@ -61,12 +65,14 @@ classDiagram
     }
     QObject <|-- Bridge
     QObject <|-- GlobalHotkey
+    QObject <|-- PortalShortcut
     QAbstractNativeEventFilter <|-- GlobalHotkey
+    GlobalHotkey *-- PortalShortcut : Wayland GlobalShortcuts D-Bus
     QQuickRhiItem <|-- TerminalItem
     QQuickRhiItemRenderer <|-- TerminalRenderer
     TerminalItem --> Bridge : QPointer, commands and frames
     TerminalItem ..> TerminalRenderer : createRenderer
-    GlobalHotkey --> Bridge : callback toggles Quick
+    GlobalHotkey --> Bridge : activation callback toggles Quick
     MainQml --> Bridge : controller properties
     MainQml --> SessionViewQml : selected session / dashboard
     SessionViewQml --> TerminalItem : TerminalSurface instances

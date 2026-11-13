@@ -281,6 +281,7 @@ protected:
         }
         rows_ = std::move(lines);
         frame_ = std::move(frame);
+        terminal->setAtlasStats({atlas_.count(), atlas_.capacity(), atlas_.evictions(), atlas_.fallbackHits()});
     }
 
     void initialize(QRhiCommandBuffer*) override {

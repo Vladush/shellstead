@@ -36,7 +36,7 @@ jobs:
         run: python -m pip install cmake==4.4.4 ninja==1.13.2 ziglang==0.17.1 aqtinstall==3.3.0
       - name: Linux graphics development packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libx11-dev libxcb-cursor0 xvfb mesa-vulkan-drivers clang-tidy
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libx11-dev libxcb-cursor0 xvfb mesa-vulkan-drivers clang-tidy dbus
       - name: Install matching Qt SDK
         shell: bash
         run: python -m aqt install-qt "${{ matrix.qt_host }}" desktop 6.8.3 "${{ matrix.qt_arch }}" -O "$RUNNER_TEMP/Qt" -m qtshadertools

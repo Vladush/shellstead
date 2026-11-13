@@ -8,7 +8,7 @@ flowchart TD
     ctl["shellsteadctl"]
     headless["shellstead-headless | original M1 host"]
     daemon["shellstead-muxd"]
-    qt["Qt 6.8+ | Quick, Widgets, GuiPrivate, ShaderTools"]
+    qt["Qt 6.8+ | Quick, Widgets, DBus (Linux), GuiPrivate, ShaderTools"]
     gui["shellstead | optional GUI"]
     registry["protocol/commands.json"] --> generator["Python build-time generator"]
     generator --> schema["Compiled registry and strict validation"]

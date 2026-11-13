@@ -15,7 +15,7 @@ not replace or patch any third-party source. Distribution of built binaries shou
 carry the applicable dependency notices, including those of transitive libraries.
 
 Qt 6.8+ is an externally supplied SDK; Linux was built with Qt 6.8.3. The GUI uses
-Qt Core, Gui, Quick, QuickControls2, ShaderTools and private Gui/QRhi headers, plus
+Qt Core, Gui, Quick, QuickControls2, ShaderTools, DBus on Linux, and private Gui/QRhi headers, plus
 Qt Test for the optional driver. Qt is not vendored. Retain the SDK/module license
 notices when distributing binaries. Qt private API compatibility is limited across
 minor versions: rebuild and retest with the selected SDK.

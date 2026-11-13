@@ -2,7 +2,7 @@ flowchart TD
     subgraph linux["Linux workstation | User account"]
         subgraph ui["Desktop session"]
             gui["shellstead | Qt Quick / QRhi process"]
-            display["X11 or Wayland compositor | Vulkan / OpenGL driver"]
+            display["X11 or Wayland compositor | Vulkan / OpenGL & GlobalShortcuts portal"]
         end
         mux["shellstead-muxd | Detached process"]
         ctl["shellsteadctl | Short-lived process"]

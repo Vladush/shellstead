@@ -367,10 +367,14 @@ classDiagram
         #render(commandBuffer)
     }
     class GlobalHotkey {
-        -action_
+        -ownership_
+        -ownershipTimer_
         -registered_
         +nativeEventFilter()
         +registered() bool
+    }
+    class PortalShortcut {
+        <<QObject>>
     }
     class MainQml["Main.qml"] {
         <<QML>>
@@ -380,12 +384,14 @@ classDiagram
     }
     QObject <|-- Bridge
     QObject <|-- GlobalHotkey
+    QObject <|-- PortalShortcut
     QAbstractNativeEventFilter <|-- GlobalHotkey
+    GlobalHotkey *-- PortalShortcut : Wayland GlobalShortcuts D-Bus
     QQuickRhiItem <|-- TerminalItem
     QQuickRhiItemRenderer <|-- TerminalRenderer
     TerminalItem --> Bridge : QPointer, commands and frames
     TerminalItem ..> TerminalRenderer : createRenderer
-    GlobalHotkey --> Bridge : callback toggles Quick
+    GlobalHotkey --> Bridge : activation callback toggles Quick
     MainQml --> Bridge : controller properties
     MainQml --> SessionViewQml : selected session / dashboard
     SessionViewQml --> TerminalItem : TerminalSurface instances
@@ -394,7 +400,7 @@ classDiagram
 - TerminalRenderer is translation-unit private. Its row vertices, atlas and QRhi resources belong to the Qt render side.
 - QML components are marked separately from C++ classes. Parentage is managed by QML/Qt and does not imply daemon ownership.
 
-**Source:** [src/gui/bridge.hpp](../../src/gui/bridge.hpp), [src/gui/terminal_item.hpp](../../src/gui/terminal_item.hpp), [src/gui/hotkey.hpp](../../src/gui/hotkey.hpp), [src/gui/terminal_renderer.cpp](../../src/gui/terminal_renderer.cpp)
+**Source:** [src/gui/bridge.hpp](../../src/gui/bridge.hpp), [src/gui/terminal_item.hpp](../../src/gui/terminal_item.hpp), [src/gui/hotkey.hpp](../../src/gui/hotkey.hpp), [src/gui/portal_shortcut.hpp](../../src/gui/portal_shortcut.hpp), [src/gui/terminal_renderer.cpp](../../src/gui/terminal_renderer.cpp)
 
 ## 30. Persisted layout schema
 

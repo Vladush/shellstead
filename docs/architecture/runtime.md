@@ -220,7 +220,7 @@ flowchart TD
     ctl["shellsteadctl"]
     headless["shellstead-headless | original M1 host"]
     daemon["shellstead-muxd"]
-    qt["Qt 6.8+ | Quick, Widgets, GuiPrivate, ShaderTools"]
+    qt["Qt 6.8+ | Quick, Widgets, DBus (Linux), GuiPrivate, ShaderTools"]
     gui["shellstead | optional GUI"]
     registry["protocol/commands.json"] --> generator["Python build-time generator"]
     generator --> schema["Compiled registry and strict validation"]
@@ -265,10 +265,10 @@ flowchart TD
     guiTest["Qt GUI driver and launcher smoke"]
     hooks["Isolated hook installer / Node event fixtures"]
     real["Actual PTYs and Ghostty state"]
-    gpu["Xvfb / SwiftShader QRhi | Linux"]
-    core["Linux suites | headless 30/30, GUI 31/31"]
-    sanitizer["Headless C++ | ASan + UBSan and TSan 30/30 each"]
-    stress["Mixed stress | 50 rounds per transport, FD/thread/child recovery"]
+    gpu["Xvfb SwiftShader & KDE Wayland/XWayland 120 Hz | Linux"]
+    core["Linux suites | headless 30/30, GUI 33/33"]
+    sanitizer["Sanitizers | ASan+UBSan/LSan 33/33; TSan 32/32 (portal-shortcut excl.)"]
+    stress["Mixed stress | 50 and 1,000 rounds, FD/thread/child recovery"]
     validation["Concurrent schema validation | predicates and bounded regex cache"]
     stages["Manual frame benchmark | VT feed, capture, JSON encode/decode"]
     reliability["Reliability regressions | restore, storage, UTF-8 and serialization"]
@@ -277,7 +277,7 @@ flowchart TD
     cache["Qt bridge | stalled delivery, epochs, 500-pane churn, cache limits"]
     native["Pending | native Windows and macOS"]
     parity["Pending | native platforms and real agents"]
-    perf["Pending | optimized workload budgets, hardware presentation, extended soak"]
+    perf["120 Hz single-pane budget met; 16-pane ~37-38 swaps/s; extended soak pending"]
     fixtures --> core
     integration --> real --> core
     validation --> fixtures
@@ -297,11 +297,11 @@ flowchart TD
     native -.-> perf
 ```
 
-- Local Linux CTest passes 30/30 headless and 32/32 GUI-build tests across standard, Release, ASan+UBSan/LSan and TSan configurations. C++ is instrumented; separately built Zig/Ghostty and Qt/GUI libraries are not.
-- Windows cross-linking is earlier evidence only. Native Windows/macOS runtimes and real coding-agent applications have not been exercised; native AF_UNIX and authenticated TCP were exercised locally.
+- Local Linux CTest passes 30/30 headless and 33/33 GUI-build tests (including cross-process GlobalShortcuts portal ownership takeover) on standard, Release and ASan+UBSan/LSan builds; TSan passes 32/32 excluding portal-shortcut, which exits 66 inside uninstrumented libQt6DBus/libdbus-1. C++ is instrumented; separately built Zig/Ghostty and Qt/GUI libraries are not.
+- Windows cross-linking is earlier evidence only. Native Windows/macOS runtimes, standalone non-XWayland X11 and real coding-agent applications have not been exercised; native AF_UNIX and authenticated TCP were exercised locally.
 - The GitHub Actions matrix exists in .github/workflows/ci.yml and runs clang-tidy Core Guidelines checks on Linux; remote CI has not run across platforms. See validation.md for exact test evidence and limits.
 - Reliability tests cover layout validation, writer races/recovery, late spawn rollback, bounded UTF-8 file reads, forced serialization failures, blocked input cancellation, independent shell/foreground exit, retirement ordering and mixed blocking waits.
-- Creation and snapshot suites cover staged spawn/rollback, close/move/shutdown races, snapshot metadata cursors, compact run-length frames, Ghostty/QVariant parity, GlyphAtlas LRU eviction and concurrent schema validation.
-- Mixed resource stress tests (50-round and 1,000-round sequential Release runs) verify exact quiescent FD/thread/child recovery on Linux. tests/frame_benchmark.cpp and tests/snapshot_benchmark.py isolate stage costs and wire sizes; formal 60/120 Hz hardware budgets remain open.
+- Creation and snapshot suites cover staged spawn/rollback, close/move/shutdown races, snapshot metadata cursors, compact run-length frames, Ghostty/QVariant parity, GlyphAtlas LRU eviction, concurrent schema validation and PortalShortcut/QLockFile arbitration.
+- Mixed resource stress tests (50-round and 1,000-round sequential Release runs) verify exact quiescent FD/thread/child recovery on Linux. Release KDE Wayland/XWayland GPU measurements establish a 120 Hz single-pane swap budget (117.3/119.0 swaps/s), while 16 simultaneously scrolling Dashboard panes sustain 37.0/38.0 swaps/s with ~1.16 ms median control RPC; extended soaks remain open.
 
 **Source:** [tests/event_ring.cpp](../../tests/event_ring.cpp), [tests/cli_wire.py](../../tests/cli_wire.py), [tests/integration.py](../../tests/integration.py), [tests/mux_integration.py](../../tests/mux_integration.py), [tests/hooks_test.py](../../tests/hooks_test.py), [tests/gui_smoke.py](../../tests/gui_smoke.py), [tests/launcher_smoke.py](../../tests/launcher_smoke.py), [.github/workflows/ci.yml](../../.github/workflows/ci.yml), [tests/conformance_test.py](../../tests/conformance_test.py), [tests/mcp_test.py](../../tests/mcp_test.py), [tests/layout_test.cpp](../../tests/layout_test.cpp), [tests/layout_store_test.cpp](../../tests/layout_store_test.cpp), [tests/mux_restore_test.cpp](../../tests/mux_restore_test.cpp), [tests/persistence_integration.py](../../tests/persistence_integration.py), [tests/overlay_text_test.cpp](../../tests/overlay_text_test.cpp), [tests/ipc_serialization_test.cpp](../../tests/ipc_serialization_test.cpp), [tests/overlay_integration.py](../../tests/overlay_integration.py), [tests/pty_lifecycle_test.cpp](../../tests/pty_lifecycle_test.cpp), [tests/retirement_test.cpp](../../tests/retirement_test.cpp), [tests/lifecycle_integration.py](../../tests/lifecycle_integration.py), [tests/ipc_deferred_test.cpp](../../tests/ipc_deferred_test.cpp), [tests/wait_integration.py](../../tests/wait_integration.py), [tests/mux_creation_test.cpp](../../tests/mux_creation_test.cpp), [tests/mux_snapshot_test.cpp](../../tests/mux_snapshot_test.cpp), [tests/gui_bridge_test.cpp](../../tests/gui_bridge_test.cpp), [tests/glyph_atlas_test.cpp](../../tests/glyph_atlas_test.cpp), [tests/protocol_validation_test.cpp](../../tests/protocol_validation_test.cpp), [tests/stress_integration.py](../../tests/stress_integration.py), [tests/frame_benchmark.cpp](../../tests/frame_benchmark.cpp)

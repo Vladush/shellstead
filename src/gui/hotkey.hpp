@@ -1,12 +1,15 @@
 #pragma once
 #include <QObject>
 #include <QAbstractNativeEventFilter>
+#include <QLockFile>
+#include <QTimer>
 #include <functional>
+#include <memory>
 
 class GlobalHotkey : public QObject, public QAbstractNativeEventFilter {
     Q_OBJECT
 public:
-    GlobalHotkey(std::function<void()> action, QObject* parent = nullptr);
+    GlobalHotkey(std::function<void(const QString&)> action, QObject* parent = nullptr);
     ~GlobalHotkey() override;
     GlobalHotkey(const GlobalHotkey&) = delete;
     GlobalHotkey& operator=(const GlobalHotkey&) = delete;
@@ -14,8 +17,14 @@ public:
     GlobalHotkey& operator=(GlobalHotkey&&) = delete;
     bool nativeEventFilter(const QByteArray&, void*, qintptr*) override;
     bool registered() const { return registered_; }
+signals:
+    void unavailable(const QString& reason);
 private:
-    std::function<void()> action_;
+    void tryRegister();
+    void registerNative();
+    std::function<void(const QString&)> action_;
+    std::unique_ptr<QLockFile> ownership_;
+    QTimer ownershipTimer_;
     bool registered_ = false;
     void* platform_ = nullptr;
     void* handler_ = nullptr;

@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--driver', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--tcp-only', action='store_true')
+    parser.add_argument('--mode', choices=['performance', 'multipane-performance'], default='performance')
     opts = parser.parse_args()
     if os.name == 'nt':
         parser.error('the timing output generator currently requires a POSIX shell')
@@ -26,7 +27,7 @@ def main():
         daemon = Daemon(opts, Path(directory))
         try:
             result = subprocess.run([str(Path(opts.driver).resolve()), daemon.endpoint,
-                str(Path(directory) / 'shellstead.token'), str(prefix), 'performance'],
+                str(Path(directory) / 'shellstead.token'), str(prefix), opts.mode],
                 capture_output=True, text=True, timeout=60)
             prefix.with_suffix('.log').write_text(result.stdout + result.stderr)
             assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)

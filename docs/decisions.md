@@ -419,3 +419,73 @@ Sources: [validator](../include/shellstead/protocol_schema.hpp),
 [concurrent regression](../tests/protocol_validation_test.cpp),
 [resource stress](../tests/stress_integration.py),
 [frame-stage benchmark](../tests/frame_benchmark.cpp), [validation](validation.md).
+
+## Wayland GlobalShortcuts portal and single GUI owner — 2026-11-13
+
+Linux Wayland builds (`SHELLSTEAD_HAVE_PORTAL`, linking `Qt6::DBus`) implement the
+`Ctrl+\`` Quick Terminal shortcut via [`PortalShortcut`](../src/gui/portal_shortcut.hpp)
+when `QGuiApplication::platformName()` starts with `wayland` or `XDG_SESSION_TYPE` is
+`wayland`. Each active instance opens an isolated `QDBusConnection::connectToBus`
+session connection so `org.freedesktop.host.portal.Registry.Register` establishes the
+`local.shellstead.Shellstead` application identity before `CreateSession` and
+`BindShortcuts` (`toggle-quick`, `preferred_trigger` `CTRL+grave`), while tolerating
+`UnknownMethod`/`UnknownInterface` responses on older portals. Requests subscribe to
+`org.freedesktop.portal.Request::Response` before invoking portal methods, enforce
+timeout cancellation and stale-reply filtering via generation/request serials, ignore
+duplicate key repeats until `Deactivated`, track `ShortcutsChanged` and
+`Session::Closed`, and re-register when `org.freedesktop.portal.Desktop` restarts. When
+`Activated` supplies an activation token, [`main.cpp`](../src/gui/main.cpp) applies
+`XDG_ACTIVATION_TOKEN` only across `quick->requestActivate()` and restores or clears
+the variable synchronously afterwards so child processes do not inherit it. When
+`XDG_SESSION_TYPE` is `wayland`, [`GlobalHotkey`](../src/gui/hotkey.cpp) never falls
+back to `XGrabKey`.
+
+Only one GUI process owns the global shortcut at a time. `GlobalHotkey` acquires a
+non-expiring `QLockFile` (`shellstead-global-shortcut.lock` in
+`QStandardPaths::RuntimeLocation`) before calling `PortalShortcut::start()` or
+`registerNative()`, and secondary GUI processes poll at `1000 ms` intervals so they take
+over cleanly only after the primary owner exits instead of opening competing
+compositor prompts or split registration state across windows.
+
+**Limits:** [`tests/portal_shortcut_test.cpp`](../tests/portal_shortcut_test.cpp) verifies
+portal registration races, denials, timeouts, service restarts and cross-process
+`QLockFile` ownership takeover against an isolated session D-Bus fixture (`FakePortal`);
+live desktop compositor permission prompts on KDE/GNOME Wayland and standalone
+non-XWayland X11 / Windows / macOS hotkey behavior remain open native validation gates.
+
+Sources: [`portal_shortcut.hpp`](../src/gui/portal_shortcut.hpp),
+[`portal_shortcut.cpp`](../src/gui/portal_shortcut.cpp),
+[`hotkey.hpp`](../src/gui/hotkey.hpp), [`hotkey.cpp`](../src/gui/hotkey.cpp),
+[`main.cpp`](../src/gui/main.cpp), [`portal_shortcut_test.cpp`](../tests/portal_shortcut_test.cpp),
+[validation](validation.md).
+
+## Hardware GPU presentation measurements and budget — 2026-11-13
+
+Release (`-O3 -DNDEBUG`, Ghostty `ReleaseFast`) GPU measurements on the local `120.00 Hz`
+KDE desktop (`1280×820`, `AF_UNIX`, [`gui_performance.py`](../tests/gui_performance.py),
+[`gui_driver.cpp`](../tests/gui_driver.cpp)) establish the single-pane presentation budget
+and record the current multi-pane ceiling:
+
+- **Single-pane (`127×41`):** sustains `117.32 swaps/s` (`704` swaps / `6.00 s`;
+  interval median `8.39 ms`, p95 `8.90 ms`, max `17.36 ms`) on Wayland and
+  `118.99 swaps/s` (`714` swaps / `6.00 s`; interval median `8.38 ms`, p95 `8.92 ms`,
+  max `16.66 ms`) on XWayland, with `8.65 ms` / `8.91 ms` median Enter-to-GUI merge,
+  `14.30 ms` / `10.15 ms` median Enter-to-next-swap, `~204–206 MiB` RSS, `47` `GlyphAtlas`
+  slots, `0` evictions, `0` fallback hits, and `1` cached frame (`1,686` encoded bytes).
+- **16-pane Dashboard (`8` split sessions scrolling concurrently at `~66 lines/s` each):**
+  sustains `37.00 swaps/s` (interval median `27.23 ms`, p95 `28.47 ms`, max `34.65 ms`)
+  on Wayland (`127×41` panes) and `38.00 swaps/s` (median `27.08 ms`, p95 `28.27 ms`,
+  max `36.68 ms`) on XWayland (`100×30` panes), while `control_tree_rpc` stays at
+  `1.16 ms` / `1.15 ms` median (`1.64 ms` / `1.57 ms` p95), RSS measures
+  `473.86` / `478.11 MiB`, cache occupancy stays `16` entries (`58,735` / `57,470`
+  encoded bytes), and `GlyphAtlas` stays at `704` slots (`44` max/pane, `0` evictions,
+  `0` fallback hits).
+
+The Linux GPU single-pane budget is therefore set at `120 Hz` (`<= 9 ms` p95 swap
+interval, `< 2 ms` p95 control RPC, `0` atlas evictions/fallback hits). Sustaining `60 Hz`
+when all 16 Dashboard panes scroll continuously remains an open optimization gate
+alongside idle-power telemetry and extended multi-hour soaks.
+
+Sources: [`gui_performance.py`](../tests/gui_performance.py),
+[`gui_driver.cpp`](../tests/gui_driver.cpp),
+[`remaining-work.md`](remaining-work.md), [validation](validation.md).

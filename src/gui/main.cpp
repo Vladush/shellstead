@@ -96,11 +96,31 @@ int main(int argc, char** argv) {
             if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), arguments))
                 std::cerr << "Could not open the new window; attach with --window " << id.toStdString() << '\n';
         });
-        GlobalHotkey hotkey([&bridge] { bridge.toggleQuick(); });
-        if (!hotkey.registered()) std::cerr << "Global shortcut unavailable; Ctrl+` works while the app is focused.\n";
         QQmlApplicationEngine engine; engine.rootContext()->setContextProperty("controller", &bridge);
         engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));
         if (engine.rootObjects().isEmpty()) return 1;
+        QString activationToken;
+        QTimer activationExpiry; activationExpiry.setSingleShot(true); activationExpiry.setInterval(5000);
+        QObject::connect(&activationExpiry, &QTimer::timeout, &app, [&] { activationToken.clear(); });
+        GlobalHotkey hotkey([&](const QString& token) {
+            activationToken = bridge.quickVisible() ? QString{} : token;
+            activationExpiry.start(); bridge.toggleQuick();
+        });
+        QObject::connect(&hotkey, &GlobalHotkey::unavailable, &app, [](const QString& reason) {
+            std::cerr << reason.toStdString() << "; Ctrl+` works while the app is focused.\n";
+        });
+        if (auto* quick = engine.rootObjects().front()->findChild<QQuickWindow*>("quickWindow")) {
+            QObject::connect(quick, &QWindow::visibleChanged, &hotkey, [&, quick](bool visible) {
+                if (!visible || activationToken.isEmpty()) return;
+                const auto token = std::exchange(activationToken, {}); activationExpiry.stop();
+                // Qt's Wayland shell consumes XDG_ACTIVATION_TOKEN synchronously
+                // in requestActivate. Do not leave it set for another window/child.
+                const auto previous = qgetenv("XDG_ACTIVATION_TOKEN");
+                qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8()); quick->requestActivate();
+                if (previous.isNull()) qunsetenv("XDG_ACTIVATION_TOKEN");
+                else qputenv("XDG_ACTIVATION_TOKEN", previous);
+            });
+        }
         if (quit_after > 0) QTimer::singleShot(quit_after, &app, [&] {
             if (!screenshot.empty()) if (auto window = qobject_cast<QQuickWindow*>(engine.rootObjects().front()))
                 if (!window->grabWindow().save(QString::fromStdString(screenshot))) std::cerr << "Screenshot save failed\n";

@@ -12,6 +12,13 @@ class TerminalItem : public QQuickRhiItem {
     Q_PROPERTY(QString paneId READ paneId WRITE setPaneId NOTIFY paneIdChanged)
     Q_PROPERTY(bool viewOnly READ viewOnly WRITE setViewOnly NOTIFY viewOnlyChanged)
 public:
+    struct AtlasStats {
+        int count = 0;
+        int capacity = 0;
+        std::uint64_t evictions = 0;
+        std::uint64_t fallbackHits = 0;
+    };
+
     explicit TerminalItem(QQuickItem* parent = nullptr);
     ~TerminalItem() override;
     TerminalItem(const TerminalItem&) = delete;
@@ -35,6 +42,8 @@ public:
         int first = selectionStart_.y() * cols + selectionStart_.x(), last = selectionEnd_.y() * cols + selectionEnd_.x();
         return first < last ? QPair<int,int>{first,last} : QPair<int,int>{last,first};
     }
+    AtlasStats atlasStats() const noexcept { return atlasStats_; }
+    void setAtlasStats(AtlasStats stats) noexcept { atlasStats_ = stats; }
     Q_INVOKABLE void copy();
     Q_INVOKABLE void paste();
     Q_INVOKABLE QString visibleText() const;
@@ -69,4 +78,5 @@ private:
     bool viewOnly_ = false, cursorOn_ = true;
     QTimer resizeTimer_, blinkTimer_;
     QPoint selectionStart_{-1, -1}, selectionEnd_{-1, -1};
+    AtlasStats atlasStats_;
 };

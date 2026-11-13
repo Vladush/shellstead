@@ -4,10 +4,10 @@ flowchart TD
     guiTest["Qt GUI driver and launcher smoke"]
     hooks["Isolated hook installer / Node event fixtures"]
     real["Actual PTYs and Ghostty state"]
-    gpu["Xvfb / SwiftShader QRhi | Linux"]
-    core["Linux suites | headless 30/30, GUI 31/31"]
-    sanitizer["Headless C++ | ASan + UBSan and TSan 30/30 each"]
-    stress["Mixed stress | 50 rounds per transport, FD/thread/child recovery"]
+    gpu["Xvfb SwiftShader & KDE Wayland/XWayland 120 Hz | Linux"]
+    core["Linux suites | headless 30/30, GUI 33/33"]
+    sanitizer["Sanitizers | ASan+UBSan/LSan 33/33; TSan 32/32 (portal-shortcut excl.)"]
+    stress["Mixed stress | 50 and 1,000 rounds, FD/thread/child recovery"]
     validation["Concurrent schema validation | predicates and bounded regex cache"]
     stages["Manual frame benchmark | VT feed, capture, JSON encode/decode"]
     reliability["Reliability regressions | restore, storage, UTF-8 and serialization"]
@@ -16,7 +16,7 @@ flowchart TD
     cache["Qt bridge | stalled delivery, epochs, 500-pane churn, cache limits"]
     native["Pending | native Windows and macOS"]
     parity["Pending | native platforms and real agents"]
-    perf["Pending | optimized workload budgets, hardware presentation, extended soak"]
+    perf["120 Hz single-pane budget met; 16-pane ~37-38 swaps/s; extended soak pending"]
     fixtures --> core
     integration --> real --> core
     validation --> fixtures
