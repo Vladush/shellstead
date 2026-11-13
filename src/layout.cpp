@@ -1,0 +1,154 @@
+#include "shellstead/layout.hpp"
+#include <array>
+#include <cmath>
+#include <fstream>
+#include <map>
+#include <stdexcept>
+
+namespace shellstead {
+namespace {
+[[noreturn]] void invalid(const std::string& path, const std::string& detail) {
+    throw std::runtime_error("invalid layout: " + path + " " + detail);
+}
+const Json& field(const Json& object, const char* key, const std::string& path) {
+    auto found = object.find(key);
+    if (found == object.end()) invalid(path + "." + key, "is required");
+    return *found;
+}
+void object(const Json& value, const std::string& path) {
+    if (!value.is_object()) invalid(path, "must be an object");
+}
+const Json& array_field(const Json& value, const char* key, const std::string& path) {
+    const auto& result = field(value, key, path);
+    if (!result.is_array()) invalid(path + "." + key, "must be an array");
+    return result;
+}
+std::string string_field(const Json& value, const char* key, const std::string& path,
+                         bool required = false) {
+    const auto found = value.find(key);
+    if (found == value.end()) {
+        if (required) invalid(path + "." + key, "is required");
+        return {};
+    }
+    if (!found->is_string()) invalid(path + "." + key, "must be a string");
+    auto result = found->get<std::string>();
+    if (result.find('\0') != std::string::npos) invalid(path + "." + key, "must not contain NUL bytes");
+    return result;
+}
+void name_field(const Json& value, const std::string& path, bool required = false) {
+    auto name = string_field(value, "name", path, required);
+    if (!required && !value.contains("name")) return;
+    if (name.empty() || name.size() > 256 || name.find_first_of("\r\n\t") != std::string::npos)
+        invalid(path + ".name", "must be nonempty, single-line text (max 256 bytes)");
+}
+void bool_field(const Json& value, const char* key, const std::string& path) {
+    const auto found = value.find(key);
+    if (found != value.end() && !found->is_boolean()) invalid(path + "." + key, "must be a boolean");
+}
+std::string index_path(const std::string& path, std::size_t index) {
+    return path + "[" + std::to_string(index) + "]";
+}
+}
+
+void validate_layout(const Json& layout) {
+    const std::string root = "layout";
+    object(layout, root);
+    const auto& version = field(layout, "version", root);
+    if (!version.is_number_integer() || version != 1) invalid("layout.version", "must be the supported integer version 1");
+    if (layout.contains("restoreMode")) {
+        auto mode = string_field(layout, "restoreMode", "layout");
+        if (mode != "layout" && mode != "commands") invalid("layout.restoreMode", "must be layout or commands");
+    }
+    const auto& windows = array_field(layout, "windows", root);
+    if (windows.size() > 8) invalid("layout.windows", "exceeds the limit of 8 windows");
+    std::set<std::string> all_ids;
+    std::size_t session_count = 0;
+    for (std::size_t wi = 0; wi < windows.size(); ++wi) {
+        const auto& win = windows[wi];
+        const auto win_path = index_path("layout.windows", wi);
+        object(win, win_path); name_field(win, win_path);
+        const auto& workspaces = array_field(win, "workspaces", win_path);
+        if (workspaces.size() > 32) invalid(win_path + ".workspaces", "exceeds the limit of 32 workspaces per window");
+        for (std::size_t si = 0; si < workspaces.size(); ++si) {
+            const auto& space = workspaces[si];
+            const auto space_path = index_path(win_path + ".workspaces", si);
+            object(space, space_path); name_field(space, space_path, true);
+            const auto& sessions = array_field(space, "sessions", space_path);
+            if (sessions.size() > 128 - session_count) invalid(space_path + ".sessions", "exceeds the total limit of 128 sessions");
+            session_count += sessions.size();
+            std::map<std::string, std::string> parents;
+            for (std::size_t i = 0; i < sessions.size(); ++i) {
+                const auto& session = sessions[i];
+                const auto path = index_path(space_path + ".sessions", i);
+                object(session, path); name_field(session, path);
+                auto id = string_field(session, "id", path, true);
+                if (id.empty()) invalid(path + ".id", "must not be empty");
+                if (!all_ids.insert(id).second) invalid(path + ".id", "duplicates another session ID");
+                parents.emplace(id, string_field(session, "parent", path));
+                if (session.contains("cwd")) {
+                    auto cwd = string_field(session, "cwd", path);
+                    std::error_code ec;
+                    if (cwd.empty() || !std::filesystem::is_directory(fs_path(cwd), ec))
+                        invalid(path + ".cwd", "must name an existing directory" + (ec ? ": " + ec.message() : ""));
+                }
+                for (const char* key : {"command", "splitCommand", "scratchCommand"}) string_field(session, key, path);
+                for (const char* key : {"split", "splitVisible", "scratch"}) bool_field(session, key, path);
+                if (session.contains("axis")) {
+                    auto axis = string_field(session, "axis", path);
+                    if (axis != "vertical" && axis != "horizontal") invalid(path + ".axis", "must be vertical or horizontal");
+                }
+                if (session.contains("ratio")) {
+                    const auto& ratio = session.at("ratio");
+                    if (!ratio.is_number()) invalid(path + ".ratio", "must be a number between 0.05 and 0.95");
+                    const double number = ratio.get<double>();
+                    if (!std::isfinite(number) || number < .05 || number > .95)
+                        invalid(path + ".ratio", "must be finite and between 0.05 and 0.95");
+                }
+                // add_session consumes noSelect even though exported layouts do
+                // not emit it; validate it before that shared creation path.
+                bool_field(session, "noSelect", path);
+            }
+            for (std::size_t i = 0; i < sessions.size(); ++i) {
+                const auto& session = sessions[i];
+                const auto id = session.at("id").get<std::string>();
+                const auto& parent = parents.at(id);
+                if (parent.empty()) continue;
+                const auto path = index_path(space_path + ".sessions", i) + ".parent";
+                const auto found = parents.find(parent);
+                if (found == parents.end()) invalid(path, "must reference a session in the same workspace");
+                if (parent == id || !found->second.empty()) invalid(path, "must reference a root session (cycles and nested companions are not supported)");
+            }
+        }
+    }
+}
+
+Json read_layout(const std::filesystem::path& path) {
+    const auto description = "layout file '" + fs_string(path) + "'";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec))
+        throw std::runtime_error(description + " must be a regular file" + (ec ? ": " + ec.message() : ""));
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw std::runtime_error("cannot open " + description);
+    std::string contents;
+    std::array<char, 8192> chunk{};
+    while (input) {
+        input.read(chunk.data(), chunk.size());
+        auto count = static_cast<std::size_t>(input.gcount());
+        if (count > layout_file_limit - contents.size())
+            throw std::runtime_error(description + " exceeds the 16 MiB limit");
+        contents.append(chunk.data(), count);
+    }
+    if (!input.eof()) throw std::runtime_error("cannot read " + description);
+    Json layout;
+    try {
+        layout = Json::parse(contents, [](int depth, Json::parse_event_t, Json&) {
+            if (depth > 64) invalid("layout", "exceeds the maximum JSON nesting depth of 64");
+            return true;
+        });
+    } catch (const Json::exception& error) {
+        throw std::runtime_error("cannot parse " + description + ": " + error.what());
+    }
+    validate_layout(layout);
+    return layout;
+}
+}

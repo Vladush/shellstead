@@ -34,9 +34,9 @@ GlobalHotkey::GlobalHotkey(std::function<void()> action, QObject* parent) : QObj
     XSync(display, False); XSetErrorHandler(previous);
     if (grab_failed) { XUngrabKey(display, key, AnyModifier, DefaultRootWindow(display)); XFlush(display); return; }
     registered_ = true;
-    auto notifier = new QSocketNotifier(ConnectionNumber(display), QSocketNotifier::Read, this);
+    auto notifier = new QSocketNotifier(ConnectionNumber(display), QSocketNotifier::Read, this); // NOLINT(cppcoreguidelines-owning-memory)
     connect(notifier, &QSocketNotifier::activated, this, [this, display] {
-        while (XPending(display)) { XEvent event; XNextEvent(display, &event); if (event.type == KeyPress) action_(); }
+        while (XPending(display)) { XEvent event{}; XNextEvent(display, &event); if (event.type == KeyPress) action_(); }
     });
 #endif
 }

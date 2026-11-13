@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <stdexcept>
 #ifdef _WIN32
 #include "windows_util.hpp"
@@ -19,25 +20,27 @@ std::string random_hex(std::size_t count) {
     if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
         throw std::runtime_error("BCryptGenRandom failed");
 #else
-    int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
     if (fd < 0) throw std::runtime_error("cannot open OS random source");
     std::size_t offset = 0;
     while (offset < count) {
-        auto n = ::read(fd, bytes.data() + offset, count - offset);
+        const auto target = std::span<unsigned char>(bytes).subspan(offset);
+        auto n = ::read(fd, target.data(), target.size());
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) { ::close(fd); throw std::runtime_error("OS random source failed"); }
         offset += static_cast<std::size_t>(n);
     }
     ::close(fd);
 #endif
-    const char* hex = "0123456789abcdef";
+    constexpr std::string_view hex = "0123456789abcdef";
     std::string result; result.reserve(count * 2);
-    for (auto byte : bytes) { result += hex[byte >> 4]; result += hex[byte & 15]; }
+    for (auto byte : bytes) { result += hex.at(byte >> 4U); result += hex.at(byte & 15U); }
     return result;
 }
 std::string uuid() {
-    auto value = random_hex(16); value[12] = '4';
-    value[16] = "89ab"[std::string_view("0123456789abcdef").find(value[16]) & 3];
+    auto value = random_hex(16); value.at(12) = '4';
+    constexpr std::string_view variants = "89ab";
+    value.at(16) = variants.at(std::string_view("0123456789abcdef").find(value.at(16)) & 3U);
     return value.substr(0, 8) + "-" + value.substr(8, 4) + "-" + value.substr(12, 4) + "-" + value.substr(16, 4) + "-" + value.substr(20);
 }
 static std::string raw_environment_value(const char* key) {
@@ -54,17 +57,11 @@ static std::string raw_environment_value(const char* key) {
 #endif
 }
 std::string environment_value(const char* key) {
-    auto value = raw_environment_value(key);
-    if (value.empty() && std::string_view(key).starts_with("SHELLSTEAD_"))
-        value = raw_environment_value(("AGTERM_" + std::string(key + 11)).c_str());
-    return value;
+    return raw_environment_value(key);
 }
 std::string default_socket() {
-    // Explicit new configuration wins as a family; legacy state keeps its filename.
     if (auto value = raw_environment_value("SHELLSTEAD_SOCKET"); !value.empty()) return value;
     if (auto value = raw_environment_value("SHELLSTEAD_STATE_DIR"); !value.empty()) return fs_string(fs_path(value) / "shellstead.sock");
-    if (auto value = raw_environment_value("AGTERM_SOCKET"); !value.empty()) return value;
-    if (auto value = raw_environment_value("AGTERM_STATE_DIR"); !value.empty()) return fs_string(fs_path(value) / "agterm.sock");
 #ifdef _WIN32
     auto base = environment_value("LOCALAPPDATA"); if (base.empty()) throw std::runtime_error("LOCALAPPDATA is unset; use --socket");
     return fs_string(fs_path(base) / "shellstead" / "shellstead.sock");
@@ -110,11 +107,12 @@ void write_private_file(const std::string& path, const std::string& contents) {
         DeleteFileW(win::wide(temp).c_str()); throw win::error("MoveFileEx(token)");
     }
 #else
-    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600); // NOLINT(cppcoreguidelines-pro-type-vararg)
     if (fd < 0) throw std::runtime_error("cannot create token file");
     std::size_t offset = 0;
     while (offset < contents.size()) {
-        auto n = ::write(fd, contents.data() + offset, contents.size() - offset);
+        const auto remaining = std::string_view(contents).substr(offset);
+        auto n = ::write(fd, remaining.data(), remaining.size());
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) { ::close(fd); ::unlink(temp.c_str()); throw std::runtime_error("cannot write token file"); }
         offset += static_cast<std::size_t>(n);
@@ -128,5 +126,12 @@ std::string read_token(const std::string& path) {
     if (!std::getline(file, token) || token.size() != 64 || token.find_first_not_of("0123456789abcdef") != std::string::npos)
         throw std::runtime_error("invalid or unreadable bridge token file");
     return token;
+}
+int current_process_id() {
+#ifdef _WIN32
+    return static_cast<int>(GetCurrentProcessId());
+#else
+    return static_cast<int>(::getpid());
+#endif
 }
 }

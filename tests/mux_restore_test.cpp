@@ -1,0 +1,285 @@
+#include "shellstead/mux.hpp"
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <thread>
+#ifndef _WIN32
+#include <cerrno>
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace {
+using shellstead::Json;
+using namespace std::chrono_literals;
+
+void require(bool condition, const std::string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+struct TemporaryDirectory {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("shellstead-mux-restore-" + shellstead::uuid());
+    TemporaryDirectory() {
+        require(std::filesystem::create_directory(path), "create fixture directory");
+        // Match daemon state-directory permissions regardless of the host umask.
+        std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+    }
+    ~TemporaryDirectory() { std::error_code error; std::filesystem::remove_all(path, error); }
+    TemporaryDirectory(const TemporaryDirectory&) = delete;
+    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
+    TemporaryDirectory(TemporaryDirectory&&) = delete;
+    TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
+};
+void write(const std::filesystem::path& path, const std::string& contents) {
+    std::ofstream stream(path, std::ios::binary); stream << contents;
+    require(bool(stream), "write fixture");
+}
+std::string read(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    require(bool(stream), "read fixture: " + shellstead::fs_string(path));
+    return {std::istreambuf_iterator<char>(stream), {}};
+}
+template<class Check> void eventually(Check check, const std::string& description) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    for (;;) {
+        if (check()) return;
+        if (std::chrono::steady_clock::now() >= deadline) break;
+        std::this_thread::sleep_for(10ms);
+    }
+    throw std::runtime_error("timed out waiting for " + description);
+}
+shellstead::MuxOptions options_for(const TemporaryDirectory& temporary) {
+    shellstead::MuxOptions options;
+    options.cwd = shellstead::fs_string(temporary.path);
+    options.layout_file = shellstead::fs_string(temporary.path / "layout.json");
+    options.socket = shellstead::fs_string(temporary.path / "unused.sock");
+    options.child_endpoint = options.socket;
+#ifdef _WIN32
+    auto shell = shellstead::environment_value("COMSPEC");
+    options.shell = {shell.empty() ? "cmd.exe" : shell, "/D", "/Q"};
+#else
+    options.shell = {"/bin/sh", "-i"};
+#endif
+    return options;
+}
+Json layout(const std::filesystem::path& cwd, int count = 1) {
+    Json sessions = Json::array();
+    for (int i = 0; i < count; ++i) sessions.push_back({
+        {"id", "saved-" + std::to_string(i)}, {"name", "saved shell"},
+        {"parent", ""}, {"cwd", shellstead::fs_string(cwd)}});
+    return {{"version", 1}, {"restoreMode", "layout"}, {"windows", Json::array({
+        {{"name", "restore fixture"}, {"workspaces", Json::array({
+            {{"name", "default"}, {"sessions", std::move(sessions)}}
+        })}}
+    })}};
+}
+Json& first_session(Json& saved) { return saved["windows"][0]["workspaces"][0]["sessions"][0]; }
+Json call(shellstead::MuxState& state, const Json& request, bool ok = true) {
+    auto reply = state.dispatch(request);
+    Json result;
+    if (reply.completion.valid()) {
+        require(reply.completion.wait_for(5s) == std::future_status::ready,
+                "deferred response deadline: " + request.dump());
+        result = reply.completion.get();
+    } else result = reply.response;
+    require(result.value("ok", false) == ok, "unexpected response: " + result.dump());
+    return result;
+}
+Json persistence(shellstead::MuxState& state) {
+    return call(state, {{"cmd", "version"}}).at("result").at("persistence");
+}
+
+#ifndef _WIN32
+// The shell is our direct child, so waitpid also proves process identity and
+// reaping. No global process-name matching or kill(pid, 0) liveness guessing.
+struct OwnedChildCleanup {
+    pid_t pid = -1;
+    OwnedChildCleanup() = default;
+    ~OwnedChildCleanup() {
+        if (pid <= 0) return;
+        int status = 0;
+        if (::waitpid(pid, &status, WNOHANG) == 0) {
+            ::kill(pid, SIGKILL);
+            while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        }
+    }
+    OwnedChildCleanup(const OwnedChildCleanup&) = delete;
+    OwnedChildCleanup& operator=(const OwnedChildCleanup&) = delete;
+    OwnedChildCleanup(OwnedChildCleanup&&) = delete;
+    OwnedChildCleanup& operator=(OwnedChildCleanup&&) = delete;
+};
+#endif
+
+void late_spawn_rollback() {
+    TemporaryDirectory temporary;
+    auto options = options_for(temporary);
+    const auto path = temporary.path / "layout.json";
+    const auto original = layout(temporary.path, 2).dump(2) + "\n";
+    write(path, original);
+    int attempts = 0;
+#ifndef _WIN32
+    OwnedChildCleanup child;
+    const auto marker = temporary.path / "spawned.pid";
+    options.shell = {"/bin/sh", "-c", "printf '%s\\n' \"$$\" > spawned.pid; exec /bin/sh -i"};
+#endif
+    options.before_spawn = [&] {
+        ++attempts;
+        if (attempts != 2) return;
+#ifndef _WIN32
+        // The second hook runs only after spawn #1 returned successfully. Wait
+        // for an observable child action before injecting the later failure.
+        eventually([&] {
+            if (!std::filesystem::exists(marker)) return false;
+            std::ifstream stream(marker);
+            long value = -1; stream >> value;
+            if (!stream || value <= 0) return false;
+            child.pid = static_cast<pid_t>(value); return true;
+        }, "first staged shell PID marker");
+#endif
+        throw std::runtime_error("injected later spawn failure");
+    };
+    {
+        shellstead::MuxState state(options);
+        bool rejected = false;
+        try { state.start(); }
+        catch (const std::runtime_error& error) {
+            rejected = std::string(error.what()).find("injected later spawn failure") != std::string::npos;
+            require(rejected, "unexpected startup failure: " + std::string(error.what()));
+        }
+        require(rejected && attempts == 2, "failure must occur after one successful staged spawn");
+        require(read(path) == original, "late failure changed saved bytes before state destruction");
+#ifndef _WIN32
+        int status = 0; errno = 0;
+        const auto reaped = ::waitpid(child.pid, &status, WNOHANG);
+        require(reaped == -1 && errno == ECHILD,
+                "failed start must already terminate and reap its staged shell");
+#endif
+    }
+    require(read(path) == original, "destructor changed saved bytes after failed restoration");
+    std::cout << "PASS: later spawn failure rolls back staged owners and preserves bytes\n";
+}
+
+void fallback_cwd_validation() {
+    TemporaryDirectory temporary;
+    auto options = options_for(temporary);
+    auto saved = layout(temporary.path);
+    first_session(saved).erase("cwd");
+    const auto original = saved.dump(2) + "\n";
+    write(temporary.path / "layout.json", original);
+    options.cwd = shellstead::fs_string(temporary.path / "absent-default");
+    int attempts = 0;
+    options.before_spawn = [&] { ++attempts; };
+    {
+        shellstead::MuxState state(options);
+        bool rejected = false;
+        try { state.start(); }
+        catch (const std::runtime_error& error) {
+            const std::string diagnostic = error.what();
+            rejected = diagnostic.find("directory") != std::string::npos || diagnostic.find("cwd") != std::string::npos;
+            require(rejected, "expected cwd diagnostic, got: " + diagnostic);
+        }
+        require(rejected && attempts == 0, "invalid fallback cwd must fail before spawning");
+    }
+    require(read(temporary.path / "layout.json") == original, "invalid fallback cwd changed saved bytes");
+    std::cout << "PASS: omitted saved cwd validates the fallback before spawning\n";
+}
+
+void initial_save_failure() {
+    TemporaryDirectory temporary;
+    auto options = options_for(temporary);
+    const auto path = temporary.path / "layout.json";
+    options.before_spawn = [&] {
+        require(std::filesystem::create_directory(path), "obstruct initial save after the read phase");
+    };
+    shellstead::MuxState state(options);
+    state.start();
+    auto failed = call(state, {{"cmd", "restore.capture"}}, false);
+    require(!failed.at("error").get<std::string>().empty(), "initial failure must have a diagnostic");
+    auto degraded = persistence(state);
+    require(degraded.at("pending").get<bool>() && !degraded.at("error").get<std::string>().empty(),
+            "initial save failure must remain pending and diagnostic");
+    auto tree = call(state, {{"cmd", "tree"}}).at("result").at("tree");
+    const auto sid = tree.at("workspaces")[0].at("sessions")[0].at("id").get<std::string>();
+#ifdef _WIN32
+    const std::string command = "echo INITIAL_SAVE_ALIVE\r\n";
+#else
+    const std::string command = "printf 'INITIAL_SAVE_%s\\n' ALIVE\n";
+#endif
+    call(state, {{"cmd", "session.type"}, {"target", sid}, {"args", {{"text", command}}}});
+    eventually([&] {
+        const auto text = call(state, {{"cmd", "session.text"}, {"target", sid}})
+            .at("result").at("text").get<std::string>();
+        return text.find("\nINITIAL_SAVE_ALIVE") != std::string::npos || text.starts_with("INITIAL_SAVE_ALIVE");
+    }, "live shell during initial persistence failure");
+    require(std::filesystem::remove(path), "repair initial save destination");
+    eventually([&] {
+        const auto status = persistence(state);
+        return !status.at("pending").get<bool>() && status.at("error").get<std::string>().empty() &&
+            status.at("generation") == status.at("persistedGeneration") && std::filesystem::is_regular_file(path);
+    }, "initial save recovery without daemon restart");
+    require(state.shutdown().at("error").get<std::string>().empty(), "clean shutdown after initial save recovery");
+    std::cout << "PASS: initial write failure leaves shells alive and retries successfully\n";
+}
+
+std::string startup_command(const std::string& role) {
+#ifdef _WIN32
+    return "echo " + role + ">>" + role + ".txt";
+#else
+    return "printf '" + role + "\\n' >> " + role + ".txt";
+#endif
+}
+void restore_mode_roundtrip() {
+    TemporaryDirectory temporary;
+    auto options = options_for(temporary);
+    auto saved = layout(temporary.path);
+    saved["restoreMode"] = "commands";
+    auto& session = first_session(saved);
+    session["command"] = startup_command("primary");
+    session["split"] = true; session["splitVisible"] = false;
+    session["splitCommand"] = startup_command("split");
+    session["scratch"] = true; session["scratchCommand"] = startup_command("scratch");
+    write(temporary.path / "layout.json", saved.dump(2) + "\n");
+    options.restore_mode = "layout"; options.restore_mode_explicit = true;
+    {
+        shellstead::MuxState state(options); state.start();
+        call(state, {{"cmd", "restore.capture"}});
+        auto captured = Json::parse(read(temporary.path / "layout.json"));
+        const auto& restored = first_session(captured);
+        for (const auto* key : {"command", "splitCommand", "scratchCommand"})
+            require(restored.at(key) == session.at(key), std::string("layout mode lost recorded ") + key);
+        require(captured.at("restoreMode") == "layout", "explicit layout mode must override saved commands mode");
+        for (const auto* role : {"primary", "split", "scratch"})
+            require(!std::filesystem::exists(temporary.path / (std::string(role) + ".txt")),
+                    "layout mode executed a recorded startup command");
+        require(state.shutdown().at("error").get<std::string>().empty(), "layout-mode shutdown");
+    }
+    options.restore_mode = "commands";
+    {
+        shellstead::MuxState state(options); state.start();
+        for (const auto* role : {"primary", "split", "scratch"}) {
+            const auto path = temporary.path / (std::string(role) + ".txt");
+            eventually([&] { return std::filesystem::exists(path) && read(path).find(role) != std::string::npos; },
+                       std::string("recorded ") + role + " command execution");
+        }
+        call(state, {{"cmd", "restore.capture"}});
+        require(Json::parse(read(temporary.path / "layout.json")).at("restoreMode") == "commands",
+                "explicit commands mode must persist");
+        require(state.shutdown().at("error").get<std::string>().empty(), "commands-mode shutdown");
+    }
+    std::cout << "PASS: layout/commands restore preserves all startup commands and explicit overrides\n";
+}
+}
+
+int main() {
+    try {
+        late_spawn_rollback();
+        fallback_cwd_validation();
+        initial_save_failure();
+        restore_mode_roundtrip();
+    } catch (const std::exception& error) {
+        std::cerr << "mux restore test: " << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+}

@@ -1,18 +1,32 @@
 #pragma once
 #include "shellstead/ipc.hpp"
+#include <filesystem>
+#include <functional>
 #include <vector>
 
 namespace shellstead {
 struct MuxOptions {
     std::string socket, child_endpoint, token_file, cwd, layout_file;
     std::vector<std::string> shell;
+    bool restore_mode_explicit = false;
     std::string restore_mode = "layout"; // layout or commands after daemon restart; live while daemon runs
+    // Optional embedding/test seams; never exposed through the control protocol.
+    // Runtime creation can invoke before_spawn concurrently on two workers.
+    std::function<void()> before_spawn;
+    std::function<void(const std::filesystem::path&)> before_overlay_read;
+    std::function<void(const std::filesystem::path&, const std::string&)> before_file_operation;
+    std::function<void(const std::string& pane, const std::string& operation)> before_pane_operation;
 };
 class MuxState {
 public:
     explicit MuxState(MuxOptions);
     ~MuxState();
+    MuxState(const MuxState&) = delete;
+    MuxState& operator=(const MuxState&) = delete;
+    MuxState(MuxState&&) = delete;
+    MuxState& operator=(MuxState&&) = delete;
     void start();
+    Json shutdown(); // explicit final persistence attempt; destruction never saves
     ControlReply dispatch(const Json&);
     void tick();
     bool should_stop() const;

@@ -1,4 +1,5 @@
 #include "shellstead/ipc.hpp"
+#include "shellstead/mcp_server.hpp"
 #include <CLI/CLI.hpp>
 #include <chrono>
 #include <csignal>
@@ -6,10 +7,11 @@
 #include <iterator>
 #include <thread>
 
+std::optional<int> registry_cli(int argc, char** argv);
 std::optional<int> extended_cli(int argc, char** argv);
 
 namespace {
-volatile std::sig_atomic_t interrupted = 0;
+volatile std::sig_atomic_t interrupted = 0; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 void signal_handler(int) { interrupted = 1; }
 struct Options {
     std::string socket, target = "active", window, pane, pane_id, token_file;
@@ -58,9 +60,11 @@ int print_response(const Options& options, const shellstead::Json& response, con
 }
 }
 int main(int argc, char** argv) {
+    if (auto result = registry_cli(argc, argv)) return *result;
     if (auto result = extended_cli(argc, argv)) return *result;
-    CLI::App app{"shellstead control CLI: pinned upstream subset; see docs/compatibility.md"};
+    CLI::App app{"shellstead control CLI"};
     argv = app.ensure_utf8(argv);
+    app.footer("Generated protocol commands: shellsteadctl commands [--json]. Run any command with shellsteadctl rpc COMMAND --args JSON. Agent integration: shellsteadctl agent install.");
     app.require_subcommand(1); Options options;
     std::string command, text, state, after, run;
     std::vector<std::string> kinds;
@@ -84,13 +88,19 @@ int main(int argc, char** argv) {
     events->add_option("--run", run); events->add_option("--after", after);
     events->add_option("--kind", kinds); events->add_option("--limit", limit)->check(CLI::Range(1, 1000));
     events->callback([&] { command = "events.read"; });
-    // Upstream has `events` streaming; `events read` is an explicit one-shot extension.
-    auto events_read = events->add_subcommand("read", "shellstead: read one event batch"); options.add(events_read);
+    // events read is a one-shot event batch read.
+    auto events_read = events->add_subcommand("read", "read one event batch"); options.add(events_read);
     events_read->add_option("--run", run); events_read->add_option("--after", after);
     events_read->add_option("--kind", kinds); events_read->add_option("--limit", limit)->check(CLI::Range(1, 1000));
     events_read->callback([&] { command = "events.read"; one_read = true; });
+    auto mcp = app.add_subcommand("mcp", "Run Model Context Protocol stdio server"); options.add(mcp);
+    mcp->callback([&] { command = "mcp"; });
     CLI11_PARSE(app, argc, argv);
     try {
+        if (command == "mcp") {
+            shellstead::McpOptions mcp_opts{options.socket, options.token_file};
+            return shellstead::run_mcp_server(mcp_opts);
+        }
         auto args = options.args();
         shellstead::Json request = {{"cmd", command}};
         if (command.starts_with("session.")) request["target"] = options.target;

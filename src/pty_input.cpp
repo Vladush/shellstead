@@ -27,9 +27,18 @@ GhosttyKey key_code(const std::string& key) {
 }
 bool PtySession::key_input(const Json& args) {
     std::lock_guard lock(vt_mutex_);
-    GhosttyKeyEncoder encoder = nullptr; GhosttyKeyEvent event = nullptr;
-    struct Guard { GhosttyKeyEncoder& encoder; GhosttyKeyEvent& event;
-        ~Guard() { ghostty_key_event_free(event); ghostty_key_encoder_free(encoder); } } guard{encoder,event};
+    struct Guard {
+        GhosttyKeyEncoder encoder = nullptr;
+        GhosttyKeyEvent event = nullptr;
+        Guard() = default;
+        Guard(const Guard&) = delete;
+        Guard& operator=(const Guard&) = delete;
+        Guard(Guard&&) = delete;
+        Guard& operator=(Guard&&) = delete;
+        ~Guard() { ghostty_key_event_free(event); ghostty_key_encoder_free(encoder); }
+    } guard;
+    auto& encoder = guard.encoder;
+    auto& event = guard.event;
     if (ghostty_key_encoder_new(nullptr, &encoder) != GHOSTTY_SUCCESS ||
         ghostty_key_event_new(nullptr, &event) != GHOSTTY_SUCCESS) throw std::runtime_error("key encoder allocation failed");
     ghostty_key_encoder_setopt_from_terminal(encoder, vt_);

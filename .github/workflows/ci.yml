@@ -7,14 +7,17 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            native_platform: Linux
             qt_host: linux
             qt_arch: linux_gcc_64
             qt_dir: gcc_64
           - os: macos-15
+            native_platform: Darwin
             qt_host: mac
             qt_arch: clang_64
             qt_dir: macos
           - os: windows-2025
+            native_platform: Windows
             qt_host: windows
             qt_arch: win64_msvc2022_64
             qt_dir: msvc2022_64
@@ -33,10 +36,12 @@ jobs:
         run: python -m pip install cmake==4.4.4 ninja==1.13.2 ziglang==0.17.1 aqtinstall==3.3.0
       - name: Linux graphics development packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libx11-dev libxcb-cursor0 xvfb mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libx11-dev libxcb-cursor0 xvfb mesa-vulkan-drivers clang-tidy
       - name: Install matching Qt SDK
         shell: bash
         run: python -m aqt install-qt "${{ matrix.qt_host }}" desktop 6.8.3 "${{ matrix.qt_arch }}" -O "$RUNNER_TEMP/Qt" -m qtshadertools
+      - name: Install protocol test dependencies
+        run: python -m pip install -r tests/requirements.txt
       - name: Locate Zig
         shell: bash
         run: |
@@ -49,8 +54,8 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}"
       - name: Build
         run: cmake --build build --config Release --parallel 2
-      - name: Test native AF_UNIX, TCP, PTYs, daemon and hook fixtures
-        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Test native AF_UNIX, TCP, PTYs and retain an evidence receipt
+        run: python scripts/validate_native.py --build-dir build --configuration Release --expect-platform ${{ matrix.native_platform }} --output build/native-evidence
       - name: Exercise Qt controls and live GUI restart
         if: runner.os == 'Linux'
         env:
@@ -60,9 +65,21 @@ jobs:
         run: |
           xvfb-run -a python tests/gui_smoke.py --daemon build/shellstead-muxd --cli build/shellsteadctl --driver build/gui-driver --output build/gui-results
           xvfb-run -a python tests/launcher_smoke.py --app build/shellstead --cli build/shellsteadctl --output build/gui-results
+      - name: Run clang-tidy Core Guidelines check
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cmake -S . -B build-tidy -G Ninja -DCMAKE_BUILD_TYPE=Debug -DSHELLSTEAD_BUILD_GUI=ON -DSHELLSTEAD_CLANG_TIDY=ON -DBUILD_TESTING=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" -DFETCHCONTENT_SOURCE_DIR_JSON="$PWD/build/_deps/json-src" -DFETCHCONTENT_SOURCE_DIR_CLI11="$PWD/build/_deps/cli11-src" -DFETCHCONTENT_SOURCE_DIR_GHOSTTY="$PWD/build/_deps/ghostty-src"
+          cmake --build build-tidy --parallel 2
       - name: Upload diagnostic GUI artifacts
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: gui-validation
           path: build/gui-results
+      - name: Upload native validation receipt and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-validation-${{ matrix.native_platform }}
+          path: build/native-evidence

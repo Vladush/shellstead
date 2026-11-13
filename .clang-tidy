@@ -1,0 +1,16 @@
+---
+Checks:
+  - '-*'
+  - 'cppcoreguidelines-*'
+  - '-cppcoreguidelines-avoid-magic-numbers'
+  - 'bugprone-use-after-move'
+  - 'modernize-use-equals-default'
+  - 'modernize-use-nullptr'
+  - 'modernize-use-override'
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(^|[/\\])(include[/\\]shellstead|src([/\\]gui)?)[/\\][^/\\]+\.hpp$'
+FormatStyle: none
+CheckOptions:
+  cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor: false
+  cppcoreguidelines-special-member-functions.AllowMissingMoveFunctions: false
+...

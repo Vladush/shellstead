@@ -30,7 +30,7 @@ def eventually(check, timeout=10):
         time.sleep(.04)
     raise AssertionError('condition timed out')
 
-with tempfile.TemporaryDirectory(prefix='agx-') as directory:
+with tempfile.TemporaryDirectory(prefix='shellstead-') as directory:
     root = Path(directory)
     endpoint, token_file = root / 'shellstead.sock', root / 'shellstead.token'
     cwd = root / 'working ä directory'; cwd.mkdir()

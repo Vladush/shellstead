@@ -1,5 +1,6 @@
 #include "shellstead/ipc.hpp"
 #include <CLI/CLI.hpp>
+#include <span>
 #include <iostream>
 #include <iterator>
 #include <optional>
@@ -7,13 +8,17 @@
 
 std::optional<int> extended_cli(int argc, char** argv) {
     if (argc < 2) return {};
-    const std::string domain = argv[1];
+    auto args = std::span<char*>(argv, static_cast<std::size_t>(argc));
+    const std::string domain = args[1];
     const std::set<std::string> domains{"workspace", "window", "quick", "overlay", "pick", "ask", "daemon"};
     const std::set<std::string> verbs{"new", "select", "rename", "close", "split", "scratch", "focus", "resize", "overlay", "companion"};
-    if (!domains.contains(domain) && !(domain == "session" && argc > 2 && verbs.contains(argv[2]))) return {};
+    if (!domains.contains(domain) && !(domain == "session" && argc > 2 && verbs.contains(args[2]))) return {};
     CLI::App app{"shellstead session and interactive control"}; argv = app.ensure_utf8(argv);
+    args = std::span<char*>(argv, static_cast<std::size_t>(argc));
     std::string command, socket, token_file, target = "active", window, name, cwd, launch, workspace, parent;
     std::string mode = "toggle", axis, pane, title, message, input, value, placeholder, prompt, query, id, text;
+    std::string text_file, markdown_file, image_file, html, url;
+    bool follow = false; int tail = 0;
     std::vector<std::string> buttons;
     bool json = false, no_select = false, no_block = false, block = false, allow_custom = false, all = false;
     int percent = 100; double ratio = .5;
@@ -47,10 +52,13 @@ std::optional<int> extended_cli(int argc, char** argv) {
     auto resize = session->add_subcommand("resize"); common(resize, true); resize->add_option("--split-ratio", ratio)->required()->check(CLI::Range(0., 1.));
     resize->callback([&] { command = "session.resize"; });
     auto overlay_options = [&](CLI::App* cmd, bool shortcut) {
-        common(cmd, true); cmd->add_option("command", launch)->required(); cmd->add_option("--cwd", cwd);
+        common(cmd, true); cmd->add_option("command", launch); cmd->add_option("--cwd", cwd);
+        cmd->add_option("--text", text_file, "Text file to display"); cmd->add_option("--markdown", markdown_file, "Markdown file to display");
+        cmd->add_option("--image", image_file); cmd->add_option("--html", html); cmd->add_option("--url", url);
+        cmd->add_flag("--follow", follow); cmd->add_option("--tail", tail)->check(CLI::PositiveNumber);
         cmd->add_option("--pane", pane); cmd->add_option("--size-percent", percent)->check(CLI::Range(1, 100));
         cmd->add_flag("--block", block);
-        cmd->callback([&, shortcut] { command = "session.overlay.open"; if (shortcut) block = true; });
+        cmd->callback([&, shortcut] { command = "session.overlay.open"; if (shortcut && !launch.empty()) block = true; });
     };
     auto overlay = session->add_subcommand("overlay")->require_subcommand(1);
     overlay_options(overlay->add_subcommand("open"), false);
@@ -81,7 +89,7 @@ std::optional<int> extended_cli(int argc, char** argv) {
         }
     }
     auto daemon = app.add_subcommand("daemon")->require_subcommand(1); auto stop = daemon->add_subcommand("stop"); common(stop);
-    stop->callback([&] { command = "agterm-x.shutdown"; });
+    stop->callback([&] { command = "shellstead.shutdown"; });
     app.require_subcommand(1);
     try { app.parse(argc, argv); } catch (const CLI::ParseError& error) { return app.exit(error); }
     try {
@@ -97,7 +105,16 @@ std::optional<int> extended_cli(int argc, char** argv) {
         if (command == "session.split" || command == "session.scratch" || command == "quick") args["mode"] = mode;
         if (!axis.empty()) args["axis"] = axis;
         if (command == "session.resize") args["splitRatio"] = ratio;
-        if (command == "session.overlay.open" && percent != 100) args["sizePercent"] = percent;
+        if (command == "session.overlay.open") {
+            if (percent != 100) args["sizePercent"] = percent;
+            if (!text_file.empty() && !markdown_file.empty()) throw std::runtime_error("choose --text or --markdown");
+            if (!text_file.empty() || !markdown_file.empty()) { args["file"] = text_file.empty() ? markdown_file : text_file; args["format"] = text_file.empty() ? "markdown" : "text"; }
+            if (!image_file.empty()) args["image"] = image_file;
+            if (!html.empty()) args["html"] = html;
+            if (!url.empty()) args["url"] = url;
+            if (tail) args["tail"] = tail;
+            if (follow) args["follow"] = true;
+        }
         if (command == "quick.type") args["text"] = text;
         if (command == "quick.text" && all) args["all"] = true;
         if (command == "pick.open") {
@@ -114,7 +131,8 @@ std::optional<int> extended_cli(int argc, char** argv) {
             if (allow_custom) args["allowCustom"] = true;
         }
         if (command == "ask.open") {
-            if (title.empty()) throw std::runtime_error("ask requires a title"); args["title"] = title;
+            if (title.empty()) throw std::runtime_error("ask requires a title");
+            args["title"] = title;
             if (!message.empty()) args["message"] = message;
             if (!input.empty()) { args["input"] = input; args["value"] = value; args["placeholder"] = placeholder; }
             if (!buttons.empty()) {
@@ -133,12 +151,10 @@ std::optional<int> extended_cli(int argc, char** argv) {
         if (command.starts_with("session.")) request["target"] = target;
         if (!id.empty()) request["target"] = id;
         if (!args.empty()) request["args"] = args;
-        auto response = send(request);
-        const bool modal = command == "pick.open" || command == "ask.open" || (command == "session.overlay.open" && block);
-        if (modal && !no_block && response.value("ok", false)) {
-            const auto key = command == "session.overlay.open" ? "jobID" : "id";
-            response = send({{"cmd", "agterm-x.wait"}, {"target", response.at("result").at(key)}}, 0);
-        }
+        const bool blocking = (command == "pick.open" || command == "ask.open" ||
+            (command == "session.overlay.open" && block)) && !no_block;
+        if (blocking) request["args"]["block"] = true;
+        auto response = send(request, blocking ? 0 : 5);
         if (json) std::cout << response.dump() << '\n';
         else if (!response.value("ok", false)) std::cerr << "error: " << response.value("error", "unknown error") << '\n';
         else {

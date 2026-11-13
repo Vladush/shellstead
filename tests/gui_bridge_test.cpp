@@ -1,0 +1,207 @@
+// Real Bridge worker and Qt event queue against a strict older/newer wire peer.
+#include "bridge.hpp"
+#include "shellstead/ipc.hpp"
+#include <QApplication>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QSignalSpy>
+#include <condition_variable>
+#include <iostream>
+
+namespace {
+using namespace shellstead;
+void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+struct Peer {
+    std::mutex mutex;
+    std::condition_variable gate;
+    bool hold_next = false, entered = false, released = true;
+    bool capable = false, fail_next = false, invalid = false, saw_runs_format = false;
+    int versions = 0, attaches = 0, legacy_polls = 0, bootstrap_polls = 0, unchanged_polls = 0;
+    int polls = 0;
+    std::uint64_t revision = 5, offered = 0;
+    std::vector<std::string> panes{"pane"};
+    std::size_t cell_bytes = 1;
+    std::map<std::string, std::uint64_t> since;
+    Json respond(const Json& request) {
+        std::unique_lock lock(mutex);
+        const auto command = request.at("cmd").get<std::string>();
+        const auto args = request.value("args", Json::object());
+        if (command == "version") {
+            ++versions;
+            if (!args.empty()) { invalid = true; return failure("older version rejects unknown arguments"); }
+            return success({{"capabilities", capable
+                ? Json::array({"snapshot-metadata-cursor", "snapshot-frame-runs"})
+                : Json::array()}});
+        }
+        if (command == "shellstead.attach") {
+            ++attaches; offered = 0; return success({{"client", "lease-" + std::to_string(attaches)}, {"window", "window"}, {"protocol", 1}});
+        }
+        if (command == "shellstead.detach") return success();
+        if (command != "shellstead.snapshot") { invalid = true; return failure("unexpected fixture command"); }
+        ++polls;
+        if (fail_next) { fail_next = false; return failure("viewer lease expired; attach again"); }
+        if (!capable && (args.contains("sinceRevision") || args.contains("frameFormat"))) {
+            invalid = true; return failure("older snapshot rejects sinceRevision or frameFormat");
+        }
+        if (capable && args.value("frameFormat", "") == "runs") saw_runs_format = true;
+        const bool opt_in = args.contains("sinceRevision");
+        const bool metadata = !opt_in || args.at("sinceRevision") != revision || offered != revision;
+        Json data = {{"revision", revision}, {"window", "window"}, {"frames", Json::array()}};
+        if (opt_in) {
+            data["metadataIncluded"] = metadata;
+            if (args.at("sinceRevision") == 0) ++bootstrap_polls;
+            if (!metadata) ++unchanged_polls;
+        } else ++legacy_polls;
+        if (metadata) {
+            offered = revision;
+            Json surfaces = Json::array(); for (const auto& id : panes) surfaces.push_back({{"paneID", id}});
+            const Json session = {{"id", "session"}, {"active", true}, {"companions", Json::array()}, {"surfaces", surfaces}};
+            const Json workspace = {{"id", "workspace"}, {"sessions", Json::array({session})}};
+            data.update({{"activation", 0}, {"ui", {{"fontSize", revision + 10}}}, {"geometry", Json::object()}, {"windowName", "fixture"},
+                {"tree", {{"workspaces", Json::array({workspace})}}},
+                {"dialogs", Json::array({{{"id", "dialog"}, {"kind", "ask"}, {"args", {{"title", "retain me"}}}}})},
+                {"quickPane", "quick"}, {"quickVisible", true}, {"notifications", Json::array()}});
+        }
+        for (const auto& frame : args.at("frames")) {
+            if (std::find(panes.begin(), panes.end(), frame.at("id").get<std::string>()) == panes.end()) continue;
+            since[frame.at("id")] = frame.at("since");
+            const bool use_runs = capable && args.value("frameFormat", "") == "runs";
+            Json line = use_runs
+                ? Json{{"y", 0}, {"runs", Json::array({Json::array({std::string(cell_bytes, 'x')})})}}
+                : Json{{"y", 0}, {"cells", Json::array({Json::array({std::string(cell_bytes, 'x'), 0, 0, 0, 0})})}};
+            Json payload = {{"id", frame.at("id")}, {"revision", revision},
+                {"cols", 1}, {"rows", 1}, {"full", frame.at("since") == 0},
+                {"lines", Json::array({std::move(line)})}, {"cursor", Json::object()}};
+            if (use_runs) {
+                payload["frameFormat"] = "runs";
+                payload["defaultFg"] = 0xE4E9F2U;
+                payload["defaultBg"] = 0x10151EU;
+            }
+            data["frames"].push_back(std::move(payload));
+        }
+        if (hold_next) {
+            hold_next = false; entered = true; gate.notify_all(); gate.wait(lock, [&] { return released; });
+        }
+        return success(std::move(data));
+    }
+    template<class F> auto inspect(F function) { std::lock_guard lock(mutex); return function(*this); }
+    void release() { std::lock_guard lock(mutex); released = true; gate.notify_all(); }
+};
+struct Release {
+    Peer* peer = nullptr;
+    explicit Release(Peer& p) : peer(&p) {}
+    ~Release() { peer->release(); }
+    Release(const Release&) = delete;
+    Release& operator=(const Release&) = delete;
+    Release(Release&&) = delete;
+    Release& operator=(Release&&) = delete;
+};
+void run(bool capable) {
+    QTemporaryDir directory; require(directory.isValid(), "fixture directory");
+    Peer peer; peer.capable = capable;
+    ServerOptions options;
+    options.socket_path = (directory.path() + "/unused.sock").toStdString();
+    options.token_path = (directory.path() + "/token").toStdString();
+    options.unix_enabled = false;
+    options.tcp_port = 0;
+    ControlServer server(options, [&](const Json& request) { return peer.respond(request); });
+    server.start();
+    Bridge bridge("tcp://127.0.0.1:" + std::to_string(server.tcp_port()), read_token(options.token_path), "window");
+    Release release{peer}; // unblock the server before Bridge/server destructors on any failure
+    auto wait = [](auto check, const char* message) { require(QTest::qWaitFor(check, 5000), message); };
+    wait([&] { return bridge.connected() && !bridge.selectedSession().isEmpty(); }, "bridge bootstrap");
+    require(bridge.ui().value("fontSize").toInt() == 15 && bridge.dialogs().size() == 1, "initial metadata applied");
+    wait([&] { return peer.inspect([&](auto& p) { return capable ? p.unchanged_polls >= 3 : p.legacy_polls >= 3; }); }, "repeated snapshot polls");
+    require(bridge.dialogs().size() == 1 && bridge.quickVisible() && bridge.selectedSession().value("id") == "session", "omitted metadata retains GUI state");
+    bridge.addSurface("pane");
+    wait([&] { return !bridge.cachedFrame("pane").isEmpty(); }, "frames delivered alongside omitted metadata");
+    require(bridge.diagnostics().value("cacheEntries").toInt() == 1, "one subscribed pane cached");
+    peer.inspect([](auto& p) { ++p.revision; });
+    wait([&] { return bridge.ui().value("fontSize").toInt() == 16; }, "metadata revision applied");
+    // A reconnect must negotiate again, including when the endpoint's peer changes capability.
+    peer.inspect([&](auto& p) { p.fail_next = true; });
+    wait([&] { return !bridge.connected(); }, "disconnect applied");
+    require(bridge.cachedFrame("pane").isEmpty(), "disconnect retires previous epoch cache");
+    peer.inspect([&](auto& p) { p.capable = !capable; });
+    wait([&] { return bridge.connected() && peer.inspect([](auto& p) { return p.attaches >= 2; }); }, "reconnect bootstrap");
+    wait([&] { return peer.inspect([&](auto& p) { return !capable ? p.unchanged_polls >= 3 : p.legacy_polls >= 3; }); }, "renegotiated polling");
+    peer.inspect([&](auto& p) {
+        require(!p.invalid && p.versions == 2 && p.attaches == 2, "each attach negotiates without unknown arguments");
+        require(p.saw_runs_format, "capable peer negotiated snapshot-frame-runs");
+        require(p.bootstrap_polls >= 1, "capable attach resets metadata cursor to zero");
+    });
+    require(bridge.ui().value("fontSize").toInt() == 16 && bridge.dialogs().size() == 1, "same-revision reconnect restores GUI metadata");
+    wait([&] { return !bridge.cachedFrame("pane").isEmpty(); }, "reattach forces fresh full frame");
+    bridge.removeSurface("pane");
+    require(bridge.cachedFrame("pane").isEmpty(), "last unsubscribe immediately retires cache");
+    if (capable) {
+        bridge.addSurface("pane"); bridge.addSurface("pane");
+        wait([&] { return !bridge.cachedFrame("pane").isEmpty(); }, "shared pane cached");
+        bridge.removeSurface("pane");
+        require(!bridge.cachedFrame("pane").isEmpty(), "one of two subscriptions cannot evict a shared pane");
+        bridge.removeSurface("pane");
+        peer.inspect([](auto& p) { ++p.revision; p.hold_next = true; p.entered = false; p.released = false; });
+        bridge.addSurface("pane");
+        wait([&] { return peer.inspect([](auto& p) { return p.entered; }); }, "old full response held");
+        QSignalSpy frames(&bridge, &Bridge::frameReceived);
+        bridge.removeSurface("pane"); bridge.addSurface("pane");
+        const auto latest = peer.inspect([](auto& p) { return ++p.revision; });
+        peer.release();
+        wait([&] { return !frames.empty(); }, "resubscribed full frame received");
+        require(frames[0][1].toMap().value("revision").toULongLong() == latest, "late full response cannot resurrect an old subscription");
+        require(frames[0][1].toMap().value("full").toBool(), "resubscription starts with a full frame");
+
+        peer.inspect([](auto& p) { p.hold_next = true; p.entered = false; p.released = false; });
+        wait([&] { return peer.inspect([](auto& p) { return p.entered; }); }, "snapshot gate entered before GUI stall");
+        const auto before_stall = peer.inspect([](auto& p) { return p.polls; }); peer.release();
+        // Intentionally do not process GUI events: prove capture cannot accumulate queued invocations.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (bridge.diagnostics().value("pendingUpdates").toInt() == 0) {
+            require(std::chrono::steady_clock::now() < deadline, "GUI delivery queued"); std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        require(peer.inspect([&](auto& p) { return p.polls == before_stall; }), "blocked GUI leaves exactly one pending delivery and no capture backlog");
+        require(bridge.diagnostics().value("pendingUpdates").toInt() == 1, "bounded GUI delivery count");
+        peer.inspect([](auto& p) { ++p.revision; p.panes.clear(); });
+        wait([&] { return bridge.cachedFrame("pane").isEmpty(); }, "authoritative closed pane retires even while UI still subscribes");
+        bridge.removeSurface("pane");
+
+        std::string previous;
+        for (int i = 0; i < 500; ++i) {
+            const auto id = "churn-" + std::to_string(i);
+            peer.inspect([&](auto& p) { p.panes = {id}; ++p.revision; });
+            if (!previous.empty()) bridge.removeSurface(QString::fromStdString(previous));
+            bridge.addSurface(QString::fromStdString(id));
+            wait([&] { return !bridge.cachedFrame(QString::fromStdString(id)).isEmpty(); }, "churn pane frame");
+            require(bridge.diagnostics().value("cacheEntries").toInt() == 1, "churn retains only the current referenced pane");
+            previous = id;
+        }
+        bridge.removeSurface(QString::fromStdString(previous));
+        peer.inspect([](auto& p) { p.panes.clear(); for (int i = 0; i < 64; ++i) p.panes.push_back("many-" + std::to_string(i)); ++p.revision; });
+        for (int i = 0; i < 64; ++i) bridge.addSurface(QString::fromStdString("many-" + std::to_string(i)));
+        wait([&] { return peer.inspect([](auto& p) { for (int i = 0; i < 64; ++i) if (!p.since.contains("many-" + std::to_string(i))) return false; return true; }); }, "round robin serves more than 32 subscriptions");
+        require(bridge.diagnostics().value("cacheEntries").toInt() <= 32, "cache entry budget enforced with active subscribers");
+        for (int i = 0; i < 64; ++i) bridge.removeSurface(QString::fromStdString("many-" + std::to_string(i)));
+        require(bridge.diagnostics().value("cacheEntries").toInt() == 0, "all unsubscribed caches retired");
+
+        bool oversized_seen = false;
+        auto connection = QObject::connect(&bridge, &Bridge::frameReceived, &bridge, [&](const QString& id, const QVariantMap&) {
+            if (id != "oversized") return;
+            oversized_seen = true; bridge.removeSurface(id);
+        });
+        peer.inspect([](auto& p) { p.panes = {"oversized"}; p.cell_bytes = 17 * 1024 * 1024; ++p.revision; });
+        bridge.addSurface("oversized");
+        if (!QTest::qWaitFor([&] { return oversized_seen; }, 5000))
+            throw std::runtime_error("oversized frame delivery: " + bridge.error().toStdString());
+        QObject::disconnect(connection);
+        require(bridge.diagnostics().value("cacheEncodedBytes").toLongLong() == 0 && bridge.cachedFrame("oversized").isEmpty(), "encoded byte budget cannot retain an oversized frame");
+        std::cout << "PASS: stale subscriptions, shared references, delayed GUI, 500-pane churn, 64 subscriptions and cache byte/entry bounds\n";
+    }
+    std::cout << "PASS: real GUI bridge " << (capable ? "new-to-old" : "old-to-new") << " negotiation, unchanged metadata, frames and reconnect\n";
+}
+}
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    try { run(false); run(true); }
+    catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}

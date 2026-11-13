@@ -4,11 +4,19 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QHash>
+#include <QSet>
+class QSystemTrayIcon;
 #include <deque>
+#include <atomic>
+#include <functional>
 #include <thread>
+#include <vector>
 
 class Bridge : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap ui READ ui NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap geometry READ geometry NOTIFY stateChanged)
+    Q_PROPERTY(QString windowName READ windowName NOTIFY stateChanged)
     Q_PROPERTY(QVariantList workspaces READ workspaces NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap selectedSession READ selectedSession NOTIFY stateChanged)
     Q_PROPERTY(QVariantList dashboard READ dashboard NOTIFY stateChanged)
@@ -20,6 +28,13 @@ class Bridge : public QObject {
 public:
     Bridge(std::string endpoint, std::string token, std::string window, QObject* parent = nullptr);
     ~Bridge() override;
+    Bridge(const Bridge&) = delete;
+    Bridge& operator=(const Bridge&) = delete;
+    Bridge(Bridge&&) = delete;
+    Bridge& operator=(Bridge&&) = delete;
+    QVariantMap ui() const { return ui_; }
+    QVariantMap geometry() const { return geometry_; }
+    QString windowName() const { return windowName_; }
     QVariantList workspaces() const { return workspaces_; }
     QVariantMap selectedSession() const { return selected_; }
     QVariantList dashboard() const { return dashboard_; }
@@ -31,27 +46,53 @@ public:
     Q_INVOKABLE void command(const QString& name, const QVariantMap& args = {}, const QString& target = "active");
     Q_INVOKABLE void answer(const QString& id, const QString& choice, const QString& text, bool cancel = false);
     Q_INVOKABLE void toggleQuick();
+    Q_INVOKABLE QString fileUrl(const QString& path) const;
     void addSurface(const QString& id);
     void removeSurface(const QString& id);
-    QVariantMap cachedFrame(const QString& id) const { return cache_.value(id); }
+    QVariantMap cachedFrame(const QString& id) const { return cache_.value(id).frame; }
+    QVariantMap diagnostics() const;
 signals:
     void stateChanged();
+    void windowActivationRequested();
+    void windowClosedRequested();
     void connectionChanged();
     void frameReceived(const QString& id, const QVariantMap& frame);
+    void frameReset(const QString& id);
     void commandFinished(const QString& command, const QVariantMap& response);
 private:
     void loop(std::stop_token);
-    void apply(shellstead::Json);
+    bool deliver(std::stop_token, std::function<void()>);
+    void beginEpoch(std::uint64_t);
+    void apply(shellstead::Json, std::uint64_t, const std::map<std::string, std::uint64_t>&);
+    void dropFrame(const QString&, bool resetSurface);
+    void trimCache();
     void failure(const QString&);
     std::string endpoint_, token_, window_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::deque<shellstead::Json> commands_;
-    std::map<std::string, int> surfaces_;
+    struct Subscription { int references = 0; std::uint64_t generation = 0, revision = 0; bool owned = false; };
+    std::map<std::string, Subscription> surfaces_;
+    std::atomic<std::uint64_t> epoch_{0};
+    std::atomic<int> pendingUpdates_{0};
     std::jthread worker_;
     QVariantList workspaces_, dashboard_, dialogs_;
-    QVariantMap selected_;
-    QHash<QString, QVariantMap> cache_;
+    QVariantMap selected_, ui_, geometry_;
+    QString windowName_;
+    QSystemTrayIcon* tray_ = nullptr;
+    QSet<QString> seenNotifications_;
+    struct CachedFrame {
+        QVariantMap frame;
+        std::vector<qsizetype> rowSizes;
+        qsizetype baseBytes = 0;
+        qsizetype bytes = 0;
+        std::uint64_t touched = 0;
+    };
+    QHash<QString, CachedFrame> cache_;
+    QSet<QString> ownedPanes_;
+    qsizetype cacheBytes_ = 0;
+    std::uint64_t nextGeneration_ = 0, cacheClock_ = 0; // GUI thread only
+    static constexpr qsizetype cacheEntryLimit_ = 32, cacheByteLimit_ = 16 * 1024 * 1024;
     QString quickPane_, error_;
     bool quickVisible_ = false, connected_ = false;
-    std::uint64_t stateRevision_ = 0;
+    std::uint64_t stateRevision_ = 0, activation_ = 0;
 };

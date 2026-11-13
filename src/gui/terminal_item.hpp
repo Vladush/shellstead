@@ -7,12 +7,19 @@
 
 class TerminalItem : public QQuickRhiItem {
     Q_OBJECT
+    Q_PROPERTY(int fontSize READ fontSize WRITE setFontSize NOTIFY fontSizeChanged)
     Q_PROPERTY(Bridge* bridge READ bridge WRITE setBridge NOTIFY bridgeChanged)
     Q_PROPERTY(QString paneId READ paneId WRITE setPaneId NOTIFY paneIdChanged)
     Q_PROPERTY(bool viewOnly READ viewOnly WRITE setViewOnly NOTIFY viewOnlyChanged)
 public:
     explicit TerminalItem(QQuickItem* parent = nullptr);
     ~TerminalItem() override;
+    TerminalItem(const TerminalItem&) = delete;
+    TerminalItem& operator=(const TerminalItem&) = delete;
+    TerminalItem(TerminalItem&&) = delete;
+    TerminalItem& operator=(TerminalItem&&) = delete;
+    int fontSize() const { return fontSize_; }
+    void setFontSize(int size);
     Bridge* bridge() const { return bridge_; }
     void setBridge(Bridge*);
     QString paneId() const { return paneId_; }
@@ -30,7 +37,9 @@ public:
     }
     Q_INVOKABLE void copy();
     Q_INVOKABLE void paste();
+    Q_INVOKABLE QString visibleText() const;
 signals:
+    void fontSizeChanged();
     void bridgeChanged();
     void paneIdChanged();
     void viewOnlyChanged();
@@ -56,6 +65,7 @@ private:
     QString paneId_;
     QVariantMap frame_;
     QSize cellSize_{9, 19}, lastSize_;
+    int fontSize_ = 14;
     bool viewOnly_ = false, cursorOn_ = true;
     QTimer resizeTimer_, blinkTimer_;
     QPoint selectionStart_{-1, -1}, selectionEnd_{-1, -1};

@@ -2,7 +2,10 @@
 #include "hotkey.hpp"
 #include "terminal_item.hpp"
 #include "shellstead/ipc.hpp"
-#include <QGuiApplication>
+#include <QApplication>
+#ifdef SHELLSTEAD_WEBENGINE
+#include <QtWebEngineQuick/qtwebenginequickglobal.h>
+#endif
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -11,8 +14,10 @@
 #include <QProcess>
 #include <QTimer>
 #include <CLI/CLI.hpp>
+#include <array>
 #include <fstream>
 #include <iostream>
+#include <span>
 
 int main(int argc, char** argv) {
     CLI::App cli{"shellstead native terminal"}; argv = cli.ensure_utf8(argv);
@@ -26,8 +31,12 @@ int main(int argc, char** argv) {
     cli.add_option("--graphics", graphics)->check(CLI::IsMember({"auto", "vulkan", "opengl", "d3d11", "d3d12", "metal"}));
     CLI11_PARSE(cli, argc, argv);
     // CLI11 has consumed our options; Qt should not reinterpret them.
-    int qt_argc = 1; char* qt_argv[] = {argv[0], nullptr};
-    QGuiApplication app(qt_argc, qt_argv); app.setApplicationName("shellstead"); app.setOrganizationName("shellstead");
+    const std::span<char*> cli_args(argv, static_cast<std::size_t>(argc));
+    int qt_argc = 1; std::array<char*, 2> qt_argv{cli_args[0], nullptr};
+#ifdef SHELLSTEAD_WEBENGINE
+    QtWebEngineQuick::initialize();
+#endif
+    QApplication app(qt_argc, qt_argv.data()); app.setApplicationName("shellstead"); app.setOrganizationName("shellstead");
     app.setApplicationDisplayName("Shellstead");
     app.setApplicationVersion(SHELLSTEAD_VERSION);
     app.setDesktopFileName("local.shellstead.Shellstead");
@@ -76,6 +85,7 @@ int main(int argc, char** argv) {
             }
         }
         Bridge bridge(endpoint, token, window);
+        QObject::connect(&bridge, &Bridge::windowClosedRequested, &app, &QCoreApplication::quit);
         QObject::connect(&bridge, &Bridge::commandFinished, &app, [&](const QString& command, const QVariantMap& response) {
             if (command != "window.new") return;
             const auto id = response.value("result").toMap().value("id").toString();

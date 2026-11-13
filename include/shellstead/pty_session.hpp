@@ -27,35 +27,70 @@ public:
     using Output = std::function<void(std::string_view)>;
     using Exit = std::function<void(int)>;
     virtual ~IPtyProcess() = default;
+    IPtyProcess(const IPtyProcess&) = delete;
+    IPtyProcess& operator=(const IPtyProcess&) = delete;
+    IPtyProcess(IPtyProcess&&) = delete;
+    IPtyProcess& operator=(IPtyProcess&&) = delete;
+protected:
+    IPtyProcess() = default;
+public:
     virtual void spawn(const SpawnOptions&, Output, Exit) = 0;
     // Called only by the session's dedicated input writer; bounded/cancellable.
     virtual bool write(std::string_view) = 0;
     virtual void resize(std::uint16_t, std::uint16_t) = 0;
+    // Wake blocked input without closing handles or stopping the output reader.
+    // The session joins its writer before calling stop() to release resources.
+    virtual void cancel_io() noexcept = 0;
     virtual void stop() noexcept = 0;
 };
 std::unique_ptr<IPtyProcess> make_pty_process();
 
 class PtySession {
 public:
+    enum class FrameFormat { Cells, Runs };
+    struct FrameCell {
+        std::string text;
+        std::uint32_t fg = 0;
+        std::uint32_t bg = 0;
+        std::uint8_t flags = 0;
+        std::uint8_t wide = 0;
+    };
+    struct FrameRow {
+        std::vector<FrameCell> cells;
+        Json legacy_json;
+        Json runs_json;
+        bool legacy_valid = false;
+        bool runs_valid = false;
+    };
+
     PtySession();
+    explicit PtySession(std::unique_ptr<IPtyProcess>);
     ~PtySession();
     PtySession(const PtySession&) = delete;
     PtySession& operator=(const PtySession&) = delete;
+    PtySession(PtySession&&) = delete;
+    PtySession& operator=(PtySession&&) = delete;
     void spawn(const SpawnOptions&, IPtyProcess::Exit on_exit = {});
     bool write_input(std::string_view);
     bool key_input(const Json&);
     bool paste_input(std::string);
     std::string dump_text(bool all = false) const;
-    Json frame(std::uint64_t since = 0);
+    Json frame(std::uint64_t since = 0, FrameFormat format = FrameFormat::Cells);
     void scroll(int rows);
+    void set_theme(bool light);
     void resize(std::uint16_t, std::uint16_t);
     void stop() noexcept;
 private:
     std::unique_ptr<IPtyProcess> process_;
+    // Backend lifecycle calls never overlap. Do not acquire this from VT callbacks:
+    // stop/resize may depend on the output reader continuing to drain.
+    std::mutex lifecycle_mutex_;
+    bool spawned_ = false;
     GhosttyTerminal vt_ = nullptr;
     GhosttyRenderState render_ = nullptr;
     std::uint64_t revision_ = 1, captured_ = 0, resized_ = 1;
-    std::vector<Json> render_rows_;
+    std::uint32_t default_fg_ = 0xE4E9F2U, default_bg_ = 0x10151EU;
+    std::vector<FrameRow> render_rows_;
     std::vector<std::uint64_t> row_revisions_;
     Json cursor_;
     mutable std::mutex vt_mutex_;
@@ -65,6 +100,6 @@ private:
     std::deque<std::string> queue_;
     std::size_t queued_bytes_ = 0;
     std::atomic<bool> running_{false};
-    std::thread writer_;
+    std::jthread writer_;
 };
 }

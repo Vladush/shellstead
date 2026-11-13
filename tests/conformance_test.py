@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Registry-driven argument checks and real daemon lifecycle/state conformance."""
+import argparse
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import socket
+import statistics
+import tempfile
+import time
+from jsonschema import Draft202012Validator
+from mux_integration import Host, eventually
+
+ROOT = Path(__file__).resolve().parent.parent
+COMMANDS = json.loads((ROOT/'protocol/commands.json').read_text())['commands']
+
+
+def run(opts):
+    covered = set()
+    with tempfile.TemporaryDirectory(prefix='shellstead-conformance-') as directory:
+        host = Host(opts.daemon, opts.cli, directory, opts.tcp_only)
+        def call(cmd, args=None, target=None, ok=True):
+            result = host.rpc(cmd, args, target, ok)
+            if ok: Draft202012Validator(COMMANDS[cmd]['result']).validate(result)
+            covered.add(cmd)
+            return result
+        def complete(connection):
+            with connection, connection.makefile('rb') as stream:
+                result = json.loads(stream.readline())
+            assert result['ok'], result
+            return result['result']
+        try:
+            sid = host.sessions()[0]['id']; pane_id = host.sessions()[0]['surfaces'][0]['paneID']
+            for cmd, spec in COMMANDS.items():
+                rejected = host.rpc(cmd, {'__unexpected': 1}, 'active', ok=False)
+                assert rejected.get('code') == -32602, (cmd, rejected)
+                for key in spec['args']:
+                    rejected = host.rpc(cmd, {key: None}, 'active', ok=False)
+                    assert rejected.get('code') == -32602, (cmd, key, rejected)
+            assert host.rpc('unknown.command', ok=False)['code'] == -32601
+            assert host.rpc('tree', target=42, ok=False)['code'] == -32602
+            assert host.rpc('session.text', {'all':True,'lines':3},sid,ok=False)['code']==-32602
+            assert host.rpc('session.new', {'env':{'IGNORED':'1'}},ok=False)['code']==-32602
+            assert host.rpc('pick.open', {'items':[{'id':'x','label':42}]},ok=False)['code']==-32602
+            assert host.rpc('session.status', {'status':'active','color':'bad'},sid,ok=False)['code']==-32602
+            version = call('version'); assert version['app']=='shellstead' and version['protocol']==1
+            assert host.command('workspace','list')['ok']
+            assert host.command('session','flag','--value=false','--target',sid)['ok']
+            call('tree'); call('window.list'); call('workspace.list'); call('session.list')
+            anchor = call('events.read')['events']
+            call('session.rename',{'name':'renamed'},sid)
+            call('session.select',{},sid)
+            call('session.split',{'mode':'on','axis':'horizontal'},sid)
+            right = host.sessions()[0]['surfaces'][1]['paneID']
+            call('session.focus',{'paneID':right},sid)
+            call('session.resize',{'splitRatio':.4},sid)
+            call('session.scratch',{'mode':'show'},sid)
+            call('session.go',{'pane':'left'},sid)
+            call('session.type',{'text':'printf "probe_%s\\n" "ok"\n','pane':'left'},sid)
+            eventually(lambda:'probe_ok' in host.text(sid,'left'))
+            call('session.text',{'lines':10,'pane':'left'},sid)
+            assert call('session.search',{'query':'probe_ok','pane':'left'},sid)['matches']
+            for cmd,args in [('session.flag',{'value':True}),('session.tint',{'color':'#123abc'}),('session.context',{'text':'repo'}),('session.info',{'text':'task'})]: call(cmd,args,sid)
+            for verb in ('open','update','close'): call('session.hud.'+verb,{} if verb=='close' else {'text':verb},sid)
+            wait = host.connect('session.wait',{'status':'completed','timeoutMs':3000},sid)
+            # A pending waiter must not block ordinary control traffic.
+            began=time.monotonic();call('window.list');assert time.monotonic()-began<2
+            call('session.status',{'status':'completed','pane':'left','color':'#123456'},sid)
+            assert host.sessions()[0]['statusColor']=='#123456'
+            complete(wait);covered.add('session.wait')
+            call('session.wait',{'status':'completed'},sid)
+            waiting=host.connect('session.wait',{'status':'blocked','timeoutMs':3000},sid);waiting.close()
+            message=call('msg.send',{'text':'hello','paneID':right,'fromSession':sid,'fromPane':pane_id},sid)
+            inbox=call('msg.read',{'paneID':right},sid)['messages'];assert inbox[0]['id']==message['id']
+            call('msg.ack',{'paneID':right,'ids':[message['id']]},sid)
+            assert not call('msg.read',{'paneID':right},sid)['messages']
+            ws=call('workspace.new',{'name':'work'})['id']
+            call('workspace.rename',{'name':'renamed-space'},ws)
+            call('workspace.select',{},ws)
+            for verb,args in [('flag',{'value':True}),('tint',{'color':'#abcdef'}),('context',{'text':'branch'}),('info',{'text':'notes'}),('collapse',{}),('expand',{}),('filter',{'query':'agent'})]:call('workspace.'+verb,args,ws)
+            primary=call('session.new',{'workspace':ws,'name':'agent'})['id']
+            companion=call('session.companion.new',{'name':'child'},primary)['id']
+            call('session.reorder',{'index':0},companion)
+            window=call('window.new',{'name':'second'})['id']
+            call('window.rename',{'name':'other-window'},window)
+            call('window.select',{},'other-window')
+            destination=host.rpc('workspace.list',{'window':window})['workspaces'][0]['id']
+            call('session.move',{'destinationWindow':window,'workspace':destination},primary)
+            moved=host.rpc('tree',{'window':window})['tree']['workspaces'][0]['sessions']
+            parent=next(node for node in moved if node['id']==primary);assert parent['companions'][0]['id']==companion
+            call('workspace.move',{'destinationWindow':window},ws)
+            assert any(space['id']==ws for space in host.rpc('tree',{'window':window})['tree']['workspaces'])
+            call('workspace.close',{},ws)
+            call('session.close.batch',{'targets':[primary]})
+            family=next(item for item in call('recent.list')['sessions'] if item['name']=='agent')
+            restored=call('recent.open',{'id':family['id']})['id']
+            node=next(node for node in host.sessions() if node['id']==restored)
+            assert node['companions'][0]['name']=='child'
+            call('session.close.batch',{'targets':[restored]})
+            call('session.close',{},sid)
+            recent=call('recent.list')['sessions'];assert recent
+            reopened=call('recent.open',{'id':recent[0]['id']})['id']
+            sid=reopened;call('session.select',{},sid)
+            call('quick',{'mode':'show'});call('quick.type',{'text':'echo quick_probe\n'});call('quick.text')
+            for cmd in ('font.inc','font.dec','font.reset','theme.list','keymap.list'):call(cmd)
+            call('theme.set',{'name':'light'})
+            config=Path(directory)/'settings.json';config.write_text('{"fontSize":16,"theme":"dark"}')
+            call('config.reload',{'path':str(config)})
+            for action in ('scratch','split','quick','dashboard','new-session'):call('keymap.run',{'action':action})
+            call('dashboard.control',{'mode':'off'})
+            call('restore.mode',{'mode':'commands'});call('restore.capture');assert (Path(directory)/'layout.json').exists()
+            call('restore.clear');assert not (Path(directory)/'layout.json').exists()
+            viewer=call('shellstead.attach')['client']
+            def snapshot():return call('shellstead.snapshot',{'client':viewer})
+            call('notify',{'title':'Done','message':'Build finished'});assert snapshot()['notifications']
+            for cmd in ('window.move','window.resize','window.fullscreen'):
+                args={'x':10,'y':10} if cmd.endswith('move') else {'width':1000,'height':700} if cmd.endswith('resize') else {'enabled':True}
+                call(cmd,args,ok=any(cap==cmd.replace('.','-') for cap in version['capabilities']))
+            # Native content overlay state and file following, without starting an actual UI.
+            content_file=Path(directory)/'follow.txt';content_file.write_text('one\ntwo\n')
+            opened=call('session.overlay.open',{'file':str(content_file),'tail':1,'follow':True},sid)
+            node=next(node for space in snapshot()['tree']['workspaces'] for node in space['sessions'] if node['id']==sid)
+            assert node['overlays'][0]['content']=='two\n'
+            content_file.write_text('one\ntwo\nthree\n')
+            eventually(lambda:any(node['id']==sid and node['overlays'][0]['content']=='three\n' for space in snapshot()['tree']['workspaces'] for node in space['sessions']))
+            call('session.overlay.close',{},sid)
+            if 'html-overlay' not in version['capabilities']:
+                call('session.overlay.open',{'html':'<p>hello</p>'},sid,ok=False)
+            opened=call('session.overlay.open',{'command':'exit 0'},sid)
+            waited=complete(host.connect('shellstead.wait',target=opened['jobID']));covered.add('shellstead.wait')
+            call('shellstead.overlay.result',{},opened['jobID'])
+            opened=call('session.overlay.open',{'command':'sleep 30'},sid)
+            call('shellstead.cancel',{},opened['jobID'])
+            for kind in ('pick','ask'):
+                options={'items':[{'id':'ok','label':'OK'}]} if kind=='pick' else {'title':'Question'}
+                opened=call(kind+'.open',options)['id']
+                call('shellstead.answer',{'client':viewer,'id':'ok'},opened)
+                call(kind+'.result',{},opened)
+                opened=call(kind+'.open',options)['id'];call(kind+'.cancel',{},opened)
+            block=host.connect('pick.open',{'items':[{'id':'ok','label':'OK'}],'block':True})
+            job=eventually(lambda:next((dialog['id'] for dialog in snapshot()['dialogs']),None))
+            block.close();eventually(lambda:not snapshot()['dialogs'])
+            p=host.sessions()[0]['surfaces'][0]['paneID']
+            call('shellstead.resize',{'cols':90,'rows':25},p)
+            call('shellstead.input',{'text':'echo raw\r'},p)
+            call('shellstead.paste',{'text':'hello'},p)
+            call('shellstead.key',{'key':'Enter','mods':0,'consumed':0,'action':1},p)
+            call('shellstead.scroll',{'rows':-1},p)
+            call('session.status',{'pane':'right','status':'blocked'},sid)
+            call('session.split.close',{},sid)
+            assert next(item for item in host.rpc('session.list')['sessions'] if item['id']==sid)['status']=='idle'
+            call('shellstead.detach',{},viewer)
+            call('window.close',{},window)
+            events=call('events.read',{'run':anchor['run'],'after':str(anchor['next']),'limit':1000})['events']['items']
+            kinds={event['kind'] for event in events};assert {'status','message','notify','pane.focused','session.selected','tree.changed'}<=kinds,kinds
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                def latency(_):
+                    began=time.perf_counter();host.rpc('window.list');return (time.perf_counter()-began)*1000
+                durations=list(pool.map(latency,range(40)))
+            print(f'Control latency during concurrent reads: median={statistics.median(durations):.2f}ms max={max(durations):.2f}ms')
+            print('Measured model lock: '+json.dumps(call('version')['modelLock'],sort_keys=True))
+            call('shellstead.shutdown')
+            assert set(COMMANDS)==covered, 'Registry entries without lifecycle/capability coverage: '+str(set(COMMANDS)-covered)
+        finally: host.stop()
+    print(f'PASS: {len(covered)} command lifecycles/capability errors; every registered argument rejects null and unknown keys')
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser();parser.add_argument('--daemon',required=True);parser.add_argument('--cli',required=True);parser.add_argument('--tcp-only',action='store_true');run(parser.parse_args())
