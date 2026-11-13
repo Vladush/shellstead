@@ -18,7 +18,7 @@ flowchart TD
     subgraph linux["Linux workstation | User account"]
         subgraph ui["Desktop session"]
             gui["shellstead | Qt Quick / QRhi process"]
-            display["X11 or Wayland compositor | Vulkan / OpenGL driver"]
+            display["X11 or Wayland compositor | Vulkan / OpenGL & GlobalShortcuts portal"]
         end
         mux["shellstead-muxd | Detached process"]
         ctl["shellsteadctl | Short-lived process"]
@@ -34,10 +34,10 @@ flowchart TD
 ```
 
 - The diagram shows the implemented deployment topology. The local Linux .deb bundles matching Qt 6.8.3 runtime libraries privately; native Kubuntu package-manager validation remains open. Source builds require Qt 6.8+ and matching private headers.
-- X11 has a global-key grab implementation. Wayland only has the focused-app shortcut; portal integration remains open.
-- Current local tests cover native AF_UNIX and authenticated TCP; physical desktop and hardware validation remain separate.
+- Wayland and XWayland sessions register Ctrl+` through PortalShortcut (org.freedesktop.host.portal.Registry plus org.freedesktop.portal.GlobalShortcuts) and apply XDG_ACTIVATION_TOKEN when activating the Quick Terminal; standalone X11 uses XGrabKey with QLockFile arbitrations across GUI instances. Standalone non-XWayland X11 validation remains open.
+- Current local tests cover native AF_UNIX, authenticated TCP, and isolated dbus-run-session portal protocol tests; desktop compositor hardware performance and standalone X11 checks are tracked separately.
 
-**Source:** [CMakeLists.txt](../../CMakeLists.txt), [src/gui/hotkey.cpp](../../src/gui/hotkey.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/platform.cpp](../../src/platform.cpp), [docs/validation.md](../../docs/validation.md)
+**Source:** [CMakeLists.txt](../../CMakeLists.txt), [src/gui/hotkey.cpp](../../src/gui/hotkey.cpp), [src/gui/portal_shortcut.cpp](../../src/gui/portal_shortcut.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/platform.cpp](../../src/platform.cpp), [docs/validation.md](../../docs/validation.md)
 
 ## 12. Windows and optional WSL bridge
 

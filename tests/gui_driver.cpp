@@ -10,13 +10,68 @@
 #include <QTest>
 #include <QClipboard>
 #include <QScreen>
+#include <QEventLoop>
+#include <QTimer>
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <fstream>
-#include <mutex>
 #include <iostream>
+#include <mutex>
 #include <span>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
 
 using shellstead::Json;
+namespace {
+double readProcMemMiB(const std::string& field) {
+#ifdef __linux__
+    std::ifstream status("/proc/self/status");
+    std::string line;
+    while (std::getline(status, line)) {
+        if (line.starts_with(field)) {
+            std::istringstream iss(line.substr(field.size()));
+            double kib = 0.0;
+            if (iss >> kib) return kib / 1024.0;
+        }
+    }
+#else
+    (void)field;
+#endif
+    return 0.0;
+}
+
+void collectTerminals(QQuickItem* item, std::vector<TerminalItem*>& out) {
+    if (!item) return;
+    if (auto* terminal = qobject_cast<TerminalItem*>(item)) {
+        if (terminal->isVisible() && !terminal->paneId().isEmpty()) out.push_back(terminal);
+    }
+    for (auto* child : item->childItems()) collectTerminals(child, out);
+}
+
+Json aggregateAtlasJson(const std::vector<TerminalItem*>& items) {
+    std::uint64_t evictions = 0;
+    std::uint64_t fallbackHits = 0;
+    int totalSlots = 0;
+    int maxSlots = 0;
+    for (const auto* item : items) {
+        const auto s = item->atlasStats();
+        totalSlots += s.count;
+        maxSlots = std::max(maxSlots, s.count);
+        evictions += s.evictions;
+        fallbackHits += s.fallbackHits;
+    }
+    return Json{{"panes", items.size()},
+                {"slots_total", totalSlots},
+                {"slots_max_pane", maxSlots},
+                {"evictions", evictions},
+                {"fallback_hits", fallbackHits}};
+}
+} // namespace
+
 int main(int argc,char**argv) {
     if (argc != 5) return 2;
     const std::span<char*> args(argv, static_cast<std::size_t>(argc));
@@ -54,7 +109,7 @@ int main(int argc,char**argv) {
         wait([&]{auto t=qobject_cast<TerminalItem*>(find("primaryTerminal"));return t&&!t->frame().isEmpty();},"terminal frame missing");
         auto terminal=qobject_cast<TerminalItem*>(find("primaryTerminal"));
         terminal->forceActiveFocus();
-        if(mode=="performance") {
+        if(mode=="performance"||mode=="multipane-performance") {
 #ifdef Q_OS_WIN
             throw std::runtime_error("performance output generator currently requires a POSIX shell");
 #else
@@ -64,12 +119,18 @@ int main(int argc,char**argv) {
             auto connection=QObject::connect(window,&QQuickWindow::frameSwapped,window,[swaps] {
                 std::lock_guard lock(swaps->mutex);swaps->times.push_back(Clock::now());
             },Qt::DirectConnection);
-            auto text=[&] {
-                return terminal->visibleText();
+            // QTest::qWait services events in 10 ms steps. That caps this fixture
+            // near 100 Hz even when the display and Bridge can deliver 120 Hz.
+            auto runEvents=[](int milliseconds) {
+                QEventLoop loop;
+                QTimer timer;
+                timer.setSingleShot(true); timer.setTimerType(Qt::PreciseTimer);
+                QObject::connect(&timer,&QTimer::timeout,&loop,&QEventLoop::quit);
+                timer.start(milliseconds); loop.exec();
             };
-            auto waitFine=[&](auto condition) {
-                const auto deadline=Clock::now()+std::chrono::seconds(8);
-                while(!condition()) {require(Clock::now()<deadline,"performance sample timed out");QTest::qWait(1);}
+            auto waitFine=[&](auto condition, const char* step = "performance sample timed out") {
+                const auto deadline=Clock::now()+std::chrono::seconds(12);
+                while(!condition()) {require(Clock::now()<deadline,step);runEvents(1);}
             };
             auto stats=[](std::vector<double> values) {
                 if(values.empty())throw std::runtime_error("no performance samples");
@@ -77,45 +138,118 @@ int main(int argc,char**argv) {
                 return Json{{"samples",values.size()},{"median_ms",values[values.size()/2]},
                     {"p95_ms",values[std::size_t(.95*static_cast<double>(values.size()-1))]},{"max_ms",values.back()}};
             };
-            std::vector<double> merged,swapped;
-            for(int i=0;i<12;++i) {
-                const auto suffix=std::to_string(1000+i);
-                rpc("session.type",{{"text","printf 'PERF_%s\\n' "+suffix}});
-                waitFine([&]{return text().contains(QString::fromStdString(suffix));});
-                const auto began=Clock::now();QTest::keyClick(window,Qt::Key_Return);
-                waitFine([&]{return text().contains(QString::fromStdString("PERF_"+suffix));});
-                const auto applied=Clock::now();
-                std::size_t count = 0;
-                {std::lock_guard lock(swaps->mutex);count=swaps->times.size();}
-                window->update();
-                waitFine([&]{std::lock_guard lock(swaps->mutex);return swaps->times.size()>count;});
-                Clock::time_point swap;
-                {std::lock_guard lock(swaps->mutex);swap=swaps->times[count];}
-                if(i>=2) { // two warmups
-                    merged.push_back(std::chrono::duration<double,std::milli>(applied-began).count());
-                    swapped.push_back(std::chrono::duration<double,std::milli>(swap-began).count());
-                }
-            }
-            rpc("session.type",{{"text","i=0; while [ \"$i\" -lt 10000 ]; do printf 'SCROLL_%06d\\n' \"$i\"; i=$((i+1)); sleep 0.005; done\n"}});
-            waitFine([&]{return text().contains("SCROLL_000001");});
-            QTest::qWait(500);
-            {std::lock_guard lock(swaps->mutex);swaps->times.clear();}
-            const auto began=Clock::now();QTest::qWait(6000);
-            std::vector<double> intervals;std::size_t count = 0;
-            {std::lock_guard lock(swaps->mutex);count=swaps->times.size();
-                for(std::size_t i=1;i<count;++i)intervals.push_back(std::chrono::duration<double,std::milli>(swaps->times[i]-swaps->times[i-1]).count());}
-            const auto seconds=std::chrono::duration<double>(Clock::now()-began).count();
-            QObject::disconnect(connection);
-            Json report={{"method","10 Enter-key samples after 2 warmups: GUI marker merge and next Qt frameSwapped callback. Six-second scrolling swap cadence after warmup. Callbacks are not compositor presentation or photon latency."},
-                {"platform",QGuiApplication::platformName().toStdString()},
+            auto measureSwaps=[&](int warmupMs,int windowMs) {
+                runEvents(warmupMs);
+                {std::lock_guard lock(swaps->mutex);swaps->times.clear();}
+                const auto began=Clock::now();runEvents(windowMs);
+                std::vector<double> intervals;std::size_t count = 0;
+                {std::lock_guard lock(swaps->mutex);count=swaps->times.size();
+                    for(std::size_t i=1;i<count;++i)intervals.push_back(std::chrono::duration<double,std::milli>(swaps->times[i]-swaps->times[i-1]).count());}
+                const auto seconds=std::chrono::duration<double>(Clock::now()-began).count();
+                return std::tuple<std::size_t,double,Json>{count,seconds,stats(std::move(intervals))};
+            };
+
+            Json report={{"platform",QGuiApplication::platformName().toStdString()},
                 {"screen_refresh_hz",window->screen()->refreshRate()},{"device_pixel_ratio",window->devicePixelRatio()},
-                {"window_width",window->width()},{"window_height",window->height()},
-                {"cols",terminal->frame().value("cols").toInt()},{"rows",terminal->frame().value("rows").toInt()},
-                {"enter_to_gui_merge",stats(merged)},{"enter_to_next_swap",stats(swapped)},
-                {"scroll_swap_intervals",stats(intervals)},{"scroll_swaps",count},{"scroll_seconds",seconds},
-                {"scroll_swaps_per_second",static_cast<double>(count)/seconds},
-                {"cache_entries",bridge.diagnostics().value("cacheEntries").toInt()},
-                {"pending_updates",bridge.diagnostics().value("pendingUpdates").toInt()}};
+                {"window_width",window->width()},{"window_height",window->height()}};
+            if(mode=="performance") {
+                auto text=[&] { return terminal->visibleText(); };
+                std::vector<double> merged,swapped;
+                for(int i=0;i<12;++i) {
+                    const auto suffix=std::to_string(1000+i);
+                    rpc("session.type",{{"text","printf 'PERF_%s\\n' "+suffix}});
+                    waitFine([&]{return text().contains(QString::fromStdString(suffix));}, "perf echo timed out");
+                    const auto began=Clock::now();QTest::keyClick(window,Qt::Key_Return);
+                    waitFine([&]{return text().contains(QString::fromStdString("PERF_"+suffix));}, "perf merge timed out");
+                    const auto applied=Clock::now();
+                    std::size_t count = 0;
+                    {std::lock_guard lock(swaps->mutex);count=swaps->times.size();}
+                    window->update();
+                    waitFine([&]{std::lock_guard lock(swaps->mutex);return swaps->times.size()>count;}, "perf swap timed out");
+                    Clock::time_point swap;
+                    {std::lock_guard lock(swaps->mutex);swap=swaps->times[count];}
+                    if(i>=2) {
+                        merged.push_back(std::chrono::duration<double,std::milli>(applied-began).count());
+                        swapped.push_back(std::chrono::duration<double,std::milli>(swap-began).count());
+                    }
+                }
+                rpc("session.type",{{"text","i=0; while [ \"$i\" -lt 10000 ]; do printf 'SCROLL_%06d\\n' \"$i\"; i=$((i+1)); sleep 0.005; done\n"}});
+                waitFine([&]{const auto current=text(); return current.contains("\nSCROLL_")||current.startsWith("SCROLL_");}, "scroll output timed out");
+                const auto [count,seconds,intervals]=measureSwaps(500,6000);
+                std::vector<TerminalItem*> items;collectTerminals(window->contentItem(),items);
+                const auto diag=bridge.diagnostics();
+                report.update({{"method","10 Enter-key samples after 2 warmups: GUI marker merge and next Qt frameSwapped callback. Six-second scrolling swap cadence after warmup using a continuously running Qt event loop. Callbacks are not compositor presentation or photon latency."},
+                    {"cols",terminal->frame().value("cols").toInt()},{"rows",terminal->frame().value("rows").toInt()},
+                    {"enter_to_gui_merge",stats(merged)},{"enter_to_next_swap",stats(swapped)},
+                    {"scroll_swap_intervals",intervals},{"scroll_swaps",count},{"scroll_seconds",seconds},
+                    {"scroll_swaps_per_second",static_cast<double>(count)/seconds},
+                    {"cache_entries",diag.value("cacheEntries").toInt()},
+                    {"cache_bytes",diag.value("cacheEncodedBytes").toInt()},
+                    {"pending_updates",diag.value("pendingUpdates").toInt()},
+                    {"rss_mib",readProcMemMiB("VmRSS:")},{"hwm_mib",readProcMemMiB("VmHWM:")},
+                    {"atlas",aggregateAtlasJson(items)}});
+            } else {
+                std::vector<std::string> sessions{
+                    bridge.selectedSession().value(QStringLiteral("id")).toString().toStdString()};
+                rpc("session.split",{{"mode","on"},{"axis","vertical"}},sessions.front());
+                for(int i=1;i<8;++i) {
+                    const auto created=rpc("session.new",{{"name","pane-"+std::to_string(i+1)}}).at("id").get<std::string>();
+                    sessions.push_back(created);
+                    rpc("session.split",{{"mode","on"},{"axis","vertical"}},created);
+                }
+                click("dashboardButton");
+                waitFine([&]{return window->property("dashboardVisible").toBool();}, "dashboard open timed out");
+                std::vector<TerminalItem*> items;
+                waitFine([&]{
+                    items.clear();collectTerminals(window->contentItem(),items);
+                    return items.size()==16&&std::all_of(items.begin(),items.end(),[](const TerminalItem* item){
+                        return !item->frame().isEmpty()&&item->frame().value("cols").toInt()>0;
+                    });
+                }, "multipane dashboard layout timed out");
+                const double rssBefore=readProcMemMiB("VmRSS:");
+                int idx=0;
+                for(const auto& sid:sessions) {
+                    for(const char* pane:{"left","right"}) {
+                        const auto cmd="i=0; while [ \"$i\" -lt 800 ]; do printf '\\033[36mMP_"+std::to_string(idx)+"_%05d\\033[0m ◆✓\\n' \"$i\"; i=$((i+1)); sleep 0.015; done\n";
+                        rpc("session.type",{{"pane",pane},{"text",cmd}},sid);
+                        ++idx;
+                    }
+                }
+                waitFine([&]{
+                    items.clear();collectTerminals(window->contentItem(),items);
+                    return items.size()==16&&std::all_of(items.begin(),items.end(),[](const TerminalItem* item){
+                        const auto current=item->visibleText();
+                        return current.contains("\nMP_")||current.startsWith("MP_");
+                    });
+                }, "multipane output start timed out");
+                std::atomic<bool> stopProbe{false};
+                std::vector<double> rpcSamples;
+                std::thread probeThread([&]{
+                    while(!stopProbe.load()) {
+                        const auto rpcStart=Clock::now();
+                        (void)rpc("tree");
+                        rpcSamples.push_back(std::chrono::duration<double,std::milli>(Clock::now()-rpcStart).count());
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                });
+                const auto [count,seconds,intervals]=measureSwaps(500,6000);
+                stopProbe.store(true);
+                probeThread.join();
+                items.clear();collectTerminals(window->contentItem(),items);
+                const auto diag=bridge.diagnostics();
+                report.update({{"method","16 live scrolling panes in Dashboard (8 vertically split sessions, ~66 lines/s per pane with ANSI colors and UTF-8 glyphs) over 6 s continuously running Qt event loop plus concurrent background control RPC probes. Callbacks are not compositor presentation or photon latency."},
+                    {"panes_active",16},
+                    {"pane_cols",items.front()->frame().value("cols").toInt()},{"pane_rows",items.front()->frame().value("rows").toInt()},
+                    {"scroll_swap_intervals",intervals},{"scroll_swaps",count},{"scroll_seconds",seconds},
+                    {"scroll_swaps_per_second",static_cast<double>(count)/seconds},
+                    {"control_tree_rpc",stats(std::move(rpcSamples))},
+                    {"cache_entries",diag.value("cacheEntries").toInt()},
+                    {"cache_bytes",diag.value("cacheEncodedBytes").toInt()},
+                    {"pending_updates",diag.value("pendingUpdates").toInt()},
+                    {"rss_before_mib",rssBefore},{"rss_after_mib",readProcMemMiB("VmRSS:")},{"hwm_mib",readProcMemMiB("VmHWM:")},
+                    {"atlas",aggregateAtlasJson(items)}});
+            }
+            QObject::disconnect(connection);
             std::ofstream output(screenshot+".json");output<<report.dump(2)<<'\n';
             require(bool(output),"performance report write");
 #endif

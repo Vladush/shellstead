@@ -1,6 +1,12 @@
 #include "hotkey.hpp"
 #include <QCoreApplication>
 #include <QSocketNotifier>
+#include <QGuiApplication>
+#include <QStandardPaths>
+#include <QDir>
+#ifdef SHELLSTEAD_HAVE_PORTAL
+#include "portal_shortcut.hpp"
+#endif
 #ifdef Q_OS_WIN
 #include <windows.h>
 #elif defined(Q_OS_MACOS)
@@ -10,13 +16,49 @@
 #include <X11/keysym.h>
 #endif
 
-GlobalHotkey::GlobalHotkey(std::function<void()> action, QObject* parent) : QObject(parent), action_(std::move(action)) {
+GlobalHotkey::GlobalHotkey(std::function<void(const QString&)> action, QObject* parent) : QObject(parent), action_(std::move(action)) {
+    // The first GUI owns the shortcut and routes Quick to its logical window.
+    // Other GUIs take over after it exits; denial never opens a prompt per window.
+    const auto directory = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (!directory.isEmpty() && QDir().mkpath(directory)) {
+        ownership_ = std::make_unique<QLockFile>(directory + QStringLiteral("/shellstead-global-shortcut.lock"));
+        ownership_->setStaleLockTime(0); // Live owners remain valid regardless of age.
+    }
+    ownershipTimer_.setInterval(1000);
+    connect(&ownershipTimer_, &QTimer::timeout, this, &GlobalHotkey::tryRegister);
+    ownershipTimer_.start();
+    QTimer::singleShot(0, this, &GlobalHotkey::tryRegister);
+}
+void GlobalHotkey::tryRegister() {
+    if (!ownership_) {
+        ownershipTimer_.stop(); emit unavailable(QStringLiteral("Shortcut ownership directory unavailable")); return;
+    }
+    if (!ownership_->tryLock(0)) {
+        if (ownership_->error() != QLockFile::LockFailedError) {
+            ownershipTimer_.stop(); emit unavailable(QStringLiteral("Could not acquire shortcut ownership"));
+        }
+        return;
+    }
+    ownershipTimer_.stop();
+#ifdef SHELLSTEAD_HAVE_PORTAL
+    if (QGuiApplication::platformName().startsWith(QStringLiteral("wayland")) || qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland") {
+        auto* portal = new PortalShortcut(this); // NOLINT(cppcoreguidelines-owning-memory)
+        connect(portal, &PortalShortcut::registrationChanged, this, [this](bool registered) { registered_ = registered; });
+        connect(portal, &PortalShortcut::unavailable, this, &GlobalHotkey::unavailable);
+        connect(portal, &PortalShortcut::activated, this, [this](const QString& token) { action_(token); });
+        portal->start(); return;
+    }
+#endif
+    registerNative();
+    if (!registered_) emit unavailable(QStringLiteral("Native global shortcut unavailable or already in use"));
+}
+void GlobalHotkey::registerNative() {
 #ifdef Q_OS_WIN
     registered_ = RegisterHotKey(nullptr, 0xA671, MOD_CONTROL | MOD_NOREPEAT, VK_OEM_3);
     if (registered_) QCoreApplication::instance()->installNativeEventFilter(this);
 #elif defined(Q_OS_MACOS)
     EventTypeSpec type{kEventClassKeyboard, kEventHotKeyPressed}; EventHandlerRef handler = nullptr;
-    auto callback = +[](EventHandlerCallRef, EventRef, void* context) -> OSStatus { static_cast<GlobalHotkey*>(context)->action_(); return noErr; };
+    auto callback = +[](EventHandlerCallRef, EventRef, void* context) -> OSStatus { static_cast<GlobalHotkey*>(context)->action_({}); return noErr; };
     if (InstallApplicationEventHandler(callback, 1, &type, this, &handler) == noErr) {
         handler_ = handler; EventHotKeyRef key = nullptr; EventHotKeyID id{'agtx', 1};
         registered_ = RegisterEventHotKey(50, controlKey, id, GetApplicationEventTarget(), 0, &key) == noErr;
@@ -24,23 +66,30 @@ GlobalHotkey::GlobalHotkey(std::function<void()> action, QObject* parent) : QObj
     }
 #elif defined(SHELLSTEAD_HAVE_X11)
     if (qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland") return;
-    auto display = XOpenDisplay(nullptr); if (!display) return; platform_ = display;
+    auto display = XOpenDisplay(nullptr); if (!display) return;
     const auto key = XKeysymToKeycode(display, XK_grave);
-    if (!key) return;
+    if (!key) { XCloseDisplay(display); return; }
     // A shortcut already owned by another app is a recoverable registration failure.
     static bool grab_failed = false; grab_failed = false;
     const auto previous = XSetErrorHandler(+[](Display*, XErrorEvent*) { grab_failed = true; return 0; });
     for (auto mask : {0, LockMask, Mod2Mask, LockMask | Mod2Mask}) XGrabKey(display, key, ControlMask | mask, DefaultRootWindow(display), False, GrabModeAsync, GrabModeAsync);
     XSync(display, False); XSetErrorHandler(previous);
-    if (grab_failed) { XUngrabKey(display, key, AnyModifier, DefaultRootWindow(display)); XFlush(display); return; }
+    if (grab_failed) {
+        XUngrabKey(display, key, AnyModifier, DefaultRootWindow(display)); XFlush(display); XCloseDisplay(display); return;
+    }
+    platform_ = display;
     registered_ = true;
     auto notifier = new QSocketNotifier(ConnectionNumber(display), QSocketNotifier::Read, this); // NOLINT(cppcoreguidelines-owning-memory)
     connect(notifier, &QSocketNotifier::activated, this, [this, display] {
-        while (XPending(display)) { XEvent event{}; XNextEvent(display, &event); if (event.type == KeyPress) action_(); }
+        while (XPending(display)) { XEvent event{}; XNextEvent(display, &event); if (event.type == KeyPress) action_({}); }
     });
 #endif
 }
 GlobalHotkey::~GlobalHotkey() {
+    // Retire the portal connection before releasing the ownership lock.
+#ifdef SHELLSTEAD_HAVE_PORTAL
+    for (auto* portal : findChildren<PortalShortcut*>()) delete portal; // NOLINT(cppcoreguidelines-owning-memory)
+#endif
 #ifdef Q_OS_WIN
     if (registered_) { UnregisterHotKey(nullptr, 0xA671); QCoreApplication::instance()->removeNativeEventFilter(this); }
 #elif defined(Q_OS_MACOS)
@@ -54,7 +103,7 @@ GlobalHotkey::~GlobalHotkey() {
 bool GlobalHotkey::nativeEventFilter(const QByteArray&, void* message, qintptr* result) {
 #ifdef Q_OS_WIN
     auto msg = static_cast<MSG*>(message);
-    if (msg->message == WM_HOTKEY && msg->wParam == 0xA671) { action_(); if (result) *result = 0; return true; }
+    if (msg->message == WM_HOTKEY && msg->wParam == 0xA671) { action_({}); if (result) *result = 0; return true; }
 #else
     (void)message; (void)result;
 #endif
