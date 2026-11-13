@@ -10,14 +10,17 @@ import stat
 import subprocess
 import sys
 import tempfile
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 from mux_integration import Host
 
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('installer',ROOT/'scripts/install_hooks.py')
 installer=importlib.util.module_from_spec(spec);spec.loader.exec_module(installer)
 p=argparse.ArgumentParser();p.add_argument('--daemon',required=True);p.add_argument('--cli',required=True);p.add_argument('--tcp-only',action='store_true');opts=p.parse_args()
-with tempfile.TemporaryDirectory(prefix='agx-hooks-') as d:
+with tempfile.TemporaryDirectory(prefix='shellstead-hooks-') as d:
     root=Path(d)/'home with spaces';root.mkdir()
     config=root/'.claude/settings.json';config.parent.mkdir()
     original={'theme':'dark','hooks':{'Stop':[{'hooks':[{'type':'command','command':'echo user hook'}]}]}}
@@ -38,42 +41,47 @@ with tempfile.TemporaryDirectory(prefix='agx-hooks-') as d:
     if os.name!='nt':assert stat.S_IMODE(config.stat().st_mode)==0o600
     assert len(list(config.parent.glob('*.shellstead-backup-*')))==1
     common=root/'.config/shellstead/hooks'
-    # Upgrade legacy managed configs without duplicate registrations or user-hook loss.
-    legacy_root=root/'legacy'; legacy_common=legacy_root/'.config/agterm-x/hooks'
-    old_emitter=legacy_common/'emit.py'; old_reporter=(legacy_common/'reporter.mjs').as_uri()
-    legacy_claude=legacy_root/'.claude/settings.json';legacy_claude.parent.mkdir(parents=True)
-    legacy_claude.write_text(json.dumps({'theme':'kept','hooks':{'Stop':[{'hooks':[
-        {'type':'command','command':'echo user'},
-        {'type':'command','command':sys.executable,'args':[str(old_emitter),'--agterm-x-hook','completed']}]}]}}))
-    legacy_codex=legacy_root/'.codex/config.toml';legacy_codex.parent.mkdir(parents=True)
-    legacy_codex.write_text('model = "kept"\n# BEGIN agterm-x agent hooks\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "old"\n# END agterm-x agent hooks\n')
-    legacy_pi=legacy_root/'.pi/agent/extensions/agterm-x-status.ts';legacy_pi.parent.mkdir(parents=True)
-    legacy_pi.write_text("import { reporter } from '"+old_reporter+"';\n")
-    old_plugin=legacy_root/'.config/opencode/agterm-x-status'
-    old_plugin.mkdir(parents=True);(old_plugin/'tui.js').write_text("import { reporter } from '"+old_reporter+"';\n")
-    plugin_config=old_plugin.parent/'cli.json'
-    plugin_config.write_text(json.dumps({'plugins':['user-plugin',str(old_plugin)]}))
-    migration=argparse.Namespace(root=legacy_root,cli=opts.cli,python=sys.executable,agent='all',opencode='v2',dry_run=True)
-    installer.install(migration)
-    assert legacy_pi.exists() and '--agterm-x-hook' in legacy_claude.read_text()
-    migration.dry_run=False;installer.install(migration)
-    assert not legacy_pi.exists() and not (old_plugin/'tui.js').exists()
-    assert list(legacy_pi.parent.glob('agterm-x-status.ts.shellstead-backup-*'))
-    migrated=json.loads(legacy_claude.read_text())
-    assert migrated['theme']=='kept' and '--agterm-x-hook' not in legacy_claude.read_text()
+    # Install into existing user configs without duplicate registrations or user-hook loss.
+    existing_root=root/'existing'
+    existing_claude=existing_root/'.claude/settings.json';existing_claude.parent.mkdir(parents=True)
+    existing_claude.write_text(json.dumps({'theme':'kept','hooks':{'Stop':[{'hooks':[
+        {'type':'command','command':'echo user'}]}]}}))
+    existing_codex=existing_root/'.codex/config.toml';existing_codex.parent.mkdir(parents=True)
+    existing_codex.write_text('model = "kept"\n')
+    install_run=argparse.Namespace(root=existing_root,cli=opts.cli,python=sys.executable,agent='all',opencode='v2',dry_run=True)
+    installer.install(install_run)
+    assert 'theme' in existing_claude.read_text()
+    install_run.dry_run=False;installer.install(install_run)
+    migrated=json.loads(existing_claude.read_text())
+    assert migrated['theme']=='kept'
     assert len(migrated['hooks']['Stop'])==2
-    assert len(tomllib.loads(legacy_codex.read_text())['hooks']['Stop'])==1
-    assert json.loads(plugin_config.read_text())['plugins']==['user-plugin',str(old_plugin.parent/'shellstead-status')]
-    assert 'agterm-x agent hooks' not in legacy_codex.read_text()
-    plans=installer.install(migration);before={path:path.read_bytes() for path in plans}
-    installer.install(migration);assert before=={path:path.read_bytes() for path in plans}
+    assert len(tomllib.loads(existing_codex.read_text())['hooks']['Stop'])==1
+    plans=installer.install(install_run);before={path:path.read_bytes() for path in plans}
+    installer.install(install_run);assert before=={path:path.read_bytes() for path in plans}
     home=root/'invalid';(home/'.codex').mkdir(parents=True)
     (home/'.codex/config.toml').write_text('bad = [')
     args.root=home
     try:installer.install(args);raise AssertionError('malformed config accepted')
     except tomllib.TOMLDecodeError:pass
     assert not (home/'.config').exists() and not (home/'.claude').exists()
-    with tempfile.TemporaryDirectory(prefix='agx-hook-host-') as hd:
+    # All supported agent destinations, native MCP registrations and edited-skill preservation.
+    full=root/'full integration';full.mkdir()
+    (full/'.claude.json').write_text('{"keep":"user preference","mcpServers":{"existing":{"command":"kept"}}}')
+    full_args=argparse.Namespace(root=full,cli=opts.cli,python=sys.executable,agent='all',opencode='v2',dry_run=False,mcp=True)
+    full_plans=installer.install(full_args);baseline={path:path.read_bytes() for path in full_plans}
+    installer.install(full_args);assert baseline=={path:path.read_bytes() for path in full_plans}
+    document=json.loads((full/'.claude.json').read_text());assert document['keep']=='user preference' and 'existing' in document['mcpServers']
+    assert document['mcpServers']['shellstead']['args']==['mcp']
+    assert tomllib.loads((full/'.codex/config.toml').read_text())['mcp_servers']['shellstead']['args']==['mcp']
+    assert json.loads((full/'.gemini/antigravity/mcp_config.json').read_text())['mcpServers']['shellstead']['args']==['mcp']
+    for location in ('.gemini/config/skills','.claude/skills','.codex/skills','.pi/agent/skills'):
+        folder=full/location/'shellstead'
+        assert all((folder/name).exists() for name in ('SKILL.md','reference.md','cookbook.md','troubleshooting.md'))
+    edited=full/'.codex/skills/shellstead/SKILL.md';edited.write_text(edited.read_text()+'\nUser customization\n')
+    installer.install(full_args);assert edited.read_text().endswith('User customization\n')
+    subprocess.run([str(Path(opts.cli).resolve()),'agent','install','--agent','all','--root',str(root/'dry wrapper'),'--python',sys.executable,'--dry-run'],check=True,capture_output=True)
+    assert not (root/'dry wrapper').exists()
+    with tempfile.TemporaryDirectory(prefix='shellstead-hook-host-') as hd:
         host=Host(opts.daemon,opts.cli,hd,opts.tcp_only)
         try:
             sid=host.sessions()[0]['id']
@@ -87,11 +95,7 @@ with tempfile.TemporaryDirectory(prefix='agx-hooks-') as d:
             if os.name!='nt':
                 subprocess.run(command,shell=True,env=env,check=True,timeout=5)
                 assert host.sessions()[0]['status']=='completed'
-            legacy_env={k:v for k,v in os.environ.items() if not k.startswith(('SHELLSTEAD_','AGTERM_'))}
-            legacy_env.update({k.replace('SHELLSTEAD_','AGTERM_'):v for k,v in env.items() if k.startswith('SHELLSTEAD_')})
-            subprocess.run([sys.executable,str(common/'emit.py'),'active'],env=legacy_env,check=True,timeout=5)
-            assert host.sessions()[0]['status']=='active'
-            clean={k:v for k,v in env.items() if not k.startswith(('SHELLSTEAD_','AGTERM_'))}
+            clean={k:v for k,v in env.items() if not k.startswith('SHELLSTEAD_')}
             subprocess.run([sys.executable,str(common/'emit.py'),'idle'],env=clean,check=True,timeout=5)
             assert host.sessions()[0]['status']!='idle'
             node=shutil.which('node')

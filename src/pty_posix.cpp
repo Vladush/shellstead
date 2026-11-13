@@ -1,11 +1,19 @@
 #ifndef _WIN32
 #include "shellstead/pty_session.hpp"
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
+#include <fstream>
+#include <mutex>
 #include <poll.h>
+#include <span>
+#include <sstream>
 #include <stdexcept>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -13,31 +21,133 @@
 #ifdef __APPLE__
 #include <util.h>
 #include <crt_externs.h>
+#include <sys/proc.h>
+#include <sys/sysctl.h>
 #else
 #include <pty.h>
-extern char** environ;
+#include <sys/syscall.h>
+extern char** environ; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 #endif
 
 namespace shellstead {
 namespace {
 std::runtime_error os_error(const char* what) { return std::runtime_error(std::string(what) + ": " + std::strerror(errno)); }
+std::string_view cstr_view(std::span<const char> buffer) {
+    const auto nul = std::ranges::find(buffer, '\0');
+    return {buffer.data(), static_cast<std::size_t>(std::distance(buffer.begin(), nul))};
+}
+std::map<std::string, std::string> inherited_environment() {
+    std::map<std::string, std::string> env;
+#ifdef __APPLE__
+    char** inherited = *_NSGetEnviron();
+#else
+    char** inherited = environ;
+#endif
+    for (auto p = inherited; p != nullptr && *p != nullptr; ++p) { // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        const std::string entry(*p);
+        const auto eq = entry.find('=');
+        if (eq != std::string::npos) env[entry.substr(0, eq)] = entry.substr(eq + 1);
+    }
+    return env;
+}
+void set_cloexec(int fd) {
+    ::fcntl(fd, F_SETFD, FD_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
+}
+void set_nonblocking_fd(int fd) {
+    const int flags = ::fcntl(fd, F_GETFL); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    ::fcntl(fd, F_SETFL, flags | O_NONBLOCK); // NOLINT(cppcoreguidelines-pro-type-vararg)
+}
+
+// Keep the direct child waitable until teardown, pinning this session ID. Children
+// that deliberately create a different session (setsid) are outside our ownership.
+// Enumerating the session includes foreground and leaderless/background groups.
+struct OwnedProcess { pid_t pid; std::uint64_t birth; };
+#ifndef __APPLE__
+bool process_identity(pid_t pid, pid_t sid, std::uint64_t& birth) {
+    std::ifstream input("/proc/" + std::to_string(pid) + "/stat");
+    std::string line; if (!std::getline(input, line)) return false;
+    auto end = line.rfind(')'); if (end == std::string::npos) return false;
+    std::istringstream fields(line.substr(end + 2));
+    char state = '\0'; pid_t parent = 0, group = 0, session = 0;
+    if (!(fields >> state >> parent >> group >> session) || session != sid || state == 'Z' || state == 'X') return false;
+    std::string ignored;
+    // starttime is field 22; session was field 6.
+    for (int field = 7; field < 22; ++field) if (!(fields >> ignored)) return false;
+    return static_cast<bool>(fields >> birth);
+}
+#else
+bool process_identity(pid_t pid, pid_t sid, std::uint64_t& birth) {
+    std::array<int, 4> mib{CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    kinfo_proc info{}; std::size_t size = sizeof(info);
+    if (::sysctl(mib.data(), static_cast<unsigned int>(mib.size()), &info, &size, nullptr, 0) < 0 || size == 0 || info.kp_proc.p_stat == SZOMB || ::getsid(pid) != sid) return false;
+    birth = static_cast<std::uint64_t>(info.kp_proc.p_starttime.tv_sec) * 1000000 + info.kp_proc.p_starttime.tv_usec;
+    return true;
+}
+#endif
+std::vector<OwnedProcess> owned_processes(pid_t sid) {
+    std::vector<OwnedProcess> result;
+#ifdef __APPLE__
+    std::array<int, 4> mib{CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0}; std::size_t size = 0;
+    if (::sysctl(mib.data(), static_cast<unsigned int>(mib.size()), nullptr, &size, nullptr, 0) < 0) return result;
+    std::vector<kinfo_proc> processes(size / sizeof(kinfo_proc) + 64);
+    size = processes.size() * sizeof(kinfo_proc);
+    if (::sysctl(mib.data(), static_cast<unsigned int>(mib.size()), processes.data(), &size, nullptr, 0) < 0) return result;
+    for (std::size_t i = 0; i < size / sizeof(kinfo_proc); ++i) {
+        auto pid = processes[i].kp_proc.p_pid; std::uint64_t birth = 0;
+        if (pid > 0 && process_identity(pid, sid, birth)) result.push_back({pid, birth});
+    }
+#else
+    DIR* directory = ::opendir("/proc"); if (!directory) return result;
+    struct Guard {
+        DIR* dir = nullptr;
+        explicit Guard(DIR* value) noexcept : dir(value) {}
+        ~Guard() { ::closedir(dir); }
+        Guard(const Guard&) = delete;
+        Guard& operator=(const Guard&) = delete;
+        Guard(Guard&&) = delete;
+        Guard& operator=(Guard&&) = delete;
+    } guard{directory};
+    while (auto entry = ::readdir(directory)) {
+        std::uint32_t value = 0;
+        if (!parse_uint(cstr_view(entry->d_name), value) || value == 0 || value > INT32_MAX) continue;
+        auto pid = static_cast<pid_t>(value); std::uint64_t birth = 0;
+        if (process_identity(pid, sid, birth)) result.push_back({pid, birth});
+    }
+#endif
+    return result;
+}
+void signal_owned(const OwnedProcess& process, pid_t sid, int signal) {
+#if defined(__linux__) && defined(SYS_pidfd_open) && defined(SYS_pidfd_send_signal)
+    // A pidfd targets the original process even if its numeric PID is reused
+    // between this identity check and delivery. Never fall back after ESRCH.
+    const int handle = static_cast<int>(::syscall(SYS_pidfd_open, process.pid, 0)); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (handle >= 0) {
+        std::uint64_t birth = 0;
+        if (process_identity(process.pid, sid, birth) && birth == process.birth)
+            ::syscall(SYS_pidfd_send_signal, handle, signal, nullptr, 0); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        ::close(handle); return;
+    }
+    if (errno != ENOSYS && errno != EINVAL) return;
+#endif
+    // macOS / old kernels lack pidfd signalling. Revalidate both session and
+    // birth time immediately before targeted delivery; no process-name matching
+    // or stale process-group broadcast. This fallback has a residual PID race.
+    std::uint64_t birth = 0;
+    if (process_identity(process.pid, sid, birth) && birth == process.birth) ::kill(process.pid, signal);
+}
 class PosixPty final : public IPtyProcess {
 public:
+    PosixPty() = default;
     ~PosixPty() override { stop(); }
+    PosixPty(const PosixPty&) = delete;
+    PosixPty& operator=(const PosixPty&) = delete;
+    PosixPty(PosixPty&&) = delete;
+    PosixPty& operator=(PosixPty&&) = delete;
     void spawn(const SpawnOptions& options, Output output, Exit exited) override {
         if (fd_ >= 0 || options.argv.empty()) throw std::runtime_error("invalid or repeated PTY spawn");
         // Resolve PATH and construct all strings/vectors before fork. The child must not allocate,
         // acquire C++ locks, or call setenv after a multi-threaded fork.
-        std::map<std::string, std::string> env;
-#ifdef __APPLE__
-        char** inherited = *_NSGetEnviron();
-#else
-        char** inherited = environ;
-#endif
-        for (auto p = inherited; p && *p; ++p) {
-            std::string entry(*p); const auto eq = entry.find('=');
-            if (eq != std::string::npos) env[entry.substr(0, eq)] = entry.substr(eq + 1);
-        }
+        auto env = inherited_environment();
         for (const auto& [key, value] : options.environment) env[key] = value;
         std::string executable = options.argv[0];
         if (executable.find('/') == std::string::npos) {
@@ -56,19 +166,31 @@ public:
         }
         std::vector<std::string> environment;
         for (const auto& [k, v] : env) environment.push_back(k + "=" + v);
+        std::vector<std::string> child_argv = options.argv;
         std::vector<char*> envp, argv;
         for (auto& s : environment) envp.push_back(s.data());
         envp.push_back(nullptr);
-        for (const auto& s : options.argv) argv.push_back(const_cast<char*>(s.c_str()));
+        for (auto& s : child_argv) argv.push_back(s.data());
         argv.push_back(nullptr);
-        int errors[2]; if (::pipe(errors) < 0) throw os_error("pipe");
-        for (int fd : errors) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+        std::array<int, 2> errors{-1, -1};
+        static std::mutex spawn_fork_mutex;
+        std::unique_lock fork_lock(spawn_fork_mutex);
+#if defined(__linux__) && defined(O_CLOEXEC)
+        if (::pipe2(errors.data(), O_CLOEXEC) < 0) throw os_error("pipe2");
+#else
+        if (::pipe(errors.data()) < 0) throw os_error("pipe");
+        for (int fd : errors) set_cloexec(fd);
+#endif
         winsize size{options.rows, options.cols, 0, 0};
         const char* cwd = options.cwd.c_str();
         const char* exe = executable.c_str();
         auto child = ::forkpty(&fd_, nullptr, nullptr, &size);
         if (child == 0) {
             ::close(errors[0]);
+#if defined(__linux__) && defined(CLOSE_RANGE_CLOEXEC)
+            // Mark any inherited third-party descriptors close-on-exec without touching errors[1] before execve.
+            (void)::close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);
+#endif
             sigset_t mask; ::sigemptyset(&mask); ::sigprocmask(SIG_SETMASK, &mask, nullptr);
             struct sigaction action{}; action.sa_handler = SIG_DFL; ::sigemptyset(&action.sa_mask);
             for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGCHLD}) ::sigaction(sig, &action, nullptr);
@@ -80,9 +202,15 @@ public:
         }
         ::close(errors[1]);
         if (child < 0) { ::close(errors[0]); throw os_error("forkpty"); }
+        set_cloexec(fd_);
+        set_nonblocking_fd(fd_);
+        fork_lock.unlock();
         pid_ = child;
-        int child_error = 0; ssize_t n;
-        do { n = ::read(errors[0], &child_error, sizeof(child_error)); } while (n < 0 && errno == EINTR);
+        int child_error = 0; ssize_t n = 0;
+        for (;;) {
+            n = ::read(errors[0], &child_error, sizeof(child_error));
+            if (n >= 0 || errno != EINTR) break;
+        }
         ::close(errors[0]);
         if (n != 0) {
             ::close(fd_); fd_ = -1;
@@ -91,34 +219,40 @@ public:
             pid_ = -1;
             throw std::runtime_error("PTY child startup failed: " + std::string(std::strerror(child_error)));
         }
-        ::fcntl(fd_, F_SETFD, FD_CLOEXEC);
-        ::fcntl(fd_, F_SETFL, ::fcntl(fd_, F_GETFL) | O_NONBLOCK);
-        stopping_ = false;
-        reader_ = std::thread([this, output = std::move(output), exited = std::move(exited)] {
-            char buffer[65536];
+        stopping_ = false; input_cancelled_ = false;
+        reader_ = std::jthread([this, output = std::move(output)] {
+            std::array<char, 65536> buffer{};
             while (!stopping_) {
                 pollfd p{fd_, POLLIN, 0}; const auto ready = ::poll(&p, 1, 50);
                 if (ready < 0) { if (errno == EINTR) continue; break; }
                 if (ready == 0) continue;
-                const auto bytes = ::read(fd_, buffer, sizeof(buffer));
-                if (bytes > 0) { output({buffer, static_cast<std::size_t>(bytes)}); continue; }
+                const auto bytes = ::read(fd_, buffer.data(), buffer.size());
+                if (bytes > 0) { output({buffer.data(), static_cast<std::size_t>(bytes)}); continue; }
                 if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) continue;
                 // Linux PTY EOF is EIO; macOS returns zero.
                 break;
             }
-            int status = 0; pid_t reaped = 0;
-            // EOF can precede waitability. Avoid a blocking wait that shutdown cannot cancel.
-            while (!stopping_ && (reaped = ::waitpid(pid_, &status, WNOHANG)) == 0)
+        });
+        // Output can remain open after the shell exits. Observe exit separately
+        // and retain the waitable child so its SID cannot be recycled before stop.
+        waiter_ = std::jthread([this, exited = std::move(exited)] {
+            while (!stopping_) {
+                siginfo_t info{};
+                if (::waitid(P_PID, static_cast<id_t>(pid_), &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (info.si_pid == pid_) {
+                    if (exited) exited(info.si_code == CLD_EXITED ? info.si_status : 128 + info.si_status);
+                    break;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            if (reaped == pid_) {
-                reaped_ = true;
-                if (exited) exited(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
             }
         });
     }
     bool write(std::string_view bytes) override {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!bytes.empty() && !stopping_) {
+        while (!bytes.empty() && !input_cancelled_) {
             const auto n = ::write(fd_, bytes.data(), bytes.size());
             if (n > 0) { bytes.remove_prefix(static_cast<std::size_t>(n)); continue; }
             if (n < 0 && errno == EINTR) continue;
@@ -132,34 +266,51 @@ public:
     }
     void resize(std::uint16_t cols, std::uint16_t rows) override {
         winsize size{rows, cols, 0, 0};
-        if (::ioctl(fd_, TIOCSWINSZ, &size) < 0) throw os_error("TIOCSWINSZ");
+        if (::ioctl(fd_, TIOCSWINSZ, &size) < 0) throw os_error("TIOCSWINSZ"); // NOLINT(cppcoreguidelines-pro-type-vararg)
     }
+    void cancel_io() noexcept override { input_cancelled_ = true; }
     void stop() noexcept override {
         if (fd_ < 0) return;
+        cancel_io();
         stopping_ = true;
         if (reader_.joinable()) reader_.join();
-        // Reap the shell exactly once. Its foreground/background process group is terminated too.
-        if (!reaped_ && pid_ > 0) {
-            const auto foreground = ::tcgetpgrp(fd_);
-            if (foreground > 0 && foreground != pid_) ::kill(-foreground, SIGHUP);
-            ::kill(-pid_, SIGHUP);
-            bool done = false;
-            for (int i = 0; i < 20; ++i) {
-                const auto result = ::waitpid(pid_, nullptr, WNOHANG);
-                if (result == pid_ || (result < 0 && errno == ECHILD)) { done = true; break; }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            if (!done) {
+        if (waiter_.joinable()) waiter_.join();
+        if (pid_ > 0) {
+            try {
+                // Escalate all still-owned processes independently of whether
+                // the shell exited. Re-scan after grace to catch newly forked
+                // descendants and groups whose leader has already exited.
+                const auto initial = owned_processes(pid_);
+                for (const auto& child : initial) signal_owned(child, pid_, SIGHUP);
+                for (int pass = 0; pass < 20; ++pass) {
+                    bool alive = false;
+                    for (const auto& child : initial) {
+                        std::uint64_t birth = 0;
+                        alive |= process_identity(child.pid, pid_, birth) && birth == child.birth;
+                    }
+                    if (!alive) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                for (int pass = 0; pass < 3; ++pass) {
+                    const auto remaining = owned_processes(pid_);
+                    if (remaining.empty()) break;
+                    for (const auto& child : remaining) signal_owned(child, pid_, SIGKILL);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            } catch (...) {
+                // The direct child's unreaped PID also pins its original group
+                // ID. Allocation/proc-table failure must not skip shell cleanup.
                 ::kill(-pid_, SIGKILL);
-                while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
             }
+            ::kill(pid_, SIGKILL);
+            while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
         }
         ::close(fd_); fd_ = -1; pid_ = -1;
     }
 private:
     int fd_ = -1; pid_t pid_ = -1;
-    std::atomic<bool> stopping_{false}, reaped_{false};
-    std::thread reader_;
+    std::atomic<bool> stopping_{false}, input_cancelled_{false};
+    std::jthread reader_, waiter_;
 };
 }
 std::unique_ptr<IPtyProcess> make_pty_process() { return std::make_unique<PosixPty>(); }

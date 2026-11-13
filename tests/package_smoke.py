@@ -25,11 +25,11 @@ def main():
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
-    for name in ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QML_IMPORT_PATH", "QML2_IMPORT_PATH", "SHELLSTEAD_SOCKET", "SHELLSTEAD_STATE_DIR", "AGTERM_SOCKET", "AGTERM_STATE_DIR"):
+    for name in ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QML_IMPORT_PATH", "QML2_IMPORT_PATH", "SHELLSTEAD_SOCKET", "SHELLSTEAD_STATE_DIR"):
         env.pop(name, None)
     env["PATH"] = str(root / "usr/bin") + os.pathsep + env["PATH"]
     evidence = {}
-    with tempfile.TemporaryDirectory(prefix="agx-deb-") as temp:
+    with tempfile.TemporaryDirectory(prefix="shellstead-deb-") as temp:
         state = Path(temp)
         endpoint = None
         env["XDG_STATE_HOME"] = str(state)

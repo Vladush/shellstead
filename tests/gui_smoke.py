@@ -6,14 +6,26 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from mux_integration import Host,eventually
 
 p=argparse.ArgumentParser();p.add_argument('--daemon',required=True);p.add_argument('--cli',required=True)
 p.add_argument('--driver',required=True);p.add_argument('--tcp-only',action='store_true');p.add_argument('--output',required=True)
 a=p.parse_args();out=Path(a.output).resolve();out.mkdir(parents=True,exist_ok=True)
-with tempfile.TemporaryDirectory(prefix='agx-gui-') as d:
+with tempfile.TemporaryDirectory(prefix='shellstead-gui-') as d:
     host=Host(a.daemon,a.cli,d,a.tcp_only)
+    web_server=None; gui_env=os.environ.copy()
     try:
+        if 'html-overlay' in host.rpc('version')['capabilities']:
+            class Page(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    body=b'<html><head><title>Shellstead URL</title></head><body>URL overlay loaded</body></html>'
+                    self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+                def log_message(self,*args):pass
+            web_server=ThreadingHTTPServer(('127.0.0.1',0),Page)
+            threading.Thread(target=web_server.serve_forever,daemon=True).start()
+            gui_env['SHELLSTEAD_TEST_URL']=f'http://127.0.0.1:{web_server.server_port}/'
         sid=host.sessions()[0]['id']
         # Populate the live dashboard and companion hierarchy before exercising QML.
         host.command('session','rename','work / shell')
@@ -27,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='agx-gui-') as d:
             pid=eventually(lambda:re.search(r'(?m)^GUI_PID=(\d+)\s*$',host.text())).group(1)
         def gui(mode):
             result=subprocess.run([str(Path(a.driver).resolve()),host.endpoint,str(host.token_path),str(out/mode),mode],
-                                  capture_output=True,text=True,timeout=60)
+                                  capture_output=True,text=True,timeout=60,env=gui_env)
             (out/(mode+'.log')).write_text(result.stdout+result.stderr)
             assert result.returncode==0,(result.returncode,result.stdout,result.stderr)
             assert 'QML' not in result.stderr and 'Cannot assign' not in result.stderr,result.stderr
@@ -43,4 +55,6 @@ with tempfile.TemporaryDirectory(prefix='agx-gui-') as d:
             host.command('session','type',"printf 'LIVE=%s PID=%s\\n' \"$SURVIVOR\" \"$$\"\n",'--pane','left')
             eventually(lambda:re.search(r'(?m)^LIVE=gui_restart PID='+pid+r'\s*$',host.text(pane='left')))
         print('PASS: GUI restart preserves session ID, shell PID/variables and output produced while disconnected')
-    finally:host.stop()
+    finally:
+        if web_server:web_server.shutdown();web_server.server_close()
+        host.stop()

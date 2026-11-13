@@ -1,4 +1,7 @@
 #pragma once
+#include <concepts>
+#include <limits>
+#include <string_view>
 #include <nlohmann/json.hpp>
 #include <array>
 #include <chrono>
@@ -31,9 +34,9 @@ std::string default_socket();
 void private_directory(const std::string& path);
 void write_private_file(const std::string& path, const std::string& contents);
 std::string read_token(const std::string& path);
+int current_process_id();
 
 // Wire model: {cmd,target?,args?}, {ok,result?,error?}. Do not flatten args/result.
-// Pinned to umputun/agterm 71a9483fd6b4cec0039241f995e1cf659f7849a7.
 class EventRingBuffer {
 public:
     static constexpr std::size_t capacity = 4096;
@@ -45,7 +48,7 @@ public:
             std::chrono::system_clock::now().time_since_epoch()).count()},
             {"kind", std::move(kind)}, {"payload", std::move(payload)}};
         if (!session.empty()) event["session"] = session;
-        ring_[(seq - 1) % capacity] = std::move(event);
+        ring_.at((seq - 1) % capacity) = std::move(event);
     }
     Json read(const std::optional<std::pair<std::string, std::uint64_t>>& cursor,
               const std::set<std::string>& kinds = {}, std::size_t limit = 100) const {
@@ -61,7 +64,7 @@ public:
         if (head_ > capacity && cursor->second < head_ - capacity) return error("event cursor expired");
         for (auto seq = cursor->second; seq < head_;) {
             ++seq;
-            const auto& event = ring_[(seq - 1) % capacity];
+            const auto& event = ring_.at((seq - 1) % capacity);
             if (!kinds.empty() && !kinds.contains(event.at("kind").get<std::string>())) continue;
             batch["items"].push_back(event);
             if (batch["items"].size() == limit) { batch["next"] = seq; break; }
@@ -72,6 +75,20 @@ private:
     mutable std::mutex mutex_;
     std::string run_;
     std::uint64_t head_ = 0;
-    std::array<Json, capacity> ring_;
+    std::array<Json, capacity> ring_{};
 };
+
+template <std::unsigned_integral UInt>
+[[nodiscard]] inline bool parse_uint(std::string_view text, UInt& value) noexcept {
+    if (text.empty()) return false;
+    UInt result = 0;
+    for (unsigned char ch : text) {
+        if (ch < '0' || ch > '9') return false;
+        const auto digit = static_cast<UInt>(ch - '0');
+        if (result > (std::numeric_limits<UInt>::max() - digit) / 10) return false;
+        result = result * 10 + digit;
+    }
+    value = result;
+    return true;
+}
 }

@@ -10,13 +10,12 @@
 #include <sstream>
 
 namespace {
-volatile std::sig_atomic_t interrupted = 0;
+volatile std::sig_atomic_t interrupted = 0; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 void signal_handler(int) { interrupted = 1; }
 using shellstead::Json;
-std::uint64_t sequence(const std::string& text) {
+std::uint64_t sequence(std::string_view text) {
     std::uint64_t value = 0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (error != std::errc{} || end != text.data() + text.size()) throw std::runtime_error("invalid event cursor");
+    if (!shellstead::parse_uint(text, value)) throw std::runtime_error("invalid event cursor");
     return value;
 }
 bool valid_uuid(const std::string& s) {
@@ -65,8 +64,7 @@ int main(int argc, char** argv) {
         if (tcp_port >= 0) server_options.tcp_port = static_cast<std::uint16_t>(tcp_port);
         shellstead::ControlServer server(server_options, [&](const Json& request) -> Json {
             if (!started) return shellstead::failure("session is starting");
-            auto cmd = request.at("cmd").get<std::string>();
-            if (cmd.starts_with("agterm-x.")) cmd.replace(0, 9, "shellstead.");
+            const auto cmd = request.at("cmd").get<std::string>();
             const auto args = request.value("args", Json::object());
             if (!args.is_object()) return shellstead::failure("invalid request: args must be an object");
             if (cmd == "shellstead.shutdown") { quit = true; return shellstead::success(); }
@@ -81,15 +79,16 @@ int main(int argc, char** argv) {
                 }
                 std::set<std::string> kinds;
                 for (const auto& field : args.value("kinds", std::vector<std::string>{})) {
-                    std::size_t begin = 0;
-                    do {
+                    for (std::size_t begin = 0;;) {
                         auto end = field.find(',', begin); if (end == std::string::npos) end = field.size();
                         auto kind = field.substr(begin, end - begin);
                         auto first = kind.find_first_not_of(" \t\n\r"), last = kind.find_last_not_of(" \t\n\r");
                         kind = first == std::string::npos ? "" : kind.substr(first, last - first + 1);
                         if (!event_kinds.contains(kind)) return shellstead::failure("invalid event kind: " + kind);
-                        kinds.insert(kind); begin = end + 1;
-                    } while (begin <= field.size());
+                        kinds.insert(kind);
+                        if (end == field.size()) break;
+                        begin = end + 1;
+                    }
                 }
                 return events.read(cursor, kinds, args.value("limit", 100));
             }
@@ -171,8 +170,6 @@ int main(int argc, char** argv) {
             options.environment["SHELLSTEAD_TOKEN_FILE"] = token_file.empty()
                 ? shellstead::fs_string(shellstead::fs_path(socket).parent_path() / "shellstead.token") : token_file;
         }
-        for (const auto& [key, value] : options.environment)
-            if (key.starts_with("SHELLSTEAD_")) options.environment["AGTERM_" + key.substr(11)] = value;
         events.publish("app.launched", ""); events.publish("session.created", sid, {{"name", name}});
         session.spawn(options, [&](int code) { exit_code = code; exited = true; events.publish("session.closed", sid, {{"name", name}}); });
         started = true;

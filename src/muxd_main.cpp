@@ -4,7 +4,7 @@
 #include <iostream>
 #include <thread>
 
-namespace { volatile std::sig_atomic_t interrupted = 0; void signal_handler(int) { interrupted = 1; } }
+namespace { volatile std::sig_atomic_t interrupted = 0; /* NOLINT(cppcoreguidelines-avoid-non-const-global-variables) */ void signal_handler(int) { interrupted = 1; } }
 int main(int argc, char** argv) {
     CLI::App app{"shellstead detached PTY and VT owner"}; argv = app.ensure_utf8(argv);
     shellstead::MuxOptions options;
@@ -14,9 +14,10 @@ int main(int argc, char** argv) {
     app.add_option("--tcp-port", tcp_port)->check(CLI::Range(0, 65535));
     app.add_flag("--tcp-only", tcp_only); app.add_option("--ready-file", ready_file);
     app.add_option("--cwd", options.cwd); app.add_option("--layout-file", options.layout_file);
-    app.add_option("--restore-mode", options.restore_mode)->check(CLI::IsMember({"layout", "commands"}));
+    auto restore_option = app.add_option("--restore-mode", options.restore_mode)->check(CLI::IsMember({"layout", "commands"}));
     app.add_option("shell", options.shell)->expected(-1);
     CLI11_PARSE(app, argc, argv);
+    options.restore_mode_explicit = restore_option->count() != 0;
     try {
         if (options.socket.empty()) options.socket = shellstead::default_socket();
         if (options.cwd.empty()) options.cwd = shellstead::fs_string(std::filesystem::current_path());
@@ -38,7 +39,12 @@ int main(int argc, char** argv) {
         std::unique_ptr<shellstead::MuxState> state;
         std::atomic<bool> ready{false};
         shellstead::ControlServer server(server_options, [&](const shellstead::Json& request) -> shellstead::ControlReply {
-            if (!ready) return shellstead::failure("daemon is starting"); return state->dispatch(request);
+            if (!ready) return shellstead::failure("daemon is starting");
+            auto reply = state->dispatch(request);
+            if (request.value("cmd", shellstead::Json{}) == "version" && !reply.completion.valid() && reply.response.value("ok", false))
+                reply.response["result"]["transport"] = {{"deferred", server.deferred_requests()},
+                    {"deferredLimit", server_options.max_deferred_requests}};
+            return reply;
         });
         server.start();
         if (tcp_only) options.child_endpoint = "tcp://127.0.0.1:" + std::to_string(server.tcp_port());
@@ -51,6 +57,10 @@ int main(int argc, char** argv) {
         if (!ready_file.empty()) shellstead::write_private_file(ready_file, info.dump() + "\n");
         std::cout << info.dump() << std::endl;
         while (!interrupted && !state->should_stop()) { state->tick(); std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
-        server.stop(); state.reset(); return 0;
+        server.stop();
+        const auto persistence = state->shutdown();
+        if (!persistence.value("error", std::string{}).empty())
+            std::cerr << "shellstead-muxd: final layout persistence failed: " << persistence.at("error").get<std::string>() << '\n';
+        state.reset(); return 0;
     } catch (const std::exception& error) { std::cerr << "shellstead-muxd: " << error.what() << '\n'; return 1; }
 }

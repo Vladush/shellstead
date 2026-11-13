@@ -15,17 +15,17 @@ inline std::runtime_error error(const char* operation) {
 }
 inline std::wstring wide(const std::string& input) {
     if (input.empty()) return {};
-    int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), nullptr, 0);
-    if (!size) throw error("UTF-8 conversion");
-    std::wstring result(size, L'\0');
+    const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), nullptr, 0);
+    if (size <= 0) throw error("UTF-8 conversion");
+    std::wstring result(static_cast<std::size_t>(size), L'\0');
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), result.data(), size);
     return result;
 }
 inline std::string utf8(const std::wstring& input) {
     if (input.empty()) return {};
-    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), nullptr, 0, nullptr, nullptr);
-    if (!size) throw error("UTF-16 conversion");
-    std::string result(size, '\0');
+    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), nullptr, 0, nullptr, nullptr);
+    if (size <= 0) throw error("UTF-16 conversion");
+    std::string result(static_cast<std::size_t>(size), '\0');
     WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, input.data(), static_cast<int>(input.size()), result.data(), size, nullptr, nullptr);
     return result;
 }
@@ -46,13 +46,13 @@ private: HANDLE h_;
 class PrivateSecurity {
 public:
     PrivateSecurity() {
-        HANDLE raw; if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) throw error("OpenProcessToken");
+        HANDLE raw = nullptr; if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) throw error("OpenProcessToken");
         Handle token(raw); DWORD size = 0;
         GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
         std::vector<unsigned char> buffer(size);
         if (!GetTokenInformation(token.get(), TokenUser, buffer.data(), size, &size)) throw error("GetTokenInformation");
         LPWSTR sid = nullptr;
-        if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &sid)) throw error("ConvertSidToStringSid");
+        if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &sid)) throw error("ConvertSidToStringSid"); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         std::wstring sddl = L"D:P(A;;GA;;;" + std::wstring(sid) + L")";
         LocalFree(sid);
         if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor_, nullptr))
@@ -60,6 +60,10 @@ public:
         attributes_ = {sizeof(SECURITY_ATTRIBUTES), descriptor_, FALSE};
     }
     ~PrivateSecurity() { LocalFree(descriptor_); }
+    PrivateSecurity(const PrivateSecurity&) = delete;
+    PrivateSecurity& operator=(const PrivateSecurity&) = delete;
+    PrivateSecurity(PrivateSecurity&&) = delete;
+    PrivateSecurity& operator=(PrivateSecurity&&) = delete;
     SECURITY_ATTRIBUTES* get() { return &attributes_; }
 private:
     PSECURITY_DESCRIPTOR descriptor_ = nullptr;

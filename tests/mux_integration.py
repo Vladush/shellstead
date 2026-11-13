@@ -94,7 +94,7 @@ class Host:
 
 
 def run(opts):
-    with tempfile.TemporaryDirectory(prefix='agx-mux-') as d:
+    with tempfile.TemporaryDirectory(prefix='shellstead-mux-') as d:
         host = Host(opts.daemon, opts.cli, d, opts.tcp_only)
         children = []
         try:
@@ -102,14 +102,11 @@ def run(opts):
             anchor = host.command('events','read')['result']['events']
             host.command('session','type','echo mux_ready\n')
             eventually(lambda: re.search(r'(?m)^mux_ready\s*$', host.text()))
-            # Both wire extension spellings reach the same daemon.
-            legacy_viewer = host.rpc('agterm-x.attach')
-            host.rpc('agterm-x.detach', target=legacy_viewer['client'])
             if os.name != 'nt':
-                checks = ' && '.join('[ -n "$SHELLSTEAD_'+k+'" ] && [ "$SHELLSTEAD_'+k+'" = "$AGTERM_'+k+'" ]'
+                checks = ' && '.join('[ -n "$SHELLSTEAD_'+k+'" ]'
                     for k in ('SOCKET','SESSION_ID','PANE_ID','TOKEN_FILE'))
-                host.command('session','type',checks+" && printf 'ALIASES_%s\\n' OK\n")
-                eventually(lambda: re.search(r'(?m)^ALIASES_OK\s*$', host.text()))
+                host.command('session','type',checks+" && printf 'ENV_%s\\n' OK\n")
+                eventually(lambda: re.search(r'(?m)^ENV_OK\s*$', host.text()))
             viewer = host.rpc('shellstead.attach')
             client = viewer['client']
             def snapshot(frames=()):
@@ -207,7 +204,11 @@ def run(opts):
             host.command('session','select','--target',sid)
             events=host.command('events','read','--run',anchor['run'],'--after',str(anchor['next']))['result']['events']
             again=host.command('events','read','--run',anchor['run'],'--after',str(anchor['next']))['result']['events']
-            assert events==again and any(e['kind']=='status' for e in events['items'])
+            # A coalesced tree event can arrive between independent reads.
+            # Already-published events remain immutable for either reader.
+            assert events['run']==again['run'] and events['next']<=again['next']
+            assert again['items'][:len(events['items'])]==events['items']
+            assert any(e['kind']=='status' for e in events['items'])
             # Explicit session IDs route across windows; Quick Terminal is presented in one window.
             second=host.rpc('window.new')['id']
             second_view=host.rpc('shellstead.attach',{'window':second})['client']

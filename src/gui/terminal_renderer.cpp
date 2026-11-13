@@ -1,12 +1,18 @@
 #include "terminal_item.hpp"
+#include "frame_runs.hpp"
+#include "glyph_atlas.hpp"
 #include <rhi/qrhi.h>
 #include <QFile>
 #include <QFontDatabase>
-#include <QFontMetrics>
-#include <QPainter>
 #include <QQuickWindow>
+#include <QVarLengthArray>
+#include <QtMath>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace {
 struct Vertex { float x, y, u, v, r, g, b, a, br, bg, bb, ba; };
@@ -14,10 +20,15 @@ QShader shader(const char* path) {
     QFile file(QString::fromUtf8(path));
     if (!file.open(QIODevice::ReadOnly)) qFatal("Cannot read terminal shader");
     auto result = QShader::fromSerialized(file.readAll());
-    if (!result.isValid()) qFatal("Invalid terminal shader"); return result;
+    if (!result.isValid()) qFatal("Invalid terminal shader");
+    return result;
 }
-std::array<float, 4> color(uint rgb, float alpha = 1.f) {
-    return {float((rgb >> 16) & 255) / 255.f, float((rgb >> 8) & 255) / 255.f, float(rgb & 255) / 255.f, alpha};
+std::array<float, 4> color(std::uint32_t rgb, float alpha = 1.f) {
+    return {
+        static_cast<float>((rgb >> 16) & 255U) / 255.f,
+        static_cast<float>((rgb >> 8) & 255U) / 255.f,
+        static_cast<float>(rgb & 255U) / 255.f,
+        alpha};
 }
 class TerminalRenderer final : public QQuickRhiItemRenderer {
     QRhi* owner_ = nullptr;
@@ -26,159 +37,397 @@ class TerminalRenderer final : public QQuickRhiItemRenderer {
     std::unique_ptr<QRhiSampler> sampler_;
     std::unique_ptr<QRhiShaderResourceBindings> bindings_;
     std::unique_ptr<QRhiGraphicsPipeline> pipeline_;
-    QImage atlas_;
-    QHash<QString, QRect> glyphs_;
+    GlyphAtlas atlas_;
     QFont font_;
-    QSize cell_{9, 19}, tile_;
+    QSize cell_{9, 19};
     QSizeF size_;
-    double dpr_ = 1;
+    double dpr_ = 1.0;
     QVariantMap frame_;
-    QPair<int,int> selection_{-1,-1};
+    QPair<int, int> selection_{-1, -1};
     QVariantList rows_;
     std::vector<std::vector<Vertex>> rowVertices_;
     std::vector<bool> dirty_;
-    bool atlasDirty_ = true, rebuild_ = true, cursorOn_ = true, viewOnly_ = false;
-    int cols_ = 0, rowCount_ = 0, allocated_ = 0, glyphCount_ = 0;
-    static constexpr int atlasSize = 2048;
-    int stride() const { return cols_ * 18 * int(sizeof(Vertex)); }
+    bool rebuild_ = true;
+    bool cursorOn_ = true;
+    bool viewOnly_ = false;
+    bool touchedVisibleForFrame_ = false;
+    int fontSize_ = 14;
+    int cols_ = 0;
+    int rowCount_ = 0;
+    int allocated_ = 0;
+    std::uint32_t defaultFg_ = 0xE4E9F2U;
+    std::uint32_t defaultBg_ = 0x10151EU;
+    std::uint64_t frameCounter_ = 0;
+    static constexpr int atlasSize = GlyphAtlas::defaultAtlasSize;
+
+    [[nodiscard]] int stride() const noexcept { return cols_ * 18 * static_cast<int>(sizeof(Vertex)); }
+
     void resetAtlas() {
-        atlas_ = QImage(atlasSize, atlasSize, QImage::Format_RGBA8888); atlas_.fill(Qt::transparent);
-        atlas_.setPixelColor(0, 0, Qt::white);
-        glyphs_.clear(); glyphCount_ = 1;
-        tile_ = {qMax(4, qCeil(cell_.width() * 2 * dpr_) + 2), qMax(4, qCeil(cell_.height() * dpr_) + 2)};
-        font_ = QFontDatabase::systemFont(QFontDatabase::FixedFont); font_.setPixelSize(qRound(14 * dpr_));
-        atlasDirty_ = rebuild_ = true;
+        const QSize tile(qMax(4, qCeil(static_cast<double>(cell_.width()) * 2.0 * dpr_) + 2),
+                         qMax(4, qCeil(static_cast<double>(cell_.height()) * dpr_) + 2));
+        font_ = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        font_.setPixelSize(qRound(static_cast<double>(fontSize_) * dpr_));
+        atlas_.reset(atlasSize, tile, font_);
+        rebuild_ = true;
     }
-    QRect glyph(const QString& text, int flags) {
-        const auto key = QString::number(flags & 3) + ':' + text;
-        auto found = glyphs_.find(key); if (found != glyphs_.end()) return *found;
-        const int perRow = atlasSize / tile_.width();
-        if ((glyphCount_ / perRow + 1) * tile_.height() > atlasSize) {
-            const auto fallback = glyphs_.value("0:\ufffd"); return fallback;
+
+    void touchVisibleGlyphs() {
+        if (touchedVisibleForFrame_) return;
+        touchedVisibleForFrame_ = true;
+        const auto limit = static_cast<qsizetype>(rowCount_);
+        for (qsizetype r = 0; r < limit && r < rows_.size(); ++r) {
+            shellstead::gui::visitFrameRow(
+                rows_[r].toMap(), cols_, defaultFg_, defaultBg_,
+                [this](const shellstead::gui::RowTextCell& cell) {
+                    if (cell.wide == 2 || cell.wide == 3) return;
+                    if (cell.asciiRun) {
+                        for (int i = 0; i < cell.span; ++i) {
+                            const QChar ch = cell.text.at(i);
+                            if (ch != QLatin1Char(' ')) {
+                                atlas_.touch(QString(ch), cell.flags, frameCounter_);
+                            }
+                        }
+                        return;
+                    }
+                    if (!cell.text.isEmpty() && cell.text != QLatin1Char(' ')) {
+                        atlas_.touch(cell.text, cell.flags, frameCounter_);
+                    }
+                },
+                [this](int, int, const QString& cellText, std::uint32_t, std::uint32_t, int flags, int wide) {
+                    if (wide == 2 || wide == 3 || cellText.isEmpty() || cellText == QLatin1Char(' ')) return;
+                    atlas_.touch(cellText, flags, frameCounter_);
+                });
         }
-        QRect rect((glyphCount_ % perRow) * tile_.width(), (glyphCount_ / perRow) * tile_.height(), tile_.width(), tile_.height()); ++glyphCount_;
-        QPainter painter(&atlas_); auto font = font_; font.setBold(flags & 1); font.setItalic(flags & 2);
-        painter.setFont(font); painter.setPen(Qt::white); painter.setClipRect(rect);
-        painter.setRenderHint(QPainter::TextAntialiasing);
-        painter.drawText(QPointF(rect.x() + 1, rect.y() + 1 + QFontMetricsF(font).ascent()), text);
-        painter.end(); glyphs_.insert(key, rect); atlasDirty_ = true; return rect;
     }
-    void quad(std::vector<Vertex>& out, QRectF rect, QRectF uv, std::array<float,4> fg, std::array<float,4> bg) {
-        const float x = rect.x(), y = rect.y(), right = rect.right(), bottom = rect.bottom();
-        const float u = uv.x(), v = uv.y(), ur = uv.right(), vb = uv.bottom();
+
+    QRect acquireGlyph(const QString& text, int flags) {
+        if (const QRect hit = atlas_.lookup(text, flags, frameCounter_); !hit.isNull()) {
+            return hit;
+        }
+        if (atlas_.needsPreEvictionTouch()) {
+            touchVisibleGlyphs();
+        }
+        return atlas_.acquire(text, flags, frameCounter_);
+    }
+
+    static void quad(std::vector<Vertex>& out, QRectF rect, QRectF uv,
+                     std::array<float, 4> fg, std::array<float, 4> bg) {
+        const auto x = static_cast<float>(rect.x());
+        const auto y = static_cast<float>(rect.y());
+        const auto right = static_cast<float>(rect.right());
+        const auto bottom = static_cast<float>(rect.bottom());
+        const auto u = static_cast<float>(uv.x());
+        const auto v = static_cast<float>(uv.y());
+        const auto ur = static_cast<float>(uv.right());
+        const auto vb = static_cast<float>(uv.bottom());
         auto vertex = [&](float px, float py, float tx, float ty) {
-            out.push_back({px, py, tx, ty, fg[0],fg[1],fg[2],fg[3],bg[0],bg[1],bg[2],bg[3]});
+            out.push_back({px, py, tx, ty, fg[0], fg[1], fg[2], fg[3], bg[0], bg[1], bg[2], bg[3]});
         };
-        vertex(x,y,u,v); vertex(right,y,ur,v); vertex(x,bottom,u,vb);
-        vertex(x,bottom,u,vb); vertex(right,y,ur,v); vertex(right,bottom,ur,vb);
+        vertex(x, y, u, v);
+        vertex(right, y, ur, v);
+        vertex(x, bottom, u, vb);
+        vertex(x, bottom, u, vb);
+        vertex(right, y, ur, v);
+        vertex(right, bottom, ur, vb);
     }
-    void solid(std::vector<Vertex>& out, QRectF rect, std::array<float,4> value) {
-        quad(out, rect, QRectF(.5 / atlasSize, .5 / atlasSize, 0, 0), value, value);
+
+    static void solid(std::vector<Vertex>& out, QRectF rect, std::array<float, 4> value) {
+        const double uvHalf = 0.5 / atlasSize;
+        quad(out, rect, QRectF(uvHalf, uvHalf, 0.0, 0.0), value, value);
     }
-    void buildRow(int y) {
-        auto& out = rowVertices_[y]; out.clear();
-        auto cells = rows_.value(y).toMap().value("cells").toList();
-        for (int x = 0; x < cells.size() && x < cols_; ++x) {
-            auto value = cells[x].toList(); if (value.size() < 5) continue;
-            auto text = value[0].toString(); const int flags = value[3].toInt(), wide = value[4].toInt();
-            if (wide == 2) continue;
-            auto fg = color(value[1].toUInt()), bg = color(value[2].toUInt());
-            if (selection_.first >= 0 && y * cols_ + x >= selection_.first && y * cols_ + x <= selection_.second) std::swap(fg,bg);
-            if (flags & 16) for (int channel = 0; channel < 3; ++channel) fg[channel] = (fg[channel] + bg[channel]) * .5f;
-            const int width = wide == 1 ? 2 : 1;
-            QRectF rect(x * cell_.width(), y * cell_.height(), width * cell_.width(), cell_.height());
-            if (text.isEmpty() || wide == 3) solid(out, rect, bg);
-            else {
-                const auto tile = glyph(text, flags);
-                QRectF uv((tile.x() + 1.) / atlasSize, (tile.y() + 1.) / atlasSize,
-                    width * cell_.width() * dpr_ / atlasSize, cell_.height() * dpr_ / atlasSize);
-                quad(out, rect, uv, fg, bg);
+
+    [[nodiscard]] std::pair<std::array<float, 4>, std::array<float, 4>> resolvedColors(
+        std::uint32_t fgRgb, std::uint32_t bgRgb, int flags, bool selected) const {
+        auto fg = color(fgRgb);
+        auto bg = color(bgRgb);
+        if (selected) std::swap(fg, bg);
+        if ((flags & 16) != 0) {
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                fg.at(channel) = (fg.at(channel) + bg.at(channel)) * 0.5f;
             }
-            if (flags & 4) solid(out, QRectF(rect.x(), rect.bottom() - 2, rect.width(), 1), fg);
-            if (flags & 8) solid(out, QRectF(rect.x(), rect.y() + rect.height() * .55, rect.width(), 1), fg);
         }
+        return {fg, bg};
     }
+
+    template <typename EmitFn>
+    void splitBySelection(int y, int x, int count, EmitFn onSlice) const {
+        if (count <= 0) return;
+        const int rowBase = y * cols_;
+        const int runStart = rowBase + x;
+        const int runEnd = runStart + count;
+        if (selection_.first < 0 || selection_.second < runStart || selection_.first >= runEnd) {
+            onSlice(x, count, false);
+            return;
+        }
+        const int selLo = qMax(runStart, selection_.first);
+        const int selHi = qMin(runEnd, selection_.second + 1);
+        if (runStart < selLo) onSlice(x, selLo - runStart, false);
+        if (selLo < selHi) onSlice(x + (selLo - runStart), selHi - selLo, true);
+        if (selHi < runEnd) onSlice(x + (selHi - runStart), runEnd - selHi, false);
+    }
+
+    void emitSolidSpan(std::vector<Vertex>& out, int y, int x, int count,
+                       std::uint32_t fgRgb, std::uint32_t bgRgb, int flags) const {
+        splitBySelection(y, x, count, [&](int sx, int scount, bool selected) {
+            const auto [fg, bg] = resolvedColors(fgRgb, bgRgb, flags, selected);
+            const QRectF rect(sx * cell_.width(), y * cell_.height(),
+                              scount * cell_.width(), cell_.height());
+            solid(out, rect, bg);
+            if ((flags & 4) != 0) solid(out, QRectF(rect.x(), rect.bottom() - 2.0, rect.width(), 1.0), fg);
+            if ((flags & 8) != 0) solid(out, QRectF(rect.x(), rect.y() + rect.height() * 0.55, rect.width(), 1.0), fg);
+        });
+    }
+
+    void emitGlyphCell(std::vector<Vertex>& out, int y, int x, int width, const QString& text,
+                       std::uint32_t fgRgb, std::uint32_t bgRgb, int flags) {
+        const bool selected = selection_.first >= 0
+            && (y * cols_ + x) >= selection_.first
+            && (y * cols_ + x) <= selection_.second;
+        const auto [fg, bg] = resolvedColors(fgRgb, bgRgb, flags, selected);
+        const QRectF rect(x * cell_.width(), y * cell_.height(),
+                          width * cell_.width(), cell_.height());
+        const QRect tile = acquireGlyph(text, flags);
+        const QRectF uv(
+            (static_cast<double>(tile.x()) + 1.0) / atlasSize,
+            (static_cast<double>(tile.y()) + 1.0) / atlasSize,
+            static_cast<double>(width * cell_.width()) * dpr_ / atlasSize,
+            static_cast<double>(cell_.height()) * dpr_ / atlasSize);
+        quad(out, rect, uv, fg, bg);
+        if ((flags & 4) != 0) solid(out, QRectF(rect.x(), rect.bottom() - 2.0, rect.width(), 1.0), fg);
+        if ((flags & 8) != 0) solid(out, QRectF(rect.x(), rect.y() + rect.height() * 0.55, rect.width(), 1.0), fg);
+    }
+
+    void buildRow(int y) {
+        auto& out = rowVertices_[static_cast<std::size_t>(y)];
+        out.clear();
+        const QVariantMap rowMap = rows_.value(y).toMap();
+        shellstead::gui::visitFrameRow(
+            rowMap, cols_, defaultFg_, defaultBg_,
+            [&](const shellstead::gui::RowTextCell& cell) {
+                if (cell.wide == 2) return;
+                if (cell.asciiRun) {
+                    int i = 0;
+                    while (i < cell.span) {
+                        if (cell.text.at(i) == QLatin1Char(' ')) {
+                            int end = i + 1;
+                            while (end < cell.span && cell.text.at(end) == QLatin1Char(' ')) ++end;
+                            emitSolidSpan(out, y, cell.col + i, end - i, cell.fg, cell.bg, cell.flags);
+                            i = end;
+                        } else {
+                            emitGlyphCell(out, y, cell.col + i, 1, QString(cell.text.at(i)),
+                                          cell.fg, cell.bg, cell.flags);
+                            ++i;
+                        }
+                    }
+                    return;
+                }
+                const int width = (cell.wide == 1) ? 2 : 1;
+                if (cell.text.isEmpty() || cell.text == QLatin1Char(' ') || cell.wide == 3) {
+                    emitSolidSpan(out, y, cell.col, width, cell.fg, cell.bg, cell.flags);
+                } else {
+                    emitGlyphCell(out, y, cell.col, width, cell.text, cell.fg, cell.bg, cell.flags);
+                }
+            },
+            [&](int x, int count, const QString&, std::uint32_t fgRgb, std::uint32_t bgRgb, int flags, int wide) {
+                if (wide == 2) return;
+                emitSolidSpan(out, y, x, count, fgRgb, bgRgb, flags);
+            });
+    }
+
 protected:
     void synchronize(QQuickRhiItem* item) override {
-        auto terminal = static_cast<TerminalItem*>(item);
+        auto* terminal = qobject_cast<TerminalItem*>(item);
+        if (!terminal) return;
         auto frame = terminal->frame();
-        if (selection_ != terminal->selection()) { selection_ = terminal->selection(); rebuild_ = true; }
-        const auto dpr = item->window() ? item->window()->devicePixelRatio() : 1.;
-        if (dpr != dpr_ || cell_ != terminal->cellSize() || atlas_.isNull()) {
-            dpr_ = dpr; cell_ = terminal->cellSize(); resetAtlas();
+        if (selection_ != terminal->selection()) {
+            selection_ = terminal->selection();
+            rebuild_ = true;
         }
-        size_ = item->size(); cursorOn_ = terminal->cursorOn(); viewOnly_ = terminal->viewOnly();
-        const int cols = frame.value("cols").toInt(), rows = frame.value("rows").toInt();
+        const double dpr = item->window() ? item->window()->devicePixelRatio() : 1.0;
+        if (fontSize_ != terminal->fontSize() || dpr != dpr_ || cell_ != terminal->cellSize() || atlas_.isNull()) {
+            fontSize_ = terminal->fontSize();
+            dpr_ = dpr;
+            cell_ = terminal->cellSize();
+            resetAtlas();
+        }
+        size_ = item->size();
+        cursorOn_ = terminal->cursorOn();
+        viewOnly_ = terminal->viewOnly();
+
+        const auto fgIt = frame.constFind(QStringLiteral("defaultFg"));
+        const std::uint32_t newDefaultFg = (fgIt != frame.constEnd()) ? fgIt->toUInt() : defaultFg_;
+        const auto bgIt = frame.constFind(QStringLiteral("defaultBg"));
+        const std::uint32_t newDefaultBg = (bgIt != frame.constEnd()) ? bgIt->toUInt() : defaultBg_;
+        if (newDefaultFg != defaultFg_ || newDefaultBg != defaultBg_) {
+            defaultFg_ = newDefaultFg;
+            defaultBg_ = newDefaultBg;
+            rebuild_ = true;
+        }
+
+        const int cols = qMax(0, frame.value(QStringLiteral("cols")).toInt());
+        const int rows = qMax(0, frame.value(QStringLiteral("rows")).toInt());
         if (cols != cols_ || rows != rowCount_) {
-            cols_ = cols; rowCount_ = rows; rowVertices_.resize(rows); dirty_.assign(rows, true); rebuild_ = true;
+            cols_ = cols;
+            rowCount_ = rows;
+            rowVertices_.resize(static_cast<std::size_t>(rows));
+            dirty_.assign(static_cast<std::size_t>(rows), true);
+            rebuild_ = true;
         }
-        auto lines = frame.value("lines").toList();
-        for (int y = 0; y < rows; ++y) if (rebuild_ || rows_.value(y) != lines.value(y)) dirty_[y] = true;
-        rows_ = std::move(lines); frame_ = std::move(frame);
+        auto lines = frame.value(QStringLiteral("lines")).toList();
+        for (int y = 0; y < rows; ++y) {
+            if (rebuild_ || rows_.value(y) != lines.value(y)) {
+                dirty_[static_cast<std::size_t>(y)] = true;
+            }
+        }
+        rows_ = std::move(lines);
+        frame_ = std::move(frame);
     }
+
     void initialize(QRhiCommandBuffer*) override {
         if (owner_ == rhi() && pipeline_) return;
-        pipeline_.reset(); bindings_.reset(); sampler_.reset(); texture_.reset(); uniform_.reset(); vertices_.reset(); cursorBuffer_.reset();
-        owner_ = rhi(); allocated_ = 0; resetAtlas(); glyph(QString(QChar(0xfffd)), 0);
+        pipeline_.reset();
+        bindings_.reset();
+        sampler_.reset();
+        texture_.reset();
+        uniform_.reset();
+        vertices_.reset();
+        cursorBuffer_.reset();
+        owner_ = rhi();
+        allocated_ = 0;
+        resetAtlas();
         uniform_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 64));
-        cursorBuffer_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, 6 * sizeof(Vertex)));
+        cursorBuffer_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, 6 * static_cast<int>(sizeof(Vertex))));
         texture_.reset(rhi()->newTexture(QRhiTexture::RGBA8, QSize(atlasSize, atlasSize)));
-        sampler_.reset(rhi()->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None, QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
-        if (!uniform_->create() || !cursorBuffer_->create() || !texture_->create() || !sampler_->create()) qFatal("RHI resource allocation failed");
+        sampler_.reset(rhi()->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+                                         QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+        if (!uniform_->create() || !cursorBuffer_->create() || !texture_->create() || !sampler_->create()) {
+            qFatal("RHI resource allocation failed");
+        }
         bindings_.reset(rhi()->newShaderResourceBindings());
-        bindings_->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, uniform_.get()),
+        bindings_->setBindings({
+            QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, uniform_.get()),
             QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, texture_.get(), sampler_.get())});
         if (!bindings_->create()) qFatal("RHI bindings failed");
         pipeline_.reset(rhi()->newGraphicsPipeline());
-        pipeline_->setShaderStages({{QRhiShaderStage::Vertex, shader(":/shaders/terminal.vert.qsb")}, {QRhiShaderStage::Fragment, shader(":/shaders/terminal.frag.qsb")}});
-        QRhiVertexInputLayout layout; layout.setBindings({{sizeof(Vertex)}});
-        layout.setAttributes({{0,0,QRhiVertexInputAttribute::Float2,0}, {0,1,QRhiVertexInputAttribute::Float2,8},
-            {0,2,QRhiVertexInputAttribute::Float4,16}, {0,3,QRhiVertexInputAttribute::Float4,32}});
-        pipeline_->setVertexInputLayout(layout); pipeline_->setShaderResourceBindings(bindings_.get());
-        pipeline_->setRenderPassDescriptor(renderTarget()->renderPassDescriptor()); pipeline_->setSampleCount(renderTarget()->sampleCount());
-        QRhiGraphicsPipeline::TargetBlend blend; blend.enable = true;
-        blend.srcColor = QRhiGraphicsPipeline::SrcAlpha; blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+        pipeline_->setShaderStages({
+            {QRhiShaderStage::Vertex, shader(":/shaders/terminal.vert.qsb")},
+            {QRhiShaderStage::Fragment, shader(":/shaders/terminal.frag.qsb")}});
+        QRhiVertexInputLayout layout;
+        layout.setBindings({{sizeof(Vertex)}});
+        layout.setAttributes({
+            {0, 0, QRhiVertexInputAttribute::Float2, 0},
+            {0, 1, QRhiVertexInputAttribute::Float2, 8},
+            {0, 2, QRhiVertexInputAttribute::Float4, 16},
+            {0, 3, QRhiVertexInputAttribute::Float4, 32}});
+        pipeline_->setVertexInputLayout(layout);
+        pipeline_->setShaderResourceBindings(bindings_.get());
+        pipeline_->setRenderPassDescriptor(renderTarget()->renderPassDescriptor());
+        pipeline_->setSampleCount(renderTarget()->sampleCount());
+        QRhiGraphicsPipeline::TargetBlend blend;
+        blend.enable = true;
+        blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+        blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
         pipeline_->setTargetBlends({blend});
         if (!pipeline_->create()) qFatal("RHI terminal pipeline failed");
     }
+
     void render(QRhiCommandBuffer* cb) override {
-        auto updates = rhi()->nextResourceUpdateBatch();
+        ++frameCounter_;
+        touchedVisibleForFrame_ = false;
+        auto* updates = rhi()->nextResourceUpdateBatch();
         const int bytes = rowCount_ * stride();
         if (bytes > allocated_) {
-            vertices_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, bytes));
-            if (!vertices_->create()) qFatal("RHI terminal vertex buffer failed"); allocated_ = bytes; rebuild_ = true;
+            vertices_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, static_cast<quint32>(bytes)));
+            if (!vertices_->create()) qFatal("RHI terminal vertex buffer failed");
+            allocated_ = bytes;
+            rebuild_ = true;
         }
-        for (int y = 0; y < rowCount_; ++y) if (rebuild_ || dirty_[y]) {
-            buildRow(y); auto& row = rowVertices_[y];
-            if (!row.empty()) updates->updateDynamicBuffer(vertices_.get(), y * stride(), int(row.size() * sizeof(Vertex)), row.data());
-            dirty_[y] = false;
+        for (int y = 0; y < rowCount_; ++y) {
+            const auto rowIdx = static_cast<std::size_t>(y);
+            if (rebuild_ || dirty_[rowIdx]) {
+                buildRow(y);
+                auto& row = rowVertices_[rowIdx];
+                if (!row.empty()) {
+                    const int rowBytes = qMin(stride(), static_cast<int>(row.size() * sizeof(Vertex)));
+                    updates->updateDynamicBuffer(vertices_.get(), static_cast<quint32>(y * stride()),
+                                                 static_cast<quint32>(rowBytes), row.data());
+                }
+                dirty_[rowIdx] = false;
+            }
         }
         rebuild_ = false;
-        if (atlasDirty_) { updates->uploadTexture(texture_.get(), atlas_); atlasDirty_ = false; }
+
+        if (atlas_.fullDirty()) {
+            updates->uploadTexture(texture_.get(), atlas_.image());
+            atlas_.clearDirty();
+        } else if (atlas_.hasPendingUpload()) {
+            const auto& rects = atlas_.dirtyRects();
+            QVarLengthArray<QRhiTextureUploadEntry, 16> entries;
+            entries.reserve(static_cast<qsizetype>(rects.size()));
+            std::vector<QImage> ownedTiles;
+            ownedTiles.reserve(rects.size());
+            for (const QRect& rect : rects) {
+                ownedTiles.push_back(atlas_.image().copy(rect));
+                QRhiTextureSubresourceUploadDescription subDesc(ownedTiles.back());
+                subDesc.setDestinationTopLeft(rect.topLeft());
+                entries.append(QRhiTextureUploadEntry(0, 0, subDesc));
+            }
+            QRhiTextureUploadDescription desc;
+            desc.setEntries(entries.cbegin(), entries.cend());
+            updates->uploadTexture(texture_.get(), desc);
+            atlas_.clearDirty();
+        }
+
         const auto extent = viewOnly_ ? QSizeF(cols_ * cell_.width(), rowCount_ * cell_.height()) : size_;
-        QMatrix4x4 projection; projection.ortho(0.f, float(qMax(1., extent.width())), float(qMax(1., extent.height())), 0.f, -1.f, 1.f);
+        QMatrix4x4 projection;
+        projection.ortho(0.f, static_cast<float>(qMax(1.0, extent.width())),
+                         static_cast<float>(qMax(1.0, extent.height())), 0.f, -1.f, 1.f);
         projection = rhi()->clipSpaceCorrMatrix() * projection;
         updates->updateDynamicBuffer(uniform_.get(), 0, 64, projection.constData());
+
         std::vector<Vertex> cursor;
-        auto data = frame_.value("cursor").toMap();
-        if (data.value("visible").toBool() && (!data.value("blink").toBool() || cursorOn_)) {
-            QRectF rect(data.value("x").toInt() * cell_.width(), data.value("y").toInt() * cell_.height(), cell_.width(), cell_.height());
-            const int style = data.value("style").toInt();
-            if (style == 0) rect.setWidth(2);
-            if (style == 2) { rect.setY(rect.bottom() - 2); rect.setHeight(2); }
-            solid(cursor, rect, color(data.value("color").toUInt(), style == 1 ? .4f : 1.f));
-            updates->updateDynamicBuffer(cursorBuffer_.get(), 0, int(cursor.size() * sizeof(Vertex)), cursor.data());
+        const auto data = frame_.value(QStringLiteral("cursor")).toMap();
+        if (data.value(QStringLiteral("visible")).toBool()
+            && (!data.value(QStringLiteral("blink")).toBool() || cursorOn_)) {
+            QRectF rect(data.value(QStringLiteral("x")).toInt() * cell_.width(),
+                        data.value(QStringLiteral("y")).toInt() * cell_.height(),
+                        cell_.width(), cell_.height());
+            const int style = data.value(QStringLiteral("style")).toInt();
+            if (style == 0) rect.setWidth(2.0);
+            if (style == 2) {
+                rect.setY(rect.bottom() - 2.0);
+                rect.setHeight(2.0);
+            }
+            solid(cursor, rect, color(data.value(QStringLiteral("color")).toUInt(), style == 1 ? 0.4f : 1.f));
+            updates->updateDynamicBuffer(cursorBuffer_.get(), 0,
+                                         static_cast<quint32>(cursor.size() * sizeof(Vertex)), cursor.data());
         }
+
         cb->beginPass(renderTarget(), QColor("#10151e"), {1.f, 0}, updates);
-        cb->setGraphicsPipeline(pipeline_.get()); cb->setShaderResources(bindings_.get());
-        const auto pixels = renderTarget()->pixelSize(); cb->setViewport({0, 0, float(pixels.width()), float(pixels.height())});
-        if (vertices_) for (int y = 0; y < rowCount_; ++y) if (!rowVertices_[y].empty()) {
-            const QRhiCommandBuffer::VertexInput input(vertices_.get(), quint32(y * stride()));
-            cb->setVertexInput(0, 1, &input); cb->draw(int(rowVertices_[y].size()));
+        cb->setGraphicsPipeline(pipeline_.get());
+        cb->setShaderResources(bindings_.get());
+        const auto pixels = renderTarget()->pixelSize();
+        cb->setViewport({0, 0, static_cast<float>(pixels.width()), static_cast<float>(pixels.height())});
+        if (vertices_) {
+            for (int y = 0; y < rowCount_; ++y) {
+                const auto rowIdx = static_cast<std::size_t>(y);
+                if (!rowVertices_[rowIdx].empty()) {
+                    const int maxVerts = stride() / static_cast<int>(sizeof(Vertex));
+                    const auto vertCount = static_cast<quint32>(
+                        qMin(static_cast<std::size_t>(maxVerts), rowVertices_[rowIdx].size()));
+                    const QRhiCommandBuffer::VertexInput input(vertices_.get(), static_cast<quint32>(y * stride()));
+                    cb->setVertexInput(0, 1, &input);
+                    cb->draw(vertCount);
+                }
+            }
         }
-        if (!cursor.empty()) { const QRhiCommandBuffer::VertexInput input(cursorBuffer_.get(), 0); cb->setVertexInput(0, 1, &input); cb->draw(6); }
+        if (!cursor.empty()) {
+            const QRhiCommandBuffer::VertexInput input(cursorBuffer_.get(), 0);
+            cb->setVertexInput(0, 1, &input);
+            cb->draw(6);
+        }
         cb->endPass();
     }
 };
-}
-QQuickRhiItemRenderer* TerminalItem::createRenderer() { return new TerminalRenderer; }
+} // namespace
+QQuickRhiItemRenderer* TerminalItem::createRenderer() { return new TerminalRenderer; } // NOLINT(cppcoreguidelines-owning-memory)

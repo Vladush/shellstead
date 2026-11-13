@@ -3,6 +3,7 @@
 #include "shellstead/protocol.hpp"
 #include "windows_util.hpp"
 #include <algorithm>
+#include <array>
 #include <cwchar>
 
 namespace shellstead {
@@ -39,6 +40,11 @@ PipePair make_pipe(bool host_reads) {
 
 class WindowsPty final : public IPtyProcess {
 public:
+    WindowsPty() = default;
+    WindowsPty(const WindowsPty&) = delete;
+    WindowsPty& operator=(const WindowsPty&) = delete;
+    WindowsPty(WindowsPty&&) = delete;
+    WindowsPty& operator=(WindowsPty&&) = delete;
     ~WindowsPty() override { stop(); }
     void spawn(const SpawnOptions& opts, Output output, Exit exited) override {
         if (pc_ || opts.argv.empty()) throw std::runtime_error("invalid or repeated PTY spawn");
@@ -54,9 +60,17 @@ public:
             SIZE_T bytes = 0;
             InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
             std::vector<unsigned char> buffer(bytes);
-            auto attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
+            auto attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
             if (!InitializeProcThreadAttributeList(attrs, 1, 0, &bytes)) throw win::error("InitializeProcThreadAttributeList");
-            struct AttributesGuard { LPPROC_THREAD_ATTRIBUTE_LIST p; ~AttributesGuard() { DeleteProcThreadAttributeList(p); } } guard{attrs};
+            struct AttributesGuard {
+                LPPROC_THREAD_ATTRIBUTE_LIST p = nullptr;
+                explicit AttributesGuard(LPPROC_THREAD_ATTRIBUTE_LIST value) : p(value) {}
+                AttributesGuard(const AttributesGuard&) = delete;
+                AttributesGuard& operator=(const AttributesGuard&) = delete;
+                AttributesGuard(AttributesGuard&&) = delete;
+                AttributesGuard& operator=(AttributesGuard&&) = delete;
+                ~AttributesGuard() { DeleteProcThreadAttributeList(p); }
+            } guard{attrs};
             if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pc_, sizeof(pc_), nullptr, nullptr))
                 throw win::error("UpdateProcThreadAttribute");
             STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
@@ -65,7 +79,7 @@ public:
             std::map<std::wstring, std::wstring, CaseInsensitive> env;
             auto block = GetEnvironmentStringsW();
             if (!block) throw win::error("GetEnvironmentStrings");
-            for (const wchar_t* p = block; *p; p += std::wcslen(p) + 1) {
+            for (const wchar_t* p = block; *p; p += std::wcslen(p) + 1) { // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
                 std::wstring entry(p); auto eq = entry.find(L'=', entry.front() == L'=' ? 1 : 0);
                 if (eq != std::wstring::npos) env[entry.substr(0, eq)] = entry.substr(eq + 1);
             }
@@ -93,27 +107,27 @@ public:
                 TerminateProcess(process_.get(), 1); throw win::error("AssignProcessToJobObject");
             }
             // Start draining BEFORE the child is resumed and keep draining during resize/close.
-            reader_ = std::thread([this, output = std::move(output)] {
+            reader_ = std::jthread([this, output = std::move(output)] {
                 win::Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
                 if (!event) return;
-                char data[65536];
+                std::array<char, 65536> data{};
                 for (;;) {
                     ResetEvent(event.get()); OVERLAPPED ov{}; ov.hEvent = event.get(); DWORD n = 0;
-                    BOOL ok = ReadFile(out_.get(), data, sizeof(data), &n, &ov);
+                    BOOL ok = ReadFile(out_.get(), data.data(), static_cast<DWORD>(data.size()), &n, &ov);
                     if (!ok && GetLastError() == ERROR_IO_PENDING) {
-                        HANDLE handles[] = {stop_read_.get(), event.get()};
-                        if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) {
+                        std::array<HANDLE, 2> handles{stop_read_.get(), event.get()};
+                        if (WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE) != WAIT_OBJECT_0 + 1) {
                             CancelIoEx(out_.get(), &ov); GetOverlappedResult(out_.get(), &ov, &n, TRUE); break;
                         }
                         ok = GetOverlappedResult(out_.get(), &ov, &n, FALSE);
                     }
                     if (!ok || n == 0) break;
-                    output({data, n});
+                    output({data.data(), n});
                 }
             });
             // ConPTY output need not close when the initial child exits. Observe the process
             // independently; do not wait for pipe EOF to report its exit.
-            waiter_ = std::thread([this, exited = std::move(exited)] {
+            waiter_ = std::jthread([this, exited = std::move(exited)] {
                 if (WaitForSingleObject(process_.get(), INFINITE) == WAIT_OBJECT_0) {
                     DWORD code = 0;
                     if (GetExitCodeProcess(process_.get(), &code) && exited) exited(static_cast<int>(code));
@@ -127,11 +141,12 @@ public:
         win::Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!event) return false;
         while (!bytes.empty()) {
+            if (WaitForSingleObject(stop_write_.get(), 0) == WAIT_OBJECT_0) return false;
             ResetEvent(event.get()); OVERLAPPED ov{}; ov.hEvent = event.get(); DWORD n = 0;
             BOOL ok = WriteFile(in_.get(), bytes.data(), static_cast<DWORD>(std::min<std::size_t>(bytes.size(), 65536)), &n, &ov);
             if (!ok && GetLastError() == ERROR_IO_PENDING) {
-                HANDLE handles[] = {stop_write_.get(), event.get()};
-                if (WaitForMultipleObjects(2, handles, FALSE, 5000) != WAIT_OBJECT_0 + 1) {
+                std::array<HANDLE, 2> handles{stop_write_.get(), event.get()};
+                if (WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, 5000) != WAIT_OBJECT_0 + 1) {
                     CancelIoEx(in_.get(), &ov); GetOverlappedResult(in_.get(), &ov, &n, TRUE); return false;
                 }
                 ok = GetOverlappedResult(in_.get(), &ov, &n, FALSE);
@@ -145,10 +160,13 @@ public:
         if (FAILED(ResizePseudoConsole(pc_, {static_cast<SHORT>(cols), static_cast<SHORT>(rows)})))
             throw std::runtime_error("ResizePseudoConsole failed");
     }
-    void stop() noexcept override {
-        if (!pc_) return;
+    void cancel_io() noexcept override {
         if (stop_write_) SetEvent(stop_write_.get());
         if (in_) CancelIoEx(in_.get(), nullptr);
+    }
+    void stop() noexcept override {
+        if (!pc_) return;
+        cancel_io();
         if (job_) TerminateJobObject(job_.get(), 1);
         // Output reader remains alive: ClosePseudoConsole can synchronously flush output.
         ClosePseudoConsole(pc_); pc_ = nullptr;
@@ -162,7 +180,7 @@ public:
 private:
     HPCON pc_ = nullptr;
     win::Handle in_, out_, process_, job_, stop_read_, stop_write_;
-    std::thread reader_, waiter_;
+    std::jthread reader_, waiter_;
 };
 }
 std::unique_ptr<IPtyProcess> make_pty_process() { return std::make_unique<WindowsPty>(); }

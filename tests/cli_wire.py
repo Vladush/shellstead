@@ -1,4 +1,4 @@
-"""Check CLI request serialization against pinned upstream shapes, independently of our host."""
+"""Check CLI request serialization independently of our host."""
 import argparse
 import json
 import socket
@@ -9,6 +9,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--cli', required=True)
 args = parser.parse_args()
 cases = [
+    (['ask', 'Review?'], {'cmd':'ask.open','args':{'title':'Review?','block':True}}),
     (['tree'], {'cmd': 'tree'}),
     (['workspace', 'new', 'work'], {'cmd':'workspace.new','args':{'name':'work'}}),
     (['session', 'split', 'on', '--axis', 'horizontal'], {'cmd':'session.split','target':'active','args':{'mode':'on','axis':'horizontal'}}),
@@ -43,4 +44,4 @@ for arguments, expected in cases:
         assert not worker.is_alive()
         assert received == [expected], (arguments, received, expected, result.stderr)
         assert result.returncode != 0 and json.loads(result.stdout)['ok'] is False
-print(f'PASS: {len(cases)} upstream-shaped CLI requests and JSON failure exit status')
+print(f'PASS: {len(cases)} CLI request serializations and JSON failure exit status')

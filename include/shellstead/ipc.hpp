@@ -1,13 +1,17 @@
 #pragma once
 #include "shellstead/protocol.hpp"
+#include <cstddef>
 #include <functional>
 #include <future>
 #include <memory>
 #include <optional>
+#include <stop_token>
 
 namespace shellstead {
 // A deferred response keeps this one request/connection open. cancel is invoked
-// when the client disconnects or the server stops, never on the GUI thread.
+// when admission fails, the client disconnects, or the server stops before
+// completion is consumed. It runs at most once, outside transport locks, and
+// must enqueue any expensive cleanup rather than blocking the completion loop.
 struct ControlReply {
     Json response;
     std::shared_future<Json> completion;
@@ -21,19 +25,25 @@ struct ServerOptions {
     std::optional<std::uint16_t> tcp_port; // nullopt: disabled; 0: OS-assigned port
     std::string token_path;
     bool unix_enabled = true; // Explicit TCP-only testing/embedding mode; never an automatic fallback.
+    std::size_t max_deferred_requests = 64; // Shared by every deferred reply type.
 };
 class ControlServer {
 public:
     using Handler = std::function<ControlReply(const Json&)>;
     ControlServer(ServerOptions, Handler);
     ~ControlServer();
+    ControlServer(const ControlServer&) = delete;
+    ControlServer& operator=(const ControlServer&) = delete;
+    ControlServer(ControlServer&&) = delete;
+    ControlServer& operator=(ControlServer&&) = delete;
     void start();
     void stop() noexcept;
     std::uint16_t tcp_port() const;
+    std::size_t deferred_requests() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-// A tcp://127.0.0.1:PORT endpoint is an shellstead extension; upstream is AF_UNIX.
-std::string rpc(const std::string& endpoint, const Json& request, int timeout_seconds = 5);
+// A tcp://127.0.0.1:PORT endpoint is a loopback TCP transport for platforms without AF_UNIX.
+std::string rpc(const std::string& endpoint, const Json& request, int timeout_seconds = 5, std::stop_token cancel = {});
 }

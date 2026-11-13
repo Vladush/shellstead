@@ -8,6 +8,10 @@ class GlobalHotkey : public QObject, public QAbstractNativeEventFilter {
 public:
     GlobalHotkey(std::function<void()> action, QObject* parent = nullptr);
     ~GlobalHotkey() override;
+    GlobalHotkey(const GlobalHotkey&) = delete;
+    GlobalHotkey& operator=(const GlobalHotkey&) = delete;
+    GlobalHotkey(GlobalHotkey&&) = delete;
+    GlobalHotkey& operator=(GlobalHotkey&&) = delete;
     bool nativeEventFilter(const QByteArray&, void*, qintptr*) override;
     bool registered() const { return registered_; }
 private:

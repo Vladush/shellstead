@@ -11,7 +11,7 @@ from mux_integration import eventually
 p=argparse.ArgumentParser();p.add_argument('--app',required=True);p.add_argument('--cli',required=True)
 p.add_argument('--tcp-only',action='store_true');p.add_argument('--output',required=True);a=p.parse_args()
 out=Path(a.output).resolve();out.mkdir(parents=True,exist_ok=True)
-with tempfile.TemporaryDirectory(prefix='agx-launch-') as d:
+with tempfile.TemporaryDirectory(prefix='shellstead-launch-') as d:
     socket=str(Path(d)/'shellstead.sock');token=Path(d)/'shellstead.token';ready=Path(socket+'.ready.json')
     endpoint=None
     def cli(*arguments):
@@ -39,6 +39,23 @@ with tempfile.TemporaryDirectory(prefix='agx-launch-') as d:
                 if os.name!='nt':
                     cli('session','type',"printf 'AUTO=%s PID=%s\\n' \"$AUTO_RESTORE\" \"$$\"\n")
                     eventually(lambda:re.search(r'(?m)^AUTO=alive PID='+pid+r'\s*$',cli('session','text')['text']))
+        # Closing a logical window closes its native viewer and Quick window.
+        second=cli('window','new')['id']
+        viewer=subprocess.Popen([str(Path(a.app).resolve()),'--socket',endpoint,'--window',second,'--no-start',
+                                 *(['--token-file',str(token)] if a.tcp_only else [])],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            def attached():
+                cmd=[str(Path(a.cli).resolve()),'rpc','window.resize','--target',second,'--args','{"width":1000,"height":700}',
+                     '--socket',endpoint,'--json',*(['--token-file',str(token)] if a.tcp_only else [])]
+                return subprocess.run(cmd,capture_output=True,timeout=5).returncode==0
+            eventually(attached)
+            cli('rpc','quick','--args',json.dumps({'window':second,'mode':'on'}))
+            cli('rpc','window.select','--target',second)
+            cli('rpc','window.close','--target',second)
+            assert viewer.wait(timeout=8)==0
+            assert cli('tree')['tree']['workspaces'][0]['sessions'][0]['id']==sid
+        finally:
+            if viewer.poll() is None:viewer.kill();viewer.wait()
         print('PASS: actual GUI auto-launch and reattach preserve the detached daemon and shell')
     finally:
         if endpoint:

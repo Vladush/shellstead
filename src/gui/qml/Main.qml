@@ -135,6 +135,8 @@ ApplicationWindow {
     }
     Dialog {
         id: prompt; objectName: "remotePrompt"; anchors.centerIn: parent; width: Math.min(620, app.width - 60); modal: true
+        focus: true
+        contentHeight: prompt.job && prompt.job.kind === "pick" ? 380 : 160
         closePolicy: Popup.CloseOnEscape
         property var job: controller.dialogs.length ? controller.dialogs[0] : null
         property var config: job ? job.args : ({})
@@ -143,23 +145,34 @@ ApplicationWindow {
         onJobChanged: {
             if (job && job.id !== shownJob) {
                 shownJob = job.id; query.text = job.args.query || ""; input.text = job.args.value || ""; open()
-                if (job.kind === "pick") query.forceActiveFocus(); else if (job.args.input) input.forceActiveFocus()
+                if (job.kind === "pick") query.forceActiveFocus(); else if (job.args.input) input.forceActiveFocus(); else prompt.forceActiveFocus()
             } else if (!job) { shownJob = ""; close() }
         }
         onRejected: if (job) controller.answer(job.id, "", "", true)
         contentItem: ColumnLayout {
+            id: promptLayout
             spacing: 14
             Label { visible: !!prompt.config.message; text: prompt.config.message || ""; wrapMode: Text.Wrap; Layout.fillWidth: true }
             TextField { id: query; objectName: "remoteQuery"; visible: prompt.job && prompt.job.kind === "pick"; placeholderText: "Filter choices…"; Layout.fillWidth: true }
             ScrollView {
-                visible: prompt.job && prompt.job.kind === "pick"; Layout.fillWidth: true; Layout.preferredHeight: 300
+                id: pickScroll
+                visible: prompt.job && prompt.job.kind === "pick"
+                Layout.fillWidth: true
+                Layout.preferredWidth: prompt.width - 40
+                Layout.preferredHeight: 300
+                implicitWidth: prompt.width - 40
+                implicitHeight: visible ? 300 : 0
+                contentWidth: availableWidth
+                contentHeight: pickColumn.height
                 Column {
-                    width: parent.width
+                    id: pickColumn
+                    width: pickScroll.availableWidth > 0 ? pickScroll.availableWidth : (prompt.width - 40)
+                    height: childrenRect.height
                     Repeater {
                         model: prompt.config.items || []
                         delegate: ItemDelegate {
                             required property var modelData
-                            width: parent.width
+                            width: parent ? parent.width : (prompt.width - 40)
                             visible: {
                                 const needle = query.text.toLowerCase(), hay = modelData.label.toLowerCase()
                                 let j = 0; for (let i = 0; i < hay.length && j < needle.length; ++i) if (hay[i] === needle[j]) ++j
@@ -175,6 +188,7 @@ ApplicationWindow {
             }
             ScrollView {
                 visible: !!prompt.config.input; Layout.fillWidth: true; Layout.preferredHeight: prompt.config.input === "multiline" ? 140 : 55
+                implicitHeight: visible ? (prompt.config.input === "multiline" ? 140 : 55) : 0
                 TextArea { id: input; objectName: "remoteInput"; placeholderText: prompt.config.placeholder || ""; wrapMode: TextEdit.Wrap }
             }
             RowLayout {

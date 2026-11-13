@@ -33,6 +33,7 @@ Item {
         handle: Rectangle { implicitWidth: 5; implicitHeight: 5; color: SplitHandle.pressed ? "#69d5ad" : "#303a49" }
         TerminalSurface {
             id: primary; objectName: root.viewOnly ? "previewTerminal" : "primaryTerminal"
+            fontSize: controller.ui.fontSize || 14
             bridge: controller
             paneId: root.session.scratch ? root.surface("scratch") : root.surface("primary")
             viewOnly: root.viewOnly
@@ -45,6 +46,7 @@ Item {
         TerminalSurface {
             id: secondary; objectName: root.viewOnly ? "previewSplit" : "splitTerminal"
             visible: !!root.session.split && !root.session.scratch
+            fontSize: controller.ui.fontSize || 14
             bridge: controller
             paneId: visible ? root.surface("right") : ""
             viewOnly: root.viewOnly
@@ -57,6 +59,14 @@ Item {
             if (Math.abs(ratio - (root.session.splitRatio || 0.5)) > 0.01)
                 controller.command("session.resize", {splitRatio: ratio}, root.session.id)
         }
+    }
+    Rectangle {
+        anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 12; z: 4
+        visible: !!root.session.hud && !!root.session.hud.open
+        width: Math.min(root.width - 24, hudLabel.implicitWidth + 24); height: hudLabel.implicitHeight + 20
+        color: "#263244"; radius: 6
+        Label { id: hudLabel; objectName: root.viewOnly ? "previewSessionHud" : "sessionHud"; anchors.fill: parent; anchors.margins: 10; text: root.session.hud ? root.session.hud.text : "";
+            textFormat: Text.PlainText; wrapMode: Text.Wrap; color: "#e4e9f2" }
     }
     Repeater {
         model: root.session.overlays || []
@@ -75,9 +85,33 @@ Item {
                 height: parent.height * modelData.sizePercent / 100
                 color: "#151c27"; border.color: "#6ed6b0"; border.width: 1; radius: 4
                 TerminalSurface {
+                    visible: !modelData.format || modelData.format === "command"
                     anchors.fill: parent; anchors.margins: 5
+                    fontSize: controller.ui.fontSize || 14
                     bridge: controller; paneId: modelData.paneID; viewOnly: root.viewOnly
-                    Component.onCompleted: if (!viewOnly) forceActiveFocus()
+                    Component.onCompleted: if (!viewOnly && visible) forceActiveFocus()
+                }
+                ScrollView {
+                    anchors.fill: parent; anchors.margins: 10
+                    visible: ["text", "markdown"].indexOf(modelData.format) >= 0
+                    TextArea {
+                        objectName: root.viewOnly ? "previewOverlayText" : "overlayText"
+                        readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
+                        textFormat: modelData.format === "markdown" ? TextEdit.MarkdownText : TextEdit.PlainText
+                        text: modelData.content || ""; color: "#e4e9f2"; font.pixelSize: controller.ui.fontSize || 14
+                    }
+                }
+                Image {
+                    objectName: root.viewOnly ? "previewOverlayImage" : "overlayImage"
+                    anchors.fill: parent; anchors.margins: 10; visible: modelData.format === "image"
+                    source: visible ? controller.fileUrl(modelData.content) : ""
+                    fillMode: Image.PreserveAspectFit; asynchronous: true
+                }
+                Loader {
+                    anchors.fill: parent; anchors.margins: 6
+                    active: modelData.format === "html" || modelData.format === "url"
+                    source: active ? "qrc:/src/gui/qml/WebOverlay.qml" : ""
+                    onLoaded: { item.format = modelData.format; item.content = modelData.content }
                 }
                 ToolButton {
                     anchors.right: parent.right; text: "×"; visible: !root.viewOnly

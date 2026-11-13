@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Official SDK interoperability in both eras, plus malformed input and cancellation."""
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import queue
+import subprocess
+import tempfile
+import threading
+import time
+from mcp import Client, StdioServerParameters
+from jsonschema import Draft202012Validator
+from mux_integration import Host, eventually
+
+META={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}
+
+
+async def sdk(opts,host):
+    parameters=StdioServerParameters(command=opts.cli,args=['mcp','--socket',host.endpoint,'--token-file',str(host.token_path)])
+    for mode,version in [('legacy','2025-11-25'),('auto','2026-07-28')]:
+        async with Client(parameters,mode=mode) as client:
+            assert client.protocol_version==version,client.protocol_version
+            tools=await client.list_tools()
+            assert 10<=len(tools.tools)<=18,len(tools.tools)
+            for tool in tools.tools:Draft202012Validator.check_schema(tool.input_schema)
+            response=await client.call_tool('shellstead_inspect',{'operation':'tree'})
+            assert not response.is_error,response
+            assert response.structured_content['ok']
+            response=await client.call_tool('shellstead_session',{'operation':'session.new','name':'SDK agent'})
+            sid=response.structured_content['result']['id']
+            response=await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'status':'completed'})
+            assert not response.is_error
+            response=await client.call_tool('raw_rpc',{'cmd':'session.close','target':sid})
+            assert not response.is_error
+
+
+def run(opts):
+    with tempfile.TemporaryDirectory(prefix='shellstead-mcp-') as directory:
+        host=Host(opts.daemon,opts.cli,directory,opts.tcp_only)
+        proc=None
+        try:
+            asyncio.run(sdk(opts,host))
+            proc=subprocess.Popen([opts.cli,'mcp','--socket',host.endpoint,'--token-file',str(host.token_path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+            output=queue.Queue()
+            def read():
+                for line in proc.stdout:output.put(json.loads(line))
+            threading.Thread(target=read,daemon=True).start()
+            def send(value):proc.stdin.write((value if isinstance(value,str) else json.dumps(value))+'\n');proc.stdin.flush()
+            def response():return output.get(timeout=8)
+            def request(method,params=None,id=1):send({'jsonrpc':'2.0','id':id,'method':method,'params':params or {'_meta':META}});return response()
+            send('{');assert response()['error']['code']==-32700
+            for bad in [[],42,{'jsonrpc':'2.0','id':2,'method':42}, {'jsonrpc':'2.0','id':2,'method':'tools/call','params':[]}]:
+                send(bad);assert response()['error']['code'] in (-32600,-32602)
+            bad_meta={**META,'io.modelcontextprotocol/protocolVersion':'1900-01-01'}
+            result=request('tools/list',{'_meta':bad_meta});assert result['error']['code']==-32022 and result['error']['data']['requested']=='1900-01-01'
+            result=request('server/discover');assert result['result']['resultType']=='complete' and '2026-07-28' in result['result']['supportedVersions']
+            result=request('tools/list',{'_meta':{'io.modelcontextprotocol/protocolVersion':'2026-07-28'}});assert result['error']['code']==-32602
+            tools=request('tools/list')['result']['tools']
+            assert all('annotations' in tool for tool in tools)
+            result=request('tools/call',{'_meta':META,'name':'shellstead_inspect','arguments':{'operation':'session.close','target':'active'}})
+            assert result['error']['code']==-32602
+            result=request('tools/call',{'_meta':META,'name':'raw_rpc','arguments':{'cmd':'session.text','args':{'lines':0}}})
+            assert result['result']['isError']
+            # Notifications carrying a tool method must neither execute nor reply.
+            before=len(host.sessions())
+            send({'jsonrpc':'2.0','method':'tools/call','params':{'_meta':META,'name':'shellstead_session','arguments':{'operation':'session.new'}}})
+            assert request('ping')['result']['resultType']=='complete';assert len(host.sessions())==before
+            sid=host.sessions()[0]['id']
+            send({'jsonrpc':'2.0','id':100,'method':'tools/call','params':{'_meta':META,'name':'shellstead_session','arguments':{'operation':'session.wait','target':sid,'status':'blocked','timeoutMs':30000}}})
+            assert request('ping',id=101)['id']==101
+            send({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':100}})
+            assert request('ping',id=102)['id']==102
+            # EOF cancels a blocked RPC, and therefore its owned overlay, promptly.
+            send({'jsonrpc':'2.0','id':103,'method':'tools/call','params':{'_meta':META,'name':'shellstead_overlay','arguments':{'operation':'session.overlay.open','target':sid,'block':True,'command':'sleep 30'}}})
+            eventually(lambda:host.sessions()[0]['overlay'])
+            proc.stdin.close();proc.wait(timeout=3);assert proc.returncode==0
+            eventually(lambda:not host.sessions()[0]['overlay'])
+            print('PASS: official MCP SDK legacy/modern clients, grouped schemas, malformed input, metadata, concurrent ping and cancellation')
+        finally:
+            if proc and proc.poll() is None:proc.kill();proc.wait()
+            host.stop()
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser();parser.add_argument('--daemon',required=True);parser.add_argument('--cli',required=True);parser.add_argument('--tcp-only',action='store_true');run(parser.parse_args())
