@@ -86,9 +86,13 @@ def main():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text((ASSETS / "launcher.sh.in").read_text().replace("@PROGRAM@", program))
             target.chmod(0o755)
-        for alias, target in (("agterm", "shellstead"), ("agterm-x", "shellstead"),
-                              ("agtermctl", "shellsteadctl"), ("agterm-xctl", "shellsteadctl")):
-            (root / "usr/bin" / alias).symlink_to(target)
+
+        # Keep the built-in agent installer and its complete skill package relocatable.
+        for directory in ("hooks", "skills"):
+            for source in (REPO / directory).rglob("*"):
+                if source.is_file() and "__pycache__" not in source.parts:
+                    copy_file(source, runtime / "share/shellstead" / source.relative_to(REPO))
+        copy_file(REPO / "scripts/install_hooks.py", runtime / "share/shellstead/scripts/install_hooks.py")
 
         # Include the actual QML import closure, preserving module-relative paths.
         modules = json.loads(run(qt / "libexec/qmlimportscanner", "-rootPath",
@@ -110,6 +114,14 @@ def main():
                 if group == "platforms" and source.name not in ("libqxcb.so", "libqwayland-egl.so", "libqwayland-generic.so"):
                     continue
                 copy_file(source, runtime / "plugins" / group / source.name)
+
+        # WebEngine requires a helper process, data packs and locales beside its libraries.
+        if "SHELLSTEAD_WEBENGINE:BOOL=ON" in (build / "CMakeCache.txt").read_text():
+            copy_file(qt / "libexec/QtWebEngineProcess", runtime / "libexec/QtWebEngineProcess")
+            (runtime / "libexec/QtWebEngineProcess").chmod(0o755)
+            for directory in ("resources", "translations/qtwebengine_locales"):
+                for source in (qt / directory).rglob("*"):
+                    if source.is_file(): copy_file(source, runtime / directory / source.relative_to(qt / directory))
 
         # Copy only libraries supplied by this exact SDK. Everything else remains
         # a distribution-managed dependency (including libc and graphics drivers).
@@ -203,7 +215,6 @@ def main():
         (control / "control").write_text(
             f"Package: shellstead\nVersion: {version}-{a.revision}\nArchitecture: amd64\n"
             "Section: utils\nPriority: optional\nMaintainer: shellstead local build <noreply@localhost>\n"
-            "Conflicts: agterm-x\nReplaces: agterm-x\n"
             f"Installed-Size: {size}\nDepends: {deps}\nRecommends: fonts-dejavu-mono\n"
             "Description: Native terminal with workspaces and persistent sessions\n"
             " Local development build with a Qt Quick GPU interface, split panes,\n"

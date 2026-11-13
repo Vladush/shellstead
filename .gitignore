@@ -6,3 +6,7 @@ __pycache__/
 /tools/diagrams/node_modules
 *.bundle
 .DS_Store
+
+# Local diagnostic output and editor snapshots.
+*.log
+.snapshots/
