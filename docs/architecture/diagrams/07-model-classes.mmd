@@ -2,6 +2,7 @@ classDiagram
     direction TB
     class MuxState {
         +start()
+        +shutdown() Json
         +dispatch(Json) ControlReply
         +tick()
         +should_stop() bool
@@ -17,6 +18,8 @@ classDiagram
         +id
         +name
         +selected
+        +creation_generation
+        +ui_generation
     }
     class Workspace {
         +id
@@ -53,13 +56,55 @@ classDiagram
         +waiting
         +promise
         +future
+        +read_generation
+        +read_ticket
+        +opening_file
+        +opening_process
     }
     class Client {
         +window
         +seen
     }
     class PtySession
+    class Creation {
+        +window
+        +workspace
+        +parent
+        +generation
+        +session_ids
+        +cancelled
+        +committed
+        +retired
+    }
+    class CreationQueue {
+        +submit(work) shared_future
+        +status() Json
+        +shutdown()
+    }
+    class PendingRequest {
+        +request
+        +cancelled
+        +reply
+        +completion
+    }
+    class RetirementQueue
+    class PaneOperations {
+        +submit(keys, work) ControlReply
+        +status() Json
+        +shutdown()
+    }
+    class OverlayFileReader {
+        +submit() Ticket
+        +take_completed() vector
+        +shutdown()
+    }
     class EventRingBuffer
+    class LayoutStore {
+        +submit(Json) shared_future
+        +clear() shared_future
+        +status() Json
+        +shutdown()
+    }
     MuxState "1" *-- "1" MuxImpl : unique_ptr
     MuxImpl "1" *-- "1..8" Window : vector
     Window "1" *-- "1..*" Workspace : vector
@@ -74,4 +119,13 @@ classDiagram
     MuxImpl "1" *-- "0..*" Client : viewer leases
     MuxImpl "1" o-- "0..1" Pane : quick
     MuxImpl "1" *-- "1" EventRingBuffer : events
-
+    MuxImpl "1" *-- "1" LayoutStore : serialized persistence
+    MuxImpl "1" *-- "1" RetirementQueue : final pane cleanup
+    MuxImpl "1" *-- "1" OverlayFileReader : copied file requests
+    MuxImpl "1" *-- "1" PaneOperations : ordered live-pane work
+    MuxImpl "1" *-- "2" CreationQueue : process and file executors
+    MuxImpl "1" o-- "0..24" Creation : process and file reservations
+    MuxImpl "1" o-- "0..64" PendingRequest : startup commands
+    PendingRequest --> Creation : publication prerequisite
+    CreationQueue o-- Creation : execute and settle
+    PaneOperations o-- Pane : strong operation leases

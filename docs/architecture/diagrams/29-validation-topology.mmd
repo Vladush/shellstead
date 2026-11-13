@@ -5,16 +5,32 @@ flowchart TD
     hooks["Isolated hook installer / Node event fixtures"]
     real["Actual PTYs and Ghostty state"]
     gpu["Xvfb / SwiftShader QRhi | Linux"]
-    core["Recorded core suites | release 5/5, ASan + UBSan 5/5"]
+    core["Linux suites | headless 30/30, GUI 31/31"]
+    sanitizer["Headless C++ | ASan + UBSan and TSan 30/30 each"]
+    stress["Mixed stress | 50 rounds per transport, FD/thread/child recovery"]
+    validation["Concurrent schema validation | predicates and bounded regex cache"]
+    stages["Manual frame benchmark | VT feed, capture, JSON encode/decode"]
+    reliability["Reliability regressions | restore, storage, UTF-8 and serialization"]
+    creation["Creation regressions | rollback, close/move, saturation and startup requests"]
+    snapshot["Snapshot cursors | legacy compatibility and independent viewers"]
+    cache["Qt bridge | stalled delivery, epochs, 500-pane churn, cache limits"]
     native["Pending | native Windows and macOS"]
-    parity["Pending | upstream differential and real agents"]
-    perf["Pending | hardware performance, accessibility and soak"]
+    parity["Pending | native platforms and real agents"]
+    perf["Pending | optimized workload budgets, hardware presentation, extended soak"]
     fixtures --> core
     integration --> real --> core
+    validation --> fixtures
+    stress --> integration
+    core --> sanitizer
+    real --> stages
+    stages -.-> perf
+    reliability --> integration
+    creation --> real
+    snapshot --> real
+    cache --> guiTest
     hooks --> integration
     guiTest --> integration
     guiTest --> gpu
     core -.->|"Next validation gate"| native
     native -.-> parity
     native -.-> perf
-

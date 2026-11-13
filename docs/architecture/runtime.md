@@ -17,34 +17,59 @@ The daemon uses a bounded socket worker pool plus per-pane I/O threads. Model mu
 flowchart TD
     acceptor["Accept thread | poll listeners"]
     queue["Pending connections | max 64, server mutex"]
-    workers["8 control workers | parse, dispatch or wait"]
+    workers["8 control workers | parse, dispatch and transfer deferred replies"]
     tick["Main thread | tick every 20 ms"]
     model["Model mutex | tree, jobs, leases and layout"]
-    future["Job future | worker polls socket every 50 ms"]
+    future["Deferred monitor | max 64, fair nonblocking replies"]
+    layout["LayoutStore mutex | coalesced immutable operations"]
+    disk["One layout worker | writes, clears and bounded-backoff retries"]
+    retirement["Retirement workers | four, live and outstanding admission bounded"]
+    files["Two file workers | max eight queued, active or unread results"]
+    operations["Four pane operation workers | max 64 tasks, ordered pane claims"]
+    creations["Two creation workers | max 16 process creation tasks"]
+    probes["Two file operation workers | max eight config/image tasks"]
+    pending["Pending child commands | max 64, deferred replies polled by tick"]
     subgraph pane["Per PtySession"]
         reader["PTY output reader"]
         vt["VT mutex | Ghostty state and revisioned rows"]
         input["Input queue | queue mutex, max 4 MiB"]
         writer["Input writer thread | bounded platform writes"]
-        exit["Atomic ExitState | reader or Windows waiter"]
+        exit["Atomic ExitState | separate process waiter"]
     end
     acceptor --> queue --> workers
     workers --> model
+    model -->|"Reserve capacity and copy launches"| creations
+    creations -->|"Stage outside lock, revalidate and commit under lock"| model
+    creations -->|"Clean rollback then complete reservation fence"| retirement
+    model -->|"Reserve target and image slot, return deferred reply"| probes
+    probes -->|"Read or probe off-lock, validate target before commit"| model
+    model -->|"Explicit target still being created"| pending
+    pending -->|"Replay at commit before later updates"| model
     tick --> model
-    model -->|"frame / text / resize / encoding"| vt
-    model -->|"write_input"| input --> writer
+    model -->|"Enqueue snapshot / clear; no disk wait"| layout --> disk
+    model -->|"Copied path, generation and cancellation ticket"| files
+    files -->|"Tick consumes results and validates reservation"| model
+    model -->|"Copied metadata, arguments and pane leases"| operations
+    operations -->|"frame / text / resize / encoding / theme"| vt
+    operations -->|"write_input"| input --> writer
     model -->|"Deferred reply, release model lock"| future
     reader -->|"VT feed"| vt
     vt -->|"Terminal reply callback enqueues only"| input
-    reader -->|"POSIX reap"| exit
+    reader -.->|"Output independent of exit"| exit
+    model -->|"Detached-owner futures fence close"| retirement
+    operations -->|"Last lease release may enqueue cleanup"| retirement
+    retirement -->|"Cancel input before join, stop and reap"| pane
     exit -->|"Observed by tick"| model
 ```
 
-- A worker releases the model mutex before waiting on ControlReply.completion. The input writer releases the queue mutex before platform writes.
+- A worker transfers deferred connections to the completion monitor and resumes ordinary requests. The input writer releases its queue mutex before platform writes.
 - The output callback only locks the VT mutex; the exit callback updates atomic ExitState. Neither needs the model mutex.
-- Model operations currently include spawn, stop and layout I/O while holding the model mutex. This is a measurable responsiveness risk, not a lock-free snapshot architecture.
+- All runtime process creation, live-pane VT/platform work, persistence, file reads/probes and final cleanup run outside the model mutex. Pure targeting, schema/model validation and metadata copies remain under it. See validation.md for test coverage and remaining native/hardware gates.
+- PaneOperations admits at most 64 queued/active tasks on four workers, preserving request order on every pane key. Strong operation leases extend detached-owner close futures through actual final cleanup.
+- Snapshot metadata and membership are copied at admission. Frame capture happens later with independent viewer cursors, outside the model lock; this is not a simultaneous snapshot of all PTY output.
+- Two creation workers admit 16 process tasks; a separate two-worker executor admits eight config/image tasks. Reservations pin destinations and capacity, reject stale results, and keep close/move replies behind cleanup. Config input is a regular file capped at 64 KiB and depth 16. Up to 64 early child requests replay at publication.
 
-**Source:** [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/mux.cpp](../../src/mux.cpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp)
+**Source:** [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/mux.cpp](../../src/mux.cpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp), [src/layout_store.cpp](../../src/layout_store.cpp), [src/retirement.cpp](../../src/retirement.cpp), [src/overlay_file_reader.cpp](../../src/overlay_file_reader.cpp), [src/pane_operations.cpp](../../src/pane_operations.cpp), [src/creation_queue.cpp](../../src/creation_queue.cpp)
 
 ## 22. GUI thread and render thread boundaries
 
@@ -59,11 +84,13 @@ flowchart TD
     subgraph ui["Qt GUI thread"]
         qml["QML controls and input events"]
         item["TerminalItem | merged frame cache"]
-        apply["Bridge::apply | properties and queued signals"]
+        apply["Bridge::apply | epoch and subscription checks"]
+        cache["Referenced owned panes | 32 entries / 16 MiB encoded"]
     end
     subgraph network["Bridge worker thread"]
         commands["Command queue | max 256, mutex"]
-        rpc["Synchronous RPC | attach, command and snapshot"]
+        rpc["Cancellable RPC | version, attach, command and snapshot"]
+        delivery["One pending GUI invocation | wait for consumption"]
         capture["Capture target | 8333 microseconds"]
     end
     subgraph render["Qt rendering boundary"]
@@ -76,7 +103,9 @@ flowchart TD
     commands --> rpc
     capture --> rpc
     rpc <-->|"NDJSON"| daemon
-    rpc -->|"Queued invocation"| apply
+    rpc --> delivery -->|"Queued invocation"| apply
+    apply -->|"Ack, then capture again"| delivery
+    apply --> cache --> item
     apply --> item
     apply --> qml
     item -->|"request update"| sync
@@ -84,8 +113,9 @@ flowchart TD
 ```
 
 - There is no daemon-to-GUI callback socket. The GUI polls commands/snapshots and posts results through queued Qt invocations.
-- The command queue is capped at 256 and each snapshot requests at most 32 surface frames. The GUI cache is per pane; long-running cache retirement needs profiling.
+- The command queue is capped at 256 and each snapshot requests at most 32 surface frames, rotating fairly through larger subscription sets. Only one GUI invocation is pending across snapshots, command results and errors.
 - Qt may choose a different render-loop implementation on a platform; the code follows QQuickRhiItem's synchronization contract rather than assuming concurrent access is safe.
+- Bridge retains frames only for subscribed panes still present in authoritative metadata. Unsubscribe, close and attach epochs retire caches; eviction resets the frame cursor. Retention is capped at 32 entries and 16 MiB of compact encoded frame data, not total Qt heap or GPU memory. Oversized frames are delivered but not retained.
 
 **Source:** [src/gui/bridge.cpp](../../src/gui/bridge.cpp), [src/gui/terminal_item.cpp](../../src/gui/terminal_item.cpp), [src/gui/terminal_renderer.cpp](../../src/gui/terminal_renderer.cpp)
 
@@ -155,13 +185,21 @@ flowchart TD
     end
     external["Other user / guest environment"]
     external -.->|"No general remote listener, TCP requires reachability and token"| tcp
+
+    files[("Explicitly requested local overlay files")]
+    web["Optional WebEngine view | HTTP / HTTPS content"]
+    mux -->|"Authenticated file path, bounded text read"| files
+    gui -->|"Optional HTML / URL presentation"| web
+    web -.->|"No JS-to-daemon bridge; local file access denied"| files
+    network["Web network origins"] --> web
 ```
 
 - The token is 32 random bytes encoded as hex and recreated on daemon launch. TCP is plaintext loopback, not TLS or a remote-access service.
 - Read access to the token grants broad terminal control. Hook environment IDs and GUI viewer leases route requests; they are not per-pane authorization boundaries.
 - All clients under the same user remain in the same trust domain. Hardening, sustained hostile-frame testing and native ACL checks are open validation work.
+- Optional WebEngine overlays have no JavaScript bridge to daemon control. Local file access, file dialogs, clipboard access and new-window requests are denied. Native image/text overlay paths are read only when supplied by an authenticated local control request.
 
-**Source:** [src/platform.cpp](../../src/platform.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/windows_util.hpp](../../src/windows_util.hpp), [hooks/emit.py](../../hooks/emit.py), [docs/compatibility.md](../../docs/compatibility.md)
+**Source:** [src/platform.cpp](../../src/platform.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/windows_util.hpp](../../src/windows_util.hpp), [hooks/emit.py](../../hooks/emit.py), [README.md](../../README.md), [src/gui/qml/WebOverlay.qml](../../src/gui/qml/WebOverlay.qml), [src/mux.cpp](../../src/mux.cpp)
 
 ## 28. Build targets and dependencies
 
@@ -182,8 +220,13 @@ flowchart TD
     ctl["shellsteadctl"]
     headless["shellstead-headless | original M1 host"]
     daemon["shellstead-muxd"]
-    qt["Qt 6.8+ | Quick, GuiPrivate, ShaderTools"]
+    qt["Qt 6.8+ | Quick, Widgets, GuiPrivate, ShaderTools"]
     gui["shellstead | optional GUI"]
+    registry["protocol/commands.json"] --> generator["Python build-time generator"]
+    generator --> schema["Compiled registry and strict validation"]
+    schema --> mux
+    schema --> ctl
+    webengine["Optional Qt WebEngine Quick"] -.-> gui
     json --> control
     json --> pty
     ghostty --> pty
@@ -205,7 +248,7 @@ flowchart TD
 - The project uses nlohmann/json and CLI11, not the handoff's glaze starter. Real Ghostty headers replace the invented starter C ABI.
 - The optional documentation toolchain is separate from the terminal build.
 
-**Source:** [CMakeLists.txt](../../CMakeLists.txt), [docs/dependencies.md](../../docs/dependencies.md)
+**Source:** [CMakeLists.txt](../../CMakeLists.txt), [docs/dependencies.md](../../docs/dependencies.md), [protocol/commands.json](../../protocol/commands.json), [scripts/generate_schema.py](../../scripts/generate_schema.py), [src/mcp_server.cpp](../../src/mcp_server.cpp), [src/cli_registry.cpp](../../src/cli_registry.cpp)
 
 ## 29. Validation coverage and pending gates
 
@@ -223,12 +266,29 @@ flowchart TD
     hooks["Isolated hook installer / Node event fixtures"]
     real["Actual PTYs and Ghostty state"]
     gpu["Xvfb / SwiftShader QRhi | Linux"]
-    core["Recorded core suites | release 5/5, ASan + UBSan 5/5"]
+    core["Linux suites | headless 30/30, GUI 31/31"]
+    sanitizer["Headless C++ | ASan + UBSan and TSan 30/30 each"]
+    stress["Mixed stress | 50 rounds per transport, FD/thread/child recovery"]
+    validation["Concurrent schema validation | predicates and bounded regex cache"]
+    stages["Manual frame benchmark | VT feed, capture, JSON encode/decode"]
+    reliability["Reliability regressions | restore, storage, UTF-8 and serialization"]
+    creation["Creation regressions | rollback, close/move, saturation and startup requests"]
+    snapshot["Snapshot cursors | legacy compatibility and independent viewers"]
+    cache["Qt bridge | stalled delivery, epochs, 500-pane churn, cache limits"]
     native["Pending | native Windows and macOS"]
-    parity["Pending | upstream differential and real agents"]
-    perf["Pending | hardware performance, accessibility and soak"]
+    parity["Pending | native platforms and real agents"]
+    perf["Pending | optimized workload budgets, hardware presentation, extended soak"]
     fixtures --> core
     integration --> real --> core
+    validation --> fixtures
+    stress --> integration
+    core --> sanitizer
+    real --> stages
+    stages -.-> perf
+    reliability --> integration
+    creation --> real
+    snapshot --> real
+    cache --> guiTest
     hooks --> integration
     guiTest --> integration
     guiTest --> gpu
@@ -237,8 +297,11 @@ flowchart TD
     native -.-> perf
 ```
 
-- The recorded Linux release and ASan/UBSan suites passed 5/5. GUI controls, daemon launch and live reconnect were exercised separately under Xvfb/SwiftShader.
-- Windows cross-linking verifies translation and linking only. Native Windows/macOS runtime, real agent applications, AF_UNIX in this runner and full upstream differential parity were not exercised.
-- The GitHub Actions matrix exists but has not been run remotely. See validation.md for the precise evidence and limitations.
+- Local Linux CTest passes 30/30 headless and 32/32 GUI-build tests across standard, Release, ASan+UBSan/LSan and TSan configurations. C++ is instrumented; separately built Zig/Ghostty and Qt/GUI libraries are not.
+- Windows cross-linking is earlier evidence only. Native Windows/macOS runtimes and real coding-agent applications have not been exercised; native AF_UNIX and authenticated TCP were exercised locally.
+- The GitHub Actions matrix exists in .github/workflows/ci.yml and runs clang-tidy Core Guidelines checks on Linux; remote CI has not run across platforms. See validation.md for exact test evidence and limits.
+- Reliability tests cover layout validation, writer races/recovery, late spawn rollback, bounded UTF-8 file reads, forced serialization failures, blocked input cancellation, independent shell/foreground exit, retirement ordering and mixed blocking waits.
+- Creation and snapshot suites cover staged spawn/rollback, close/move/shutdown races, snapshot metadata cursors, compact run-length frames, Ghostty/QVariant parity, GlyphAtlas LRU eviction and concurrent schema validation.
+- Mixed resource stress tests (50-round and 1,000-round sequential Release runs) verify exact quiescent FD/thread/child recovery on Linux. tests/frame_benchmark.cpp and tests/snapshot_benchmark.py isolate stage costs and wire sizes; formal 60/120 Hz hardware budgets remain open.
 
-**Source:** [tests/event_ring.cpp](../../tests/event_ring.cpp), [tests/cli_wire.py](../../tests/cli_wire.py), [tests/integration.py](../../tests/integration.py), [tests/mux_integration.py](../../tests/mux_integration.py), [tests/hooks_test.py](../../tests/hooks_test.py), [tests/gui_smoke.py](../../tests/gui_smoke.py), [tests/launcher_smoke.py](../../tests/launcher_smoke.py), [.github/workflows/ci.yml](../../.github/workflows/ci.yml)
+**Source:** [tests/event_ring.cpp](../../tests/event_ring.cpp), [tests/cli_wire.py](../../tests/cli_wire.py), [tests/integration.py](../../tests/integration.py), [tests/mux_integration.py](../../tests/mux_integration.py), [tests/hooks_test.py](../../tests/hooks_test.py), [tests/gui_smoke.py](../../tests/gui_smoke.py), [tests/launcher_smoke.py](../../tests/launcher_smoke.py), [.github/workflows/ci.yml](../../.github/workflows/ci.yml), [tests/conformance_test.py](../../tests/conformance_test.py), [tests/mcp_test.py](../../tests/mcp_test.py), [tests/layout_test.cpp](../../tests/layout_test.cpp), [tests/layout_store_test.cpp](../../tests/layout_store_test.cpp), [tests/mux_restore_test.cpp](../../tests/mux_restore_test.cpp), [tests/persistence_integration.py](../../tests/persistence_integration.py), [tests/overlay_text_test.cpp](../../tests/overlay_text_test.cpp), [tests/ipc_serialization_test.cpp](../../tests/ipc_serialization_test.cpp), [tests/overlay_integration.py](../../tests/overlay_integration.py), [tests/pty_lifecycle_test.cpp](../../tests/pty_lifecycle_test.cpp), [tests/retirement_test.cpp](../../tests/retirement_test.cpp), [tests/lifecycle_integration.py](../../tests/lifecycle_integration.py), [tests/ipc_deferred_test.cpp](../../tests/ipc_deferred_test.cpp), [tests/wait_integration.py](../../tests/wait_integration.py), [tests/mux_creation_test.cpp](../../tests/mux_creation_test.cpp), [tests/mux_snapshot_test.cpp](../../tests/mux_snapshot_test.cpp), [tests/gui_bridge_test.cpp](../../tests/gui_bridge_test.cpp), [tests/glyph_atlas_test.cpp](../../tests/glyph_atlas_test.cpp), [tests/protocol_validation_test.cpp](../../tests/protocol_validation_test.cpp), [tests/stress_integration.py](../../tests/stress_integration.py), [tests/frame_benchmark.cpp](../../tests/frame_benchmark.cpp)

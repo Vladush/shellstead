@@ -2,11 +2,13 @@ flowchart TD
     subgraph ui["Qt GUI thread"]
         qml["QML controls and input events"]
         item["TerminalItem | merged frame cache"]
-        apply["Bridge::apply | properties and queued signals"]
+        apply["Bridge::apply | epoch and subscription checks"]
+        cache["Referenced owned panes | 32 entries / 16 MiB encoded"]
     end
     subgraph network["Bridge worker thread"]
         commands["Command queue | max 256, mutex"]
-        rpc["Synchronous RPC | attach, command and snapshot"]
+        rpc["Cancellable RPC | version, attach, command and snapshot"]
+        delivery["One pending GUI invocation | wait for consumption"]
         capture["Capture target | 8333 microseconds"]
     end
     subgraph render["Qt rendering boundary"]
@@ -19,9 +21,10 @@ flowchart TD
     commands --> rpc
     capture --> rpc
     rpc <-->|"NDJSON"| daemon
-    rpc -->|"Queued invocation"| apply
+    rpc --> delivery -->|"Queued invocation"| apply
+    apply -->|"Ack, then capture again"| delivery
+    apply --> cache --> item
     apply --> item
     apply --> qml
     item -->|"request update"| sync
     sync --> gpu
-

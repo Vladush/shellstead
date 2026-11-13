@@ -25,15 +25,13 @@ is enabled, and no agent configuration is changed by installation.
 
 The terminal currently has its own dark workspace interface. This package adds
 normal desktop integration; it does not turn that interface into the Breeze theme.
-This remains the documented engineering prototype, with partial upstream agterm
-compatibility and input/accessibility limitations described in the repository.
 
 ## Files, sessions and control
 
 | Item | Location / behavior |
 |---|---|
 | GUI command | `/usr/bin/shellstead` |
-| Control command | `/usr/bin/shellsteadctl`; legacy `agtermctl` and `agterm-xctl` aliases |
+| Control command | `/usr/bin/shellsteadctl` |
 | Private binaries, Qt, QML and plugins | `/usr/lib/shellstead/` |
 | Desktop entry | `/usr/share/applications/local.shellstead.Shellstead.desktop` |
 | Icon | `/usr/share/icons/hicolor/scalable/apps/local.shellstead.Shellstead.svg` |
@@ -43,10 +41,8 @@ compatibility and input/accessibility limitations described in the repository.
 | Default state | `${XDG_STATE_HOME:-$HOME/.local/state}/shellstead/` |
 
 The socket, layout JSON, readiness file and diagnostic log live in the state
-directory. Existing `SHELLSTEAD_SOCKET` / `SHELLSTEAD_STATE_DIR` variables, legacy
-`AGTERM_SOCKET` / `AGTERM_STATE_DIR`, and explicit
-`--socket` options retain precedence. The default avoids sharing upstream agterm's
-endpoint. No data from a previous source build is automatically moved or deleted.
+directory. Existing `SHELLSTEAD_SOCKET` / `SHELLSTEAD_STATE_DIR` variables and explicit
+`--socket` options retain precedence.
 
 Closing a window leaves its daemon and shells running. Reopening shellstead attaches
 to those shells. To stop **all** sessions deliberately, first save any work in
@@ -55,13 +51,6 @@ them, then use:
 ```sh
 shellsteadctl daemon stop
 ```
-
-The package also installs `agterm` and `agterm-x` GUI aliases. It declares
-`Conflicts: agterm-x` and `Replaces: agterm-x`, so apt removes the previous package
-while installing Shellstead. It does not overwrite an unrelated upstream package.
-
-See [migration](rebrand-0.5.0.md) before upgrading from 0.4.1. The new default state
-directory is separate; nothing automatically moves or deletes your old state.
 
 ## Upgrade and remove
 

@@ -4,8 +4,15 @@ flowchart TD
     disk[("Private state files")]
     subgraph daemon["shellstead-muxd | Container"]
         main["muxd_main | Startup, 20 ms tick loop and shutdown"]
-        server["ControlServer | AF_UNIX / optional TCP, 8 workers"]
+        server["ControlServer | AF_UNIX / optional TCP, 8 workers and deferred monitor"]
         model["MuxState::Impl | Model, targeting, jobs, leases and layout"]
+        codec["Layout validation | Bounded schema and cwd preflight"]
+        retirement["RetirementQueue | Four cleanup workers, bounded admission"]
+        store["LayoutStore | One writer, coalescing, retry and clear barriers"]
+        files["OverlayFileReader | Two workers, eight outstanding reads"]
+        operations["PaneOperations | Four workers, 64 tasks, ordered pane claims"]
+        creations["CreationQueue | Two workers, 16 process creation tasks"]
+        probes["File operation executor | Two workers, eight config/image tasks"]
         ring["EventRingBuffer | 4096 events, independent cursors"]
         pty["PtySession | VT state, input queue and frame extraction"]
         native["IPtyProcess | PosixPty or WindowsPty"]
@@ -15,10 +22,26 @@ flowchart TD
     main -->|"start, tick, should_stop"| model
     main -->|"start and stop"| server
     model -->|"Publish and read"| ring
-    model -->|"Own pane sessions, input, resize, frame"| pty
+    model -->|"Published pane ownership"| pty
+    model -->|"Reserved capacity and copied launch data"| creations
+    creations -->|"Stage PTYs outside model lock"| pty
+    creations -->|"Validate destination and publish complete candidates"| model
+    creations -->|"Retire failed candidates and settle reservations"| retirement
+    model -->|"Stable target and reserved image slot"| probes
+    probes -->|"Bounded config reads and image validation"| disk
+    probes -->|"Generation-checked commit"| model
+    model -->|"Copied arguments and pane leases"| operations
+    operations -->|"Capture, resize, encoding, input and theme"| pty
+    model -->|"Detached-owner retirement futures"| retirement
+    operations -->|"Release leases before response completion"| retirement
+    retirement -->|"Cancel input, join and destroy"| pty
     pty -->|"spawn, write, resize, stop"| native
     native -->|"PTY I/O and lifecycle"| child
     native -->|"Output callback and exit state"| pty
-    model -->|"Atomic layout replacement"| disk
+    model -->|"Read and validate before staged restore"| codec
+    model -->|"Immutable snapshots and completion futures"| store
+    store -->|"Private atomic replacement / deletion"| disk
+    model -->|"Copied requests and cancellation tickets"| files
+    files -->|"Read and normalize outside model lock"| disk
+    files -->|"Generation-checked completion messages"| model
     server -->|"Endpoint ownership and token"| disk
-

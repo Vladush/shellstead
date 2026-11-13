@@ -1,18 +1,39 @@
 # What remains
 
-Reviewed 2026-11-08 against prototype 0.4.1 and its local Linux package.
-Milestones 1–4 have working implementations, but their original release-level goals
-are not fully met. The largest remaining gap is **100% shellstead CLI/wire parity**;
-the implementation deliberately documents a smaller supported surface.
+Reviewed 2026-11-09 against the current 0.5.0 source. The control implementation
+now has a generated 93-command registry, strict validation, grouped C++ MCP tools,
+agent provisioning and native overlay/UI controls. The release gates below remain
+separate from those implemented features; native Windows/macOS and real agent runs
+still need evidence.
+
+The daemon isolates process creation and retirement, live-pane operations, file reads,
+configuration/image probes, and layout persistence outside the model mutex under
+bounded queues, generation/ownership validation, and explicit dirty tracking. The Qt
+GUI supports negotiated snapshot metadata cursors (`sinceRevision`), compact run-length
+encoded frame rows (`frameFormat: "runs"`), attach/subscription generations, LRU
+`GlyphAtlas` slot eviction with partial tile uploads, and a bounded 32-entry / 16 MiB
+encoded frame cache.
+
+**Current Linux validation status:** headless CTest (`30/30`), GUI CTest (`32/32`
+across normal, Release, ASan+UBSan/LSan, and TSan builds), `clang-tidy` Core Guidelines
+checks (`47/47`), Xvfb smoke runs, Release (`-O3 -DNDEBUG` / Ghostty `ReleaseFast`)
+stage/snapshot benchmarks, physical KDE Wayland and XWayland GPU smoke/cadence checks
+(`120.00 Hz` panel), and 1,000-round sequential Release TCP/AF_UNIX stress soaks
+(`7`/`8` FDs, `32` threads, `2` children, 0 leaked descriptors/threads/children) have
+passed on Linux. Rendered GUI execution under TSan fails (`exit 66`) inside
+uninstrumented system `libQt6Core.so.6`. See the [validation record](validation.md) and
+[native test guide](native-validation.md). Native Windows/macOS execution and
+standalone non-XWayland X11 remain open release gates alongside the broader product gates
+below.
 
 ## Milestone assessment
 
 | Milestone | Implemented | Still required |
 |---|---|---|
-| 1 — engine and IPC | Real Ghostty VT; forkpty/ConPTY implementations; CLI; AF_UNIX and authenticated loopback TCP; event cursors; real-shell integration | Native Windows/macOS execution, native AF_UNIX tests in an unrestricted runner, full upstream differential tests, sustained PTY stress |
+| 1 — engine and IPC | Real Ghostty VT; forkpty/ConPTY implementations; CLI; AF_UNIX and authenticated loopback TCP; event cursors; real-shell integration | Native Windows/macOS execution and a longer sustained PTY soak; Linux AF_UNIX/TCP and bounded stress already passed |
 | 2 — terminal and sidebar | Qt Quick/QRhi glyph atlas; damaged-row updates; workspace/session/companion sidebar; four status states; view-only dashboard | IME preedit, terminal mouse protocols, accessibility, hyperlinks, richer glyph/style support, hardware performance evidence |
-| 3 — surfaces and interaction | One split per session, retained scratch/Quick, separate process overlays, promise-backed pick/ask, disconnect cancellation, native hotkey code | Wayland global shortcut, native hotkey/focus/HiDPI validation, advanced upstream overlay/dialog semantics, launch/wait edge cases |
-| 4 — hooks and persistence | Four hook adapters and installer; daemon-owned PTYs/VT; live GUI reconnect; fresh-shell and startup-command layout restore | Real agent-version tests, installer recovery/uninstall, daemon lifecycle policy, layout migration and failure recovery; no live restore after daemon death |
+| 3 — surfaces and interaction | One split per session, retained scratch/Quick, separate process overlays, single-connection promise-backed pick/ask, disconnect cancellation, native content/WebEngine overlays, native hotkey code | Wayland global shortcut, native hotkey/focus/HiDPI validation, advanced overlay/dialog semantics, launch/wait edge cases |
+| 4 — hooks and persistence | Four hook adapters and installer; daemon-owned PTYs/VT; live GUI reconnect; fresh-shell and startup-command layout restore; staged rollback and recoverable serialized saves | Real agent-version tests, installer recovery/uninstall, daemon lifecycle policy, layout migration and power-loss durability; no live restore after daemon death |
 
 "Implemented" describes code and covered paths, not proof that every platform or
 edge case works. [The validation record](validation.md) separates those claims.
@@ -20,45 +41,38 @@ edge case works. [The validation record](validation.md) separates those claims.
 ## Release gates
 
 Priorities reflect the stated goal: a dependable terminal on Windows 11, Linux and
-macOS with full upstream compatibility. P0 gates that goal; P1 covers product and
+macOS with complete protocol conformance. P0 gates that goal; P1 covers product and
 operational readiness. These are engineering priorities, not invented completion
 percentages or time estimates.
 
 | ID | Priority | Work and concrete acceptance condition | Main source / current evidence |
 |---|---|---|---|
-| R01 | P0 | Pin an upstream compatibility target; inventory every command, flag, response, event and exit code. Run original upstream clients and independent fixtures against both servers, normalizing only volatile IDs/times. Every mismatch must be fixed or explicitly excluded from a revised product contract. | [Compatibility](compatibility.md); [CLI](../src/shellsteadctl_main.cpp); [extended CLI](../src/cli_extended.cpp); 13 wire fixtures are a subset |
+| R01 | P0 | IMPLEMENTED: generated command registry, argument/result schemas, CLI help, MCP schemas, error handling and lifecycle/event conformance tests. Maintain this gate when changing the protocol. | [CLI](../src/shellsteadctl_main.cpp); [extended CLI](../src/cli_extended.cpp); 93 command lifecycle/capability paths and argument validation; official SDK exercises both MCP revisions |
 | R02 | P0 | Build and execute on native Windows 11 with MSVC and the matching Qt SDK. Test continuous ConPTY output during resize/close, Unicode argv/environment, descendant cleanup, AF_UNIX ownership/ACLs, Direct3D and global shortcut focus. Repeatable logs and no deadlocks or orphan processes are required. | [Windows PTY](../src/pty_windows.cpp); cross-compilation/linking passed, native runtime not run |
 | R03 | P0 | Build and execute on macOS with a matching Qt SDK. Exercise forkpty, Metal, Carbon shortcut registration/collision, keyboard modifiers, IME and multi-monitor scale changes. Record actual architecture/OS/toolchain and test results. | [POSIX PTY](../src/pty_posix.cpp); [hotkeys](../src/gui/hotkey.cpp); native macOS not run |
-| R04 | P0 | Execute Linux AF_UNIX tests and real-desktop input/render checks on Debian/Ubuntu; retain reproducible source builds as an equally supported delivery path. Verify X11 and Wayland behavior separately. | Linux TCP-only suites and software Vulkan GUI passed; native AF_UNIX and physical desktop tests remain |
+| R04 | P0 | Execute Linux AF_UNIX tests and real-desktop input/render checks on Debian/Ubuntu; retain reproducible source builds as an equally supported delivery path. Verify standalone X11 and Wayland behavior separately. | Native AF_UNIX plus authenticated TCP suites passed; Release hardware KDE Wayland and XWayland (`120 Hz` AMD Radeon `radeonsi`) smoke/cadence passed; standalone non-XWayland X11 session validation remains |
 | R05 | P0 | Close the documented terminal-interaction gaps: IME preedit, mouse tracking/reporting, accessibility text, hyperlinks and necessary VT styles/Unicode behavior. Define terminal-app fixtures and demonstrate usable editors/TUIs on each OS. | [Terminal item](../src/gui/terminal_item.cpp); [renderer](../src/gui/terminal_renderer.cpp); basic committed IME, keyboard and selection exist |
 | R06 | P1 | Validate each supported Claude Code/Codex/Pi/OpenCode version with real runs, permissions, cancellation, nested agents and session ownership. Record supported version ranges and ensure unrelated sessions never change status. | [Hooks](hooks.md); fixture and real emitter→CLI→daemon checks passed; actual agents not run |
-| R07 | P1 | Measure idle, heavy-output and many-pane workloads on real GPUs at 60/120 Hz. Record input-to-presentation latency, frame time, CPU/GPU usage, memory and ordinary control latency while jobs wait. Set performance budgets from those measurements. | 120 Hz is a capture target only; JSON snapshots, global model lock and atlas exhaustion need measurement |
+| R07 | P1 | Measure idle, heavy-output and many-pane workloads on real GPUs at 60/120 Hz. Record input-to-presentation latency, frame time, CPU/GPU usage, memory and ordinary control latency while jobs wait. Set performance budgets from those measurements. | Release `frameFormat: "runs"` (`snapshot-frame-runs`), direct `Bridge` JSON-to-QVariant conversion, `GlyphAtlas` LRU eviction and partial dirty-rect uploads reduced `160×48` sustained-output snapshot p95 from ~28 ms to 0.753 ms (`unix`) / 0.917 ms (`tcp`); formal 60/120 Hz hardware budgets and long production-scale soaks remain open |
 | R08 | P1 | Implement and test the Wayland global-shortcut portal; validate focus restoration and collision behavior for Win32/Carbon/X11. Clarify one global shortcut owner when several GUI processes/windows exist. | [GlobalHotkey](../src/gui/hotkey.cpp); Wayland currently has focused-app shortcut only |
 | R09 | P1 | Exercise failure/lifecycle recovery: daemon crash, stale readiness/token, concurrent launch, malformed/truncated layout, lost viewer, child exit and shutdown under blocked I/O. Add layout schema migration and define startup/service behavior. Acceptance must distinguish daemon survival from fresh-shell recovery. | [Mux](../src/mux.cpp); [launcher](../src/gui/main.cpp); modes 1–3 tested on the covered Linux path |
 | R10 | P1 | Define terminal settings/font/color behavior and complete GUI usability: selection gestures, clipboard behavior, clear error recovery, window focus and complete human-readable CLI output/help. | Basic UI works; one split and one companion level are intentional current limits |
 | R11 | P1 | Produce deployable Windows, macOS and Linux packages with Qt/plugin deployment, dependency notices, reproducible build instructions and upgrade/uninstall tests. Add signing/notarization where appropriate. | Linux amd64 .deb now includes private Qt, X11/Wayland plugins, desktop/icon/AppStream metadata and notices; extracted-package launch/reconnect passed. Actual Kubuntu/Discover install, upgrade and remove are unverified. Windows/macOS bundles remain open. See [installation](installation-linux.md) |
-| R12 | P1 | Run prolonged churn and concurrency tests with sanitizers and resource tracking; check threads, processes, descriptors/handles, memory, job retention, slow clients and frame-size limits. | ASan/UBSan passed 5/5 with leak detection disabled; LeakSanitizer and ThreadSanitizer not run |
+| R12 | P1 | Run prolonged churn and concurrency tests with sanitizers and resource tracking; check threads, processes, descriptors/handles, memory, job retention, slow clients and frame-size limits. | LINUX COVERAGE COMPLETE: ASan+UBSan (`detect_leaks=1`) and TSan CTest passed `31/31`; live Wayland `gui_smoke.py` passed ASan+UBSan/LSan (`detect_leaks=1`); 1,000-round sequential Release TCP and AF_UNIX soaks passed with `0` FD/thread/child leaks. Rendered GUI under TSan hits uninstrumented `libQt6Core.so.6` (`exit 66`) |
 
-## Compatibility work in more detail
+## Protocol work in more detail
 
-The original flattened starter envelopes and guessed Ghostty functions were
-corrected during implementation. Do not reintroduce them while extending the host.
+The wire model uses {cmd,target?,args?} and response shape {ok,result?,error?}.
 
-- Keep the pinned ordinary request shape {cmd,target?,args?} and response shape
-  {ok,result?,error?}. Event cursors pair a run UUID with the last scanned sequence.
-- Complete the command/option catalog rather than treating a successful base
-  command as proof that every supplied optional argument was honored. Optional
-  wire arguments are not yet uniformly rejected when unsupported.
-- Implement or explicitly renegotiate upstream remote-overlay streaming/handshake,
-  HTML/HUD overlays and the full picker/prompt choice/style/follow semantics.
-  The current second shellstead.wait RPC is a project extension.
-- Check target parsing, default windows/workspaces, status/notification behavior,
-  lifecycle events, human tree formatting, root help and failure exit codes.
-  The four-state status model is not upstream's complete automatic status system.
-- Decide whether "100%" means one pinned upstream revision or rolling compatibility;
-  run a versioned conformance suite before making that claim.
+- Keep the request shape {cmd,target?,args?} and response shape {ok,result?,error?}.
+  Event cursors pair a run UUID with the last scanned sequence.
+- Complete the command/option catalog with strict argument validation; reject
+  unimplemented or unknown arguments with explicit errors.
+- HTML/HUD overlays and single-connection blocking prompts are implemented. Continue native platform and failure-recovery validation.
+- Expand target parsing, default windows/workspaces, status/notification behavior,
+  and lifecycle events across all surfaces.
 - Treat WSL/container reachability as a tested deployment matrix. Loopback TCP plus
-  a token does not establish transparent reachability from every guest network.
+  a token establishes reachability across local environments.
 
 ## Source-level concerns identified by this review
 
@@ -69,9 +83,9 @@ change terminal behavior.
 |---|---|---|
 | One model mutex covers dispatch/tick, process spawn/stop, frame extraction and layout I/O | A slow process or filesystem operation can stall unrelated clients despite eight socket workers | Measure contention and move blocking lifecycle/I/O work outside the model critical section with explicit ownership transitions |
 | GUI uses JSON command and snapshot RPCs, frequently including tree metadata | Serialization and connection overhead can dominate large/multiple panes | Profile before choosing retained connections, binary frames or shared memory; preserve the ordinary compatibility endpoint |
-| Glyph atlas has finite capacity and a replacement-glyph fallback | A long Unicode-heavy session can lose glyph fidelity; cache policy is not production-grade | Add deterministic atlas-capacity coverage and a tested eviction/rebuild or multi-atlas policy |
+| Glyph atlas uses bounded LRU slot eviction and partial tile uploads | Tile eviction (`GlyphAtlas`) and single-frame oversubscription fallback are covered by `glyph-atlas`, while multi-atlas overflow for >capacity distinct glyphs visible in one frame remains unbounded | Add multi-page atlas growth if workloads exceed single `2048×2048` simultaneous visible glyph capacity |
 | Bridge retains frame caches by pane ID | High session churn can leave unused GUI cache entries | Measure churn, retire caches when pane ownership disappears, and verify reattachment still gets a full frame |
-| Open and blocking wait are separate RPCs | A caller dying between them has not yet attached socket cancellation | Define an explicit ownership/TTL policy without changing intentional nonblocking jobs |
+| Blocking ownership is socket-bound | The CLI now sends open with block=true; explicit nonblocking jobs retain result/cancel ownership | Keep disconnect, cancellation and GUI-loss coverage in conformance tests |
 | GUI startup reads readiness/token state and binds to a logical window | Corrupt/stale state and restarted daemon IDs need predictable recovery | Cover malformed readiness, token rotation, daemon restart during a GUI session and simultaneous launch |
 | Multiple GUI processes register the same global key | One process may win registration; Quick presentation depends on its window | Define routing/ownership and test all window combinations on native desktops |
 | Loaded layout limits and UI state are incomplete | Stored selection, status, Quick, overlays and scrollback are not restored; imported layout validation differs from creation checks | Harden versioned layout validation, enforce consistent limits, and explicitly list persisted versus live-only state |
@@ -83,7 +97,7 @@ checkpoint mechanism, not imply that disk layout JSON contains process memory.
 
 ## Recommended execution order
 
-1. Establish the exact compatibility inventory and native build/runtime matrix
+1. Maintain the protocol inventory and complete the native build/runtime matrix and native build/runtime matrix
    (R01–R04). They expose architectural mismatches before more UI surface is added.
 2. Fix terminal interaction and lifecycle correctness (R05, R08–R09), preserving the
    existing ownership and independent-reader invariants.

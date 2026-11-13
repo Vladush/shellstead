@@ -35,7 +35,7 @@ flowchart TD
 
 - The diagram shows the implemented deployment topology. The local Linux .deb bundles matching Qt 6.8.3 runtime libraries privately; native Kubuntu package-manager validation remains open. Source builds require Qt 6.8+ and matching private headers.
 - X11 has a global-key grab implementation. Wayland only has the focused-app shortcut; portal integration remains open.
-- In the validation environment AF_UNIX was prohibited, so runtime tests used explicit authenticated TCP; hardware desktop validation remains separate.
+- Current local tests cover native AF_UNIX and authenticated TCP; physical desktop and hardware validation remain separate.
 
 **Source:** [CMakeLists.txt](../../CMakeLists.txt), [src/gui/hotkey.cpp](../../src/gui/hotkey.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/platform.cpp](../../src/platform.cpp), [docs/validation.md](../../docs/validation.md)
 
@@ -73,7 +73,7 @@ flowchart TD
 - The dashed WSL path is conditional on local networking configuration. A token file alone does not make Win32 loopback reachable from default WSL NAT or Docker networking.
 - No listener binds 0.0.0.0. No named-pipe control protocol is implemented here; named pipes are used internally for ConPTY I/O.
 
-**Source:** [src/pty_windows.cpp](../../src/pty_windows.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/gui/hotkey.cpp](../../src/gui/hotkey.cpp), [docs/compatibility.md](../../docs/compatibility.md)
+**Source:** [src/pty_windows.cpp](../../src/pty_windows.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/gui/hotkey.cpp](../../src/gui/hotkey.cpp), [README.md](../../README.md)
 
 ## 13. macOS deployment
 

@@ -9,12 +9,20 @@ classDiagram
         -commands_
         -surfaces_
         -cache_
+        -epoch_
+        -ownedPanes_
+        -cacheBytes_
         +command(name, args, target)
         +answer(id, choice, text, cancel)
         +toggleQuick()
         +addSurface(id)
         +removeSurface(id)
         +frameReceived(id, frame)
+        +frameReset(id)
+        +diagnostics()
+        -deliver(stop, action)
+        -beginEpoch(epoch)
+        -trimCache()
         +stateChanged()
     }
     class TerminalItem {
@@ -62,4 +70,3 @@ classDiagram
     MainQml --> Bridge : controller properties
     MainQml --> SessionViewQml : selected session / dashboard
     SessionViewQml --> TerminalItem : TerminalSurface instances
-

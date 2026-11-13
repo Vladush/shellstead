@@ -2,19 +2,21 @@ sequenceDiagram
     participant UI as TerminalItem
     participant B as Bridge worker
     participant M as MuxState
+    participant O as PaneOperations worker
     participant P as PtySession
     participant S as Shell
     UI->>B: Enqueue key / paste / raw input
     B->>M: NDJSON command with pane ID
-    M->>P: key_input / paste_input / write_input
+    M->>O: Admit copied input and pane lease
+    O->>P: key_input / paste_input / write_input outside model lock
     P->>P: Encode with current Ghostty modes
     P->>P: Enqueue bytes within 4 MiB budget
-    M-->>B: Accepted or error response
+    O-->>B: Accepted or error response via ControlReply
     P->>S: Dedicated writer sends PTY bytes
     S-->>P: Output reader receives terminal bytes
     P->>P: Feed VT under mutex, increment revision
     B->>M: snapshot with pane revision
-    M->>P: frame(since)
+    M->>O: Copy metadata and admit ordered frame capture
+    O->>P: frame(since)
     P-->>B: Changed rows and cursor via snapshot
     B-->>UI: Queued frameReceived update
-

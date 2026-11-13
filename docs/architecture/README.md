@@ -1,6 +1,6 @@
 # shellstead architecture atlas
 
-Reviewed 2026-11-07 against prototype 0.4.0.
+Reviewed 2026-11-09 against prototype 0.5.0.
 All four C4 levels are included, with system landscape, dynamic and deployment supporting views.
 Class diagrams form C4 level 4; C4 is notation-independent, so the structural views use labelled Mermaid flowcharts.
 

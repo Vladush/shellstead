@@ -2,19 +2,23 @@ sequenceDiagram
     participant P as PtySession
     participant V as Ghostty VT
     participant B as Bridge worker
+    participant M as MuxState
+    participant O as PaneOperations worker
     participant I as TerminalItem / GUI thread
     participant R as TerminalRenderer / render thread
     P->>V: Feed output under VT mutex
-    B->>P: frame(since) via mux snapshot
+    B->>M: Snapshot with negotiated metadata and independent frame cursors
+    M->>O: Full or unchanged metadata at admission revision, retained pane lease
+    O->>P: frame(since) outside model lock
     P->>V: Update render state, inspect damaged rows
     V-->>P: Cells, styles, colors and cursor
     P->>P: Cache rows with revisions
     P-->>B: Full grid or per-viewer delta
-    B-->>I: Queued immutable snapshot
-    I->>I: Merge row cache, request update
+    B-->>I: One pending immutable delivery, epoch and subscription tickets
+    I->>I: Reject obsolete tickets, merge bounded cache, advance applied cursors
+    I-->>B: Delivery consumed, capture may resume
     R->>I: synchronize while Qt protects GUI state
     I-->>R: Frame, DPI, selection and dimensions
     R->>R: Rasterize missing glyphs into atlas
     R->>R: Upload atlas if dirty and changed vertex rows
     R->>R: Submit QRhi draw commands and cursor
-

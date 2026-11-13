@@ -1,32 +1,33 @@
 sequenceDiagram
     participant C as shellsteadctl
     participant S as ControlServer worker
+    participant D as Deferred completion monitor
     participant M as MuxState / Job
     participant G as GUI / Bridge
     participant U as Developer
-    C->>S: ask.open or pick.open
+    C->>S: ask.open or pick.open, block=true
     S->>M: Validate viewer availability, create promise
-    M-->>C: Job ID, first connection closes
-    C->>S: agterm-x.wait with job ID
-    S->>M: Obtain future and cancellation callback
+    M-->>S: Deferred future and cancellation callback
+    S->>D: Transfer socket and future, free ordinary worker
+    Note over C,D: The original connection stays open until completion
     G->>M: Periodic snapshot
     M-->>G: Pending dialog arguments
     G-->>U: Display prompt or fuzzy picker
     alt Developer answers
         U->>G: Choose / enter text / Escape
-        G->>M: agterm-x.answer with viewer lease
+        G->>M: shellstead.answer with viewer lease
         M->>M: Resolve once, retain result
-        M-->>S: Future ready
-        S-->>C: One response, wait connection closes
+        M-->>D: Future ready
+        D-->>C: One response, original connection closes
     else Waiting caller disconnects
-        C--xS: EOF / Ctrl+C disconnect
-        S->>M: cancel callback
+        C--xD: EOF / Ctrl+C disconnect
+        D->>M: cancel callback outside transport locks
         M->>M: Resolve cancelled and remove UI job
         G->>M: Next snapshot
         M-->>G: Dialog removed
     else Last viewer disappears
         M->>M: Tick expires lease, presentation-lost
-        M-->>S: Future ready with cancelled result
-        S-->>C: Cancellation result, CLI exits 130
+        M-->>D: Future ready with cancelled result
+        D-->>C: Cancellation result, CLI exits 130
     end
 

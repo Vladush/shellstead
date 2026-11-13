@@ -1,6 +1,8 @@
 # Agent status hooks
 
-Install with Python 3.11+ using `scripts/install_hooks.py --agent all --cli ABSOLUTE_PATH`.
+The built-in `shellsteadctl agent install --agent all` provisions packaged skills,
+status adapters and supported MCP registrations. The Python entry point remains
+`scripts/install_hooks.py --agent all --mcp --cli ABSOLUTE_PATH` (Python 3.11+).
 The CLI and Python executable paths are saved in a private adapter config. An optional
 `--root` selects a different home directory; environment-specific agent config roots
 must be mapped explicitly through that option. The installer does not search for or
@@ -8,11 +10,18 @@ modify arbitrary project-local agent configs.
 
 | Agent | Installed location below `--root` | Mapping |
 |---|---|---|
+| Antigravity | `.gemini/config/skills/shellstead/` and `.gemini/antigravity/mcp_config.json` | Packaged skill, pane identity environment and C++ stdio MCP |
 | Claude Code | `.claude/settings.json` | SessionStart/End idle; prompt/tool activity active; PermissionRequest and permission notifications blocked; Stop completed |
 | Codex CLI | `.codex/config.toml` | Inline lifecycle hooks; features.hooks enabled; start/end idle, prompt/tool active, permission blocked, stop completed |
 | Pi | `.pi/agent/extensions/shellstead-status.ts` | agent_start active; agent_settled completed; ui_prompt_start blocked; ui_prompt_end resumes previous activity; shutdown idle |
 | OpenCode current TUI | `.config/opencode/shellstead-status/` and `cli.json` | Selected session family; execution boundaries active/completed/blocked; permission and form waits blocked |
 | OpenCode v1 option | `.config/opencode/plugins/shellstead-status.js` | Legacy session.status / permission / question events; server must be launched within the terminal |
+
+Skills are copied to the selected agents' skill folders, including the generated
+reference, cookbook and troubleshooting guide. A hash manifest preserves user edits.
+Claude MCP registration lives in `.claude.json`, Codex uses `mcp_servers.shellstead`
+in TOML, and Antigravity uses `mcp_config.json`. Pi uses its extension and direct CLI;
+the installer does not assume a native Pi MCP configuration format.
 
 Shared helpers live in `.config/shellstead/hooks/`. Python invokes `shellsteadctl` with an
 argument vector and no shell, inherits SHELLSTEAD socket/token resolution, and returns
@@ -55,5 +64,5 @@ Primary API references checked 2026-11-07:
 * [OpenCode TUI plugin API](https://opencode.ai/docs/build/plugins/cli)
 * [OpenCode plugin loading](https://opencode.ai/docs/build/plugins)
 
-No third-party hook implementation is bundled. The adapters are intentionally
-smaller than upstream agterm's agent-specific ownership and permission heuristics.
+No third-party hook implementation is bundled. The adapters provide a lightweight,
+deterministic lifecycle status mapping for each agent.

@@ -9,10 +9,10 @@ sequenceDiagram
     Note over M,S: Same PID, variables, jobs and VT remain alive
     S-->>M: Output while no GUI is connected
     M->>M: Update VT and event history
-    N->>M: Probe endpoint, attach new viewer
+    N->>M: Probe version capabilities, attach new viewer
     M-->>N: Existing model and session IDs
-    N->>M: snapshot since=0
+    N->>N: New epoch, clear caches and reset subscriptions
+    N->>M: snapshot frame since=0, metadata sinceRevision=0 if supported
     M-->>N: Full current grid and cursor
-    N->>M: Later input / incremental snapshots
+    N->>M: Later input / incremental snapshots after GUI applies each response
     M->>S: Input to original process
-

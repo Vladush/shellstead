@@ -48,18 +48,18 @@ native console call so output can continue draining.
 Sources: [PTY interface](../include/shellstead/pty_session.hpp),
 [POSIX adapter](../src/pty_posix.cpp), [Windows adapter](../src/pty_windows.cpp).
 
-## ADR-03 — Upstream-shaped JSON over AF_UNIX, optional token-authenticated loopback
+## ADR-03 — Shellstead JSON over AF_UNIX, optional token-authenticated loopback
 
-**Status:** implemented; authenticated TCP exercised; native AF_UNIX execution open.
+**Status:** implemented; Linux AF_UNIX and authenticated TCP exercised; native Windows/macOS execution remains open.
 
 Ordinary messages use nested args/result envelopes and newline framing. The shared
 protocol helpers use nlohmann/json; CLI11 handles command syntax. This differs from
-the starter's flattened glaze structs and matches the verified upstream shape.
+the starter's flattened glaze structs and defines the Shellstead wire shape.
 
 | Alternative | Benefit | Cost |
 |---|---|---|
-| Qt QLocalServer / Windows named-pipe control | Convenient Qt integration | Qt dependency or different transport for the standalone CLI; different upstream endpoint semantics |
-| HTTP/gRPC | Familiar RPC tooling and schemas | Additional transport/protocol surface; not ordinary upstream wire compatibility |
+| Qt QLocalServer / Windows named-pipe control | Convenient Qt integration | Qt dependency or different transport for the standalone CLI; different endpoint semantics |
+| HTTP/gRPC | Familiar RPC tooling and schemas | Additional transport/protocol surface; not the Shellstead wire protocol |
 | Only AF_UNIX | Smaller local protocol surface | Does not address every guest/native boundary |
 
 **Consequences:** TCP binds only 127.0.0.1 and requires a per-launch random token
@@ -68,7 +68,7 @@ connectivity. Native clients remain same-user control clients with broad termina
 authority. Request and response caps are explicit.
 
 Sources: [IPC](../src/ipc_server.cpp), [platform helpers](../src/platform.cpp),
-[compatibility](compatibility.md).
+[remaining work](remaining-work.md).
 
 ## ADR-04 — Detached daemon owns processes and terminal state
 
@@ -114,7 +114,7 @@ Sources: [mux domain](../src/mux.cpp), [session presentation](../src/gui/qml/Ses
 
 **Status:** implemented with a project-specific open/wait protocol.
 
-Open creates a job, then the CLI issues a separate agterm-x.wait RPC (also accepted as shellstead.wait). A worker polls
+Open creates a job, then the CLI issues a separate `shellstead.wait` RPC. A worker polls
 the future and socket, invoking cancellation on disconnect. GUI answers arrive as
 ordinary commands and validate the viewer/window relationship.
 
@@ -127,7 +127,7 @@ ordinary commands and validate the viewer/window relationship.
 **Consequences:** the implementation has eight socket workers and at most four
 unresolved interactive jobs. Completed results retain only the latest 64 jobs.
 The open-to-wait interval remains an ownership gap; nonblocking jobs intentionally
-need explicit cancellation/result retrieval. Upstream remote-overlay streaming is
+need explicit cancellation/result retrieval. Remote overlay streaming is
 not implemented by this wait extension.
 
 Sources: [ControlReply](../include/shellstead/ipc.hpp), [worker loop](../src/ipc_server.cpp),
@@ -165,12 +165,70 @@ synchronize boundary transfers state to the renderer.
 **Alternative:** lock-free model snapshots, a single actor loop, or per-session
 actors can reduce contention but require a more explicit operation/lifetime model.
 
-**Consequences:** bounded queues reject excess work. Spawn/stop/layout I/O still
-occur while the model mutex is held, so worker count does not guarantee low latency.
+**Consequences:** bounded queues reject excess work. Runtime spawn/initial VT setup, config reads and image probes
+still occur while the model mutex is held, so worker count does not guarantee low latency.
+Layout writes now run on a dedicated serialized worker outside the model lock.
+Final pane destruction runs on a separate bounded retirement service.
 Viewer frame-cache retirement and glyph-atlas capacity require long-running tests.
 
 Sources: [daemon concurrency](architecture/runtime.md),
 [PTY writer](../src/pty_session.cpp), [Bridge worker](../src/gui/bridge.cpp).
+
+### Reliability update — 2026-11-10
+
+Restore validates the whole bounded v1 layout before staging new process owners.
+The model is published only after every spawn succeeds. A failed restore preserves
+the source layout; destruction never implicitly saves it. Saved commands survive
+layout-only restore so a later explicit commands restore can execute them.
+
+`LayoutStore` accepts immutable snapshots, coalesces pending saves, serializes clears
+after earlier writes, and reports failures through `version.result.persistence`.
+Failed latest state retries with capped backoff. Explicit capture acknowledges an
+actual attempt; explicit shutdown attempts queued state once and reports any error.
+Transient model changes do not advance persistence generations. After a clear,
+only a subsequent persisted-layout change or explicit capture recreates the file.
+
+Private temporary files and atomic replacement provide atomic visibility. The POSIX
+writer does not fsync the file/directory, and the Windows writer uses
+`MOVEFILE_WRITE_THROUGH` without a separate `FlushFileBuffers`; power-loss durability
+is not guaranteed. Shutdown bounds retry scheduling, not a filesystem syscall that
+the OS has blocked. Process cleanup and off-lock lifecycle execution are
+documented in the updates below.
+
+File overlays retain at most 1 MiB of valid UTF-8. A truncated leading code point is
+omitted; malformed bytes and incomplete trailing sequences become U+FFFD. Line-tail
+selection follows decoding. A serialization failure produces a fixed error envelope
+before socket writes begin; a partially sent response is closed without appending
+another envelope.
+
+Sources: [layout validation](../src/layout.cpp), [layout writer](../src/layout_store.cpp),
+[overlay reader](../src/overlay_text.cpp), [transport](../src/ipc_server.cpp).
+
+### Lifecycle and deferred IPC update — 2026-11-11
+
+Ordinary control workers transfer deferred replies to a shared registry (default
+64). One monitor handles disconnects, completion and fair nonblocking response
+writes, with bounded buffers and write deadlines. Overload cancels any newly
+created waiting operation. Cancellation callbacks execute outside transport locks
+and enqueue process cleanup instead of joining a PTY.
+
+PTY shutdown now cancels input before joining the writer. Spawn/resize/stop share
+a lifecycle mutex; ConPTY output remains draining during console close. POSIX
+observes shell exit independently from PTY EOF and retains the waitable child until
+cleanup. It terminates processes still in that owned session even after the shell
+exits, including leaderless groups. Linux uses pidfds; macOS/old-kernel fallback
+revalidates birth time/session immediately before signalling but retains a small
+PID-reuse race. A child that deliberately creates another session is excluded.
+
+Four retirement workers perform final pane cleanup outside the model lock. Close
+responses and overlay completion remain fenced on actual teardown. Admission
+counts live owners and outstanding retirement sequences, bounding metadata even
+when later work finishes before an earlier cleanup. Queues are bounded; kernel
+process or filesystem stalls can still delay shutdown. The off-lock pane, file,
+and creation queues below complete this separation.
+
+Sources: [retirement](../src/retirement.cpp), [POSIX backend](../src/pty_posix.cpp),
+[Windows backend](../src/pty_windows.cpp), [transport](../src/ipc_server.cpp).
 
 ## ADR-09 — Advisory hooks with explicit installation
 
@@ -213,3 +271,151 @@ with the target system's package manager.
 
 Sources: [dependencies](dependencies.md), [CI](../.github/workflows/ci.yml),
 [repository handoff](local-repository.md), [Linux package](installation-linux.md).
+
+## Overlay file execution boundary — 2026-11-11
+
+`OverlayFileReader` owns two threads and at most eight queued, active or unread
+completion records. Requests carry copied paths/options, job IDs, generations and
+cancellation tickets. Workers never retain model or pane owners. The model applies
+results only to the matching live overlay reservation and viewer lease.
+
+Initial file opens reserve a hidden slot and return a deferred response containing
+the first content or a read error. Follow refreshes leave existing content in place
+until completion. Close/disconnect cancels publication and frees the model slot;
+the reader retains capacity while an active filesystem call finishes. Queue
+saturation fails a new open and defers a follow refresh until capacity returns.
+
+Shutdown resolves pending opens before joining workers outside the model mutex.
+Filesystem call duration cannot be bounded by cancellation; this is an explicit
+operational limit. Tick hold times and file-reader occupancy are exposed by
+`version`. The pane-operation and creation boundaries are recorded below.
+
+## Ordered pane operations and close ownership — 2026-11-11
+
+Live-pane terminal work uses four `PaneOperations` workers with 64 queued/active
+requests. The scheduler preserves admission order for every pane in a request;
+blocked work holds queue capacity without consuming a worker. Callables own copied
+arguments and strong pane leases, never references into the mutable model. Queued
+reads may be cancelled; accepted mutations continue if the requester disconnects.
+Shutdown cancels queued work and joins active operations before model destruction.
+
+Close barriers track exact detached-pane retirement futures, including panes still
+held by operations and already-finishing overlay jobs. Final-owner cleanup remains
+on retirement workers. Snapshot metadata is fixed at admission and frames are
+captured later with independent cursors; it is not a simultaneous cross-pane VT
+snapshot. Delayed snapshots do not mutate the model; epoch and subscription
+retirement in Bridge handles stale GUI replies as documented below.
+
+The IPC worker gives futures at most 1 ms to finish before transferring them to the
+existing deferred registry. This keeps short operations from routinely paying the
+monitor's poll interval without allowing long waits to consume ordinary workers.
+Queue counters are available in `version.paneOperations`; formal 60/120 Hz
+hardware presentation budgets remain open.
+
+
+## Reserved runtime session creation — 2026-11-11
+
+Session/companion creation, new windows and recent-group reopen use `CreationQueue`
+with two workers and 16 queued/active tasks. Model capacity includes pending
+reservations. Workers receive copied launch data and stable destination IDs, stage
+all owners outside the model lock, then re-find the workspace/parent and check the
+window's theme generation before publication. Moves, closure, disconnect and
+shutdown invalidate pending work. A recent group publishes completely or retains
+its source for retry; a failed new window leaves no empty window in the model.
+
+Every reservation has a retirement-queue completion event, including work cancelled
+before its worker starts. Failed/stale candidates release all owners and await
+actual cleanup before the reservation completes. Close/move responses fence that
+event. Shutdown joins creation workers before releasing model owners or stopping
+retirement workers. OS calls remain potentially blocking for an individual worker.
+
+A staged shell can send commands before its session becomes visible. Up to 64
+early session/message requests with globally routed explicit session IDs wait for
+publication. Commit replays them before later callers can overtake startup updates;
+tick polls deferred results and invokes cancellation callbacks outside the model
+lock. Failure settles waiting requests after rollback. This preserves startup hooks
+without occupying ordinary IPC workers. Queue occupancy and commit lock-hold
+metrics are exposed through `version`.
+
+Split, scratch replacement, first Quick creation and command-overlay creation were
+subsequently moved onto the bounded creation queue as well.
+
+
+## Runtime pane slots and bounded file operations — 2026-11-12
+
+All runtime pane creation now uses reservations. Split/scratch hide and parent or
+workspace move invalidate pending candidates. Scratch replacement keeps the old
+pane published until success and retains its reservation through old-owner cleanup;
+parent close therefore also fences a replaced pane still held by a capture lease.
+Command overlays reserve job capacity but remain hidden until the PTY is ready.
+Quick theme admission occurs under the model lock, with execution/waiting outside.
+
+Config reads and image probes use a separate instance of the bounded work executor:
+two workers, eight queued/active requests. Ordinary IPC workers return deferred
+responses. Config parsing reads a complete regular file of at most 64 KiB, rejects
+JSON nesting beyond 16, and commits only to its captured window/UI generation.
+Image work reserves the exact overlay slot and counts toward the four-job limit;
+close/move/cancellation cannot publish a late result into that slot. Filesystem
+exceptions become protocol errors. Pending file work participates in shutdown and
+reservation fences; an active kernel call remains non-interruptible.
+
+Pure transient changes do not mark the layout dirty. Split visibility is persisted,
+including when changed through focus; scratch visibility and Quick are transient.
+Temporary GUI prompt/command logging was removed; no prompt text or commands are
+written to the former fixed debug paths by the bridge.
+
+
+## Snapshot metadata negotiation and GUI backpressure — 2026-11-12
+
+`snapshot-metadata-cursor` and `snapshot-frame-runs` are negotiated through `version`. A viewer may send
+`sinceRevision`; only the current revision previously offered to that lease can
+omit metadata, and `frameFormat: "runs"` opts into compact run-length encoded rows.
+Full bootstrap, unknown/stale/future cursors and legacy requests
+return complete metadata and `"cells"` rows. `metadataIncluded=false` means retain the previous UI,
+not clear it. Model revisions, per-pane VT revisions and layout generations remain
+separate. Process exit metadata publishes at tick's model revision.
+
+Bridge uses attach epochs, reference-counted subscription generations and
+metadata-derived pane ownership. It retires frames on unsubscribe/closure/reconnect,
+keeps at most 32 entries / 16 MiB of compact encoded cache data, and resets evicted
+cursors to zero. This budget excludes transient wire/JSON objects, TerminalItem
+copies and GPU allocations. Oversized frames may render but are not retained.
+`GlyphAtlas` bounds texture tile slots in a single `2048×2048` LRU atlas with
+active-frame touch protection and partial `QRhiTextureUploadDescription` uploads
+(collapsing to a full upload above 64 dirty tiles).
+
+A single queued delivery applies backpressure to the worker. After the GUI consumes
+it, the next capture uses the last applied frame cursor, so daemon row revisions
+coalesce every intervening change. Commands/results are not silently discarded.
+Stop-aware waits and cancellable RPC prevent shutdown waiting for a blocked GUI.
+This keeps the current transport and avoids a second full-frame merger in the
+network worker. Formal 60/120 Hz hardware budgets and native Windows/macOS execution
+remain open release gates in [remaining work](remaining-work.md).
+
+
+## ADR-11 — Concurrent protocol validation and bounded Linux evidence
+
+**Status:** implemented and verified on Linux (2026-11-12).
+
+Concurrent per-request `std::regex` compilation exposed a TSan report in the
+shared libstdc++ locale facet cache. Exact deterministic predicates now handle
+all three registry patterns (plain names, optional hex colors and decimal digits).
+The fallback retains at most 16 compiled expressions in a FIFO queue, with
+compilation/cache access serialized; each match owns a regex copy across eviction.
+The fallback returns false on invalid regex or matching failure. It is available
+for future schemas; schema patterns are application-owned, not supplied by RPC clients.
+
+The regression checks cold concurrent validation, concurrent fallback compilation
+and eviction, backreferences, search semantics and all-byte differential equivalence
+of the optimized predicates. The bounded mixed workload records exact quiescent
+FD/thread/child recovery separately from RSS. Headless C++ sanitizer coverage does
+not imply instrumentation of Zig/Ghostty, Qt/GUI or native Windows/macOS.
+
+The manual frame-stage benchmark isolates VT/capture/JSON elapsed costs without
+privileged sampling. Its unoptimized-build data guides further measurement;
+optimized end-to-end budgets and hardware 120 Hz presentation remain R07.
+
+Sources: [validator](../include/shellstead/protocol_schema.hpp),
+[concurrent regression](../tests/protocol_validation_test.cpp),
+[resource stress](../tests/stress_integration.py),
+[frame-stage benchmark](../tests/frame_benchmark.cpp), [validation](validation.md).

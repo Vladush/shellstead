@@ -5,16 +5,21 @@ classDiagram
         +optional tcp_port
         +token_path
         +unix_enabled
+        +max_deferred_requests
     }
     class ControlServer {
         +start()
         +stop()
         +tcp_port() uint16
+        +deferred_requests() size_t
     }
     class ServerImpl["ControlServer::Impl"] {
         -handler
         -acceptor
         -workers
+        -completion_monitor
+        -incoming_deferred
+        -deferred_count
         -pending
         -active
         -stopping
@@ -44,7 +49,7 @@ classDiagram
     ServerImpl "1" *-- "1" ServerOptions : options
     ServerImpl --> MuxState : handler callback
     MuxState ..> ControlReply : returns
-    ServerImpl ..> ControlReply : waits or sends
+    ServerImpl ..> ControlReply : transfers or sends
     Rpc ..> ControlServer : socket protocol
     MuxState ..> EventRingBuffer : implementation owns
 
