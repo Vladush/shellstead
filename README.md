@@ -89,9 +89,10 @@ reattach. Closing the window (`X`, **Quit**, `Ctrl+Shift+Q`, or **Quit Window (K
 from the notification-area tray menu) detaches only that GUI window and leaves
 the daemon and live shells running; use **Stop Daemon & Exit** in the tray menu
 or `shellsteadctl daemon stop` to stop the daemon too. Running an uninstalled build
-direct from `build/` logs `App info not found for 'local.shellstead.Shellstead'`
-from Qt/portal registration because `local.shellstead.Shellstead.desktop` is not
-installed; the app still runs and in-window Ctrl+backtick works while focused.
+direct from `build/` suppresses Qt's `qt.qpa.services` host-portal warning and
+prints a single note that `local.shellstead.Shellstead.desktop` is not installed
+so the global hotkey is inactive while in-window Ctrl+backtick continues to work;
+installing the `.deb` package or copying the desktop entry enables the global hotkey.
 The daemon's layout, readiness and diagnostic files sit beside the socket.
 `--no-start` attaches without launching a daemon. `--graphics` selects `auto`,
 `vulkan`, `opengl`, `metal`, `d3d11`, or `d3d12`; availability depends on Qt and the

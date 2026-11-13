@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory(prefix='shellstead-launch-') as d:
             r=subprocess.run(cmd,capture_output=True,text=True,timeout=18)
             (out/f'launcher-{i}.log').write_text(r.stdout+r.stderr)
             assert r.returncode==0,(r.returncode,r.stderr)
+            assert 'App info not found' not in r.stderr and 'Could not register app ID' not in r.stderr,r.stderr
             assert ready.exists(),Path(socket+'.log').read_text()
             endpoint=json.loads(ready.read_text())['socket']
             sessions=cli('tree')['tree']['workspaces'][0]['sessions']
@@ -42,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='shellstead-launch-') as d:
         # Closing a logical window closes its native viewer and Quick window.
         second=cli('window','new')['id']
         viewer=subprocess.Popen([str(Path(a.app).resolve()),'--socket',endpoint,'--window',second,'--no-start',
-                                 *(['--token-file',str(token)] if a.tcp_only else [])],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                                 *(['--token-file',str(token)] if a.tcp_only else [])],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:
             def attached():
                 cmd=[str(Path(a.cli).resolve()),'rpc','window.resize','--target',second,'--args','{"width":1000,"height":700}',
@@ -52,7 +53,10 @@ with tempfile.TemporaryDirectory(prefix='shellstead-launch-') as d:
             cli('rpc','quick','--args',json.dumps({'window':second,'mode':'on'}))
             cli('rpc','window.select','--target',second)
             cli('rpc','window.close','--target',second)
-            assert viewer.wait(timeout=8)==0
+            viewer_out,viewer_err=viewer.communicate(timeout=8)
+            (out/'viewer.log').write_text(viewer_out+viewer_err)
+            assert viewer.returncode==0,(viewer.returncode,viewer_err)
+            assert 'App info not found' not in viewer_err and 'Could not register app ID' not in viewer_err,viewer_err
             assert cli('tree')['tree']['workspaces'][0]['sessions'][0]['id']==sid
         finally:
             if viewer.poll() is None:viewer.kill();viewer.wait()
