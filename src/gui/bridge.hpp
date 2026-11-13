@@ -9,8 +9,10 @@ class QSystemTrayIcon;
 #include <deque>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <thread>
 #include <vector>
+class QMenu;
 
 class Bridge : public QObject {
     Q_OBJECT
@@ -46,6 +48,8 @@ public:
     Q_INVOKABLE void command(const QString& name, const QVariantMap& args = {}, const QString& target = "active");
     Q_INVOKABLE void answer(const QString& id, const QString& choice, const QString& text, bool cancel = false);
     Q_INVOKABLE void toggleQuick();
+    Q_INVOKABLE void quit();
+    Q_INVOKABLE void shutdownAndQuit();
     Q_INVOKABLE QString fileUrl(const QString& path) const;
     void addSurface(const QString& id);
     void removeSurface(const QString& id);
@@ -67,7 +71,7 @@ private:
     void dropFrame(const QString&, bool resetSurface);
     void trimCache();
     void failure(const QString&);
-    std::string endpoint_, token_, window_;
+    std::string endpoint_, token_, window_, platform_;
     mutable std::mutex mutex_;
     std::deque<shellstead::Json> commands_;
     struct Subscription { int references = 0; std::uint64_t generation = 0, revision = 0; bool owned = false; };
@@ -78,7 +82,8 @@ private:
     QVariantList workspaces_, dashboard_, dialogs_;
     QVariantMap selected_, ui_, geometry_;
     QString windowName_;
-    QSystemTrayIcon* tray_ = nullptr;
+    std::unique_ptr<QMenu> trayMenu_;
+    std::unique_ptr<QSystemTrayIcon> tray_;
     QSet<QString> seenNotifications_;
     struct CachedFrame {
         QVariantMap frame;
@@ -93,6 +98,6 @@ private:
     std::uint64_t nextGeneration_ = 0, cacheClock_ = 0; // GUI thread only
     static constexpr qsizetype cacheEntryLimit_ = 32, cacheByteLimit_ = 16 * 1024 * 1024;
     QString quickPane_, error_;
-    bool quickVisible_ = false, connected_ = false;
+    bool quickVisible_ = false, connected_ = false, shuttingDown_ = false;
     std::uint64_t stateRevision_ = 0, activation_ = 0;
 };

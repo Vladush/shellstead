@@ -85,7 +85,14 @@ build/shellstead --socket "$HOME/.shellstead/shellstead.sock"
 ```
 
 The GUI starts its sibling `shellstead-muxd` if needed. Reopen the same command to
-reattach. The daemon's layout, readiness and diagnostic files sit beside the socket.
+reattach. Closing the window (`X`, **Quit**, `Ctrl+Shift+Q`, or **Quit Window (Keep Sessions)**
+from the notification-area tray menu) detaches only that GUI window and leaves
+the daemon and live shells running; use **Stop Daemon & Exit** in the tray menu
+or `shellsteadctl daemon stop` to stop the daemon too. Running an uninstalled build
+direct from `build/` logs `App info not found for 'local.shellstead.Shellstead'`
+from Qt/portal registration because `local.shellstead.Shellstead.desktop` is not
+installed; the app still runs and in-window Ctrl+backtick works while focused.
+The daemon's layout, readiness and diagnostic files sit beside the socket.
 `--no-start` attaches without launching a daemon. `--graphics` selects `auto`,
 `vulkan`, `opengl`, `metal`, `d3d11`, or `d3d12`; availability depends on Qt and the
 host driver. The Qt **software scenegraph** cannot draw `QQuickRhiItem` surfaces.

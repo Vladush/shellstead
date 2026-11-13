@@ -82,7 +82,13 @@ exit ends live processes; saved layouts can start fresh shells on a later launch
   over D-Bus using an exclusive lock so only one GUI instance holds the global
   binding at a time, and applies `XDG_ACTIVATION_TOKEN` when raising the Quick
   window; compositors that withhold or remap the binding still support the
-  in-window `Ctrl+\`` shortcut.
+  in-window `Ctrl+\`` shortcut. When launching an uninstalled build directly from
+  a build directory without `local.shellstead.Shellstead.desktop` installed in
+  `/usr/share/applications` or `~/.local/share/applications`, Qt and the portal
+  report `App info not found for 'local.shellstead.Shellstead'` and skip only the
+  global shortcut while the rest of the application works normally.
+- Use the notification-area tray icon context menu to **Show Window**, toggle
+  the **Quick Terminal**, **Quit Window (Keep Sessions)**, or **Stop Daemon & Exit**.
 - After installing while Discover is open, close and reopen Discover to refresh
   its view. Menu entries are installed as normal system desktop files.
 

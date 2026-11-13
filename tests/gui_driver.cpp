@@ -10,6 +10,7 @@
 #include <QTest>
 #include <QClipboard>
 #include <QScreen>
+#include <QSignalSpy>
 #include <QEventLoop>
 #include <QTimer>
 #include <algorithm>
@@ -291,6 +292,14 @@ int main(int argc,char**argv) {
             QTest::qWait(250);require(window->grabWindow().save(QString::fromStdString(screenshot+"-dashboard.png")),"dashboard screenshot");
             click("dashboardButton");
             wait([&]{return !window->property("dashboardVisible").toBool();},"dashboard did not close");
+            const auto beforeWindows = rpc("window.list").at("windows").size();
+            click("newWindowButton");
+            wait([&]{return rpc("window.list").at("windows").size() == beforeWindows + 1;},"Window + did not create a window");
+            require(bridge.error().isEmpty(), "Window + surfaced unexpected error");
+            const auto windows = rpc("window.list").at("windows");
+            const std::string createdWindow = windows.back().at("id");
+            rpc("window.close", {}, createdWindow);
+            wait([&]{return rpc("window.list").at("windows").size() == beforeWindows;},"created window close failed");
 #ifndef Q_OS_WIN
             // Keep the GUI event loop busy while two different rows change.
             // The next capture must include every row newer than the applied cursor.
@@ -318,6 +327,18 @@ int main(int argc,char**argv) {
         QTest::qWait(250);
         require(window->rendererInterface()->graphicsApi()!=QSGRendererInterface::Software,"software scenegraph cannot test QRhi surface");
         require(window->grabWindow().save(QString::fromStdString(screenshot+".png")),"terminal screenshot");
+        if (mode == "exercise") {
+            QSignalSpy closedSpy(&bridge, &Bridge::windowClosedRequested);
+            click("quitButton");
+            require(closedSpy.count() == 1, "Quit button did not request window exit");
+            rpc("quick", {{"mode", "on"}});
+            wait([&] { auto* q = qobject_cast<QQuickWindow*>(find("quickWindow")); return q && q->isVisible(); }, "quick window missing before close test");
+            window->close();
+            wait([&] { return closedSpy.count() == 2; }, "closing main window with Quick open did not request GUI exit");
+            rpc("quick", {{"mode", "off"}});
+            wait([&] { auto* q = qobject_cast<QQuickWindow*>(find("quickWindow")); return !q || !q->isVisible(); }, "quick window did not close cleanly");
+            QTest::qWait(50);
+        }
         std::cout<<"PASS: Qt input, panes, modal controls, dashboard and QRhi frame ("<<mode<<")\n";
         return 0;
     } catch(const std::exception&error) {window->grabWindow().save(QString::fromStdString(screenshot+"-failure.png"));std::cerr<<error.what()<<'\n';return 1;}

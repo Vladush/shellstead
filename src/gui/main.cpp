@@ -99,6 +99,14 @@ int main(int argc, char** argv) {
         QQmlApplicationEngine engine; engine.rootContext()->setContextProperty("controller", &bridge);
         engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));
         if (engine.rootObjects().isEmpty()) return 1;
+        auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().front());
+        QObject::connect(&bridge, &Bridge::windowActivationRequested, &app, [mainWindow] {
+            if (!mainWindow) return;
+            mainWindow->show();
+            if ((mainWindow->windowState() & Qt::WindowMinimized) != 0) mainWindow->showNormal();
+            mainWindow->raise();
+            mainWindow->requestActivate();
+        });
         QString activationToken;
         QTimer activationExpiry; activationExpiry.setSingleShot(true); activationExpiry.setInterval(5000);
         QObject::connect(&activationExpiry, &QTimer::timeout, &app, [&] { activationToken.clear(); });
@@ -107,6 +115,11 @@ int main(int argc, char** argv) {
             activationExpiry.start(); bridge.toggleQuick();
         });
         QObject::connect(&hotkey, &GlobalHotkey::unavailable, &app, [](const QString& reason) {
+            if (reason.contains(QStringLiteral("App info not found"))) {
+                std::cerr << reason.toStdString()
+                          << " (desktop entry not installed; global hotkey is inactive, Ctrl+` works while the app is focused).\n";
+                return;
+            }
             std::cerr << reason.toStdString() << "; Ctrl+` works while the app is focused.\n";
         });
         if (auto* quick = engine.rootObjects().front()->findChild<QQuickWindow*>("quickWindow")) {
@@ -122,8 +135,8 @@ int main(int argc, char** argv) {
             });
         }
         if (quit_after > 0) QTimer::singleShot(quit_after, &app, [&] {
-            if (!screenshot.empty()) if (auto window = qobject_cast<QQuickWindow*>(engine.rootObjects().front()))
-                if (!window->grabWindow().save(QString::fromStdString(screenshot))) std::cerr << "Screenshot save failed\n";
+            if (!screenshot.empty()) if (mainWindow)
+                if (!mainWindow->grabWindow().save(QString::fromStdString(screenshot))) std::cerr << "Screenshot save failed\n";
             app.quit();
         });
         return app.exec();

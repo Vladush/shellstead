@@ -7,7 +7,9 @@ import Shellstead 1.0
 ApplicationWindow {
     id: app; objectName: "mainWindow"
     width: 1280; height: 820; minimumWidth: 760; minimumHeight: 460
-    visible: true; title: "Shellstead"
+    visible: true
+    title: controller.windowName && controller.windowName !== "shellstead" ? "Shellstead — " + controller.windowName : "Shellstead"
+    onClosing: function(close) { close.accepted = true; controller.quit() }
     color: "#10151e"
     palette.window: "#10151e"; palette.windowText: "#e4e9f2"
     palette.base: "#1c2532"; palette.text: "#e4e9f2"; palette.button: "#253143"
@@ -22,18 +24,20 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+`"; onActivated: controller.toggleQuick() }
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: controller.command("session.new", {}) }
     Shortcut { sequence: "Ctrl+Shift+D"; onActivated: controller.command("session.split", {mode: "toggle", axis: "vertical"}) }
+    Shortcut { sequence: "Ctrl+Shift+Q"; onActivated: controller.quit() }
     header: ToolBar {
         background: Rectangle { color: "#18202b"; border.color: "#283446" }
         RowLayout {
             anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 10; spacing: 12
             Label { text: "Shellstead"; font.pixelSize: 18; font.bold: true; color: "#6dd6ad" }
             Label { text: controller.selectedSession.name || "Terminal"; color: "#c5cfdd"; Layout.fillWidth: true }
-            ToolButton { text: "Window +"; onClicked: controller.command("window.new", {}) }
+            ToolButton { objectName: "newWindowButton"; text: "Window +"; onClicked: controller.command("window.new", {}) }
             ToolButton { text: "Split ↔"; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.split", {mode: "on", axis: "vertical"}) }
             ToolButton { text: "Split ↕"; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.split", {mode: "on", axis: "horizontal"}) }
             ToolButton { text: "Scratch"; checkable: true; checked: !!controller.selectedSession.scratch; onClicked: controller.command("session.scratch", {mode: "toggle"}) }
             ToolButton { text: "Quick"; onClicked: controller.toggleQuick() }
             ToolButton { objectName: "dashboardButton"; text: "Dashboard"; checkable: true; checked: app.dashboardVisible; onClicked: app.dashboardVisible = !app.dashboardVisible }
+            ToolButton { objectName: "quitButton"; text: "Quit"; onClicked: controller.quit() }
         }
     }
     RowLayout {
@@ -123,7 +127,7 @@ ApplicationWindow {
     footer: Label {
         height: controller.error ? 30 : 24
         leftPadding: 14; verticalAlignment: Text.AlignVCenter
-        text: controller.error || "Ctrl+Shift+T  New session     Ctrl+J  Scratch     Ctrl+`  Quick terminal"
+        text: controller.error || "Ctrl+Shift+T  New session     Ctrl+J  Scratch     Ctrl+`  Quick     Ctrl+Shift+Q  Quit"
         color: controller.error ? "#f5b861" : "#8795a9"; font.pixelSize: 11
         background: Rectangle { color: "#18202b" }
     }
