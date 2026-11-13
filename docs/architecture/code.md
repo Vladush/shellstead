@@ -18,6 +18,7 @@ classDiagram
     direction TB
     class MuxState {
         +start()
+        +shutdown() Json
         +dispatch(Json) ControlReply
         +tick()
         +should_stop() bool
@@ -33,6 +34,8 @@ classDiagram
         +id
         +name
         +selected
+        +creation_generation
+        +ui_generation
     }
     class Workspace {
         +id
@@ -69,13 +72,55 @@ classDiagram
         +waiting
         +promise
         +future
+        +read_generation
+        +read_ticket
+        +opening_file
+        +opening_process
     }
     class Client {
         +window
         +seen
     }
     class PtySession
+    class Creation {
+        +window
+        +workspace
+        +parent
+        +generation
+        +session_ids
+        +cancelled
+        +committed
+        +retired
+    }
+    class CreationQueue {
+        +submit(work) shared_future
+        +status() Json
+        +shutdown()
+    }
+    class PendingRequest {
+        +request
+        +cancelled
+        +reply
+        +completion
+    }
+    class RetirementQueue
+    class PaneOperations {
+        +submit(keys, work) ControlReply
+        +status() Json
+        +shutdown()
+    }
+    class OverlayFileReader {
+        +submit() Ticket
+        +take_completed() vector
+        +shutdown()
+    }
     class EventRingBuffer
+    class LayoutStore {
+        +submit(Json) shared_future
+        +clear() shared_future
+        +status() Json
+        +shutdown()
+    }
     MuxState "1" *-- "1" MuxImpl : unique_ptr
     MuxImpl "1" *-- "1..8" Window : vector
     Window "1" *-- "1..*" Workspace : vector
@@ -90,13 +135,24 @@ classDiagram
     MuxImpl "1" *-- "0..*" Client : viewer leases
     MuxImpl "1" o-- "0..1" Pane : quick
     MuxImpl "1" *-- "1" EventRingBuffer : events
+    MuxImpl "1" *-- "1" LayoutStore : serialized persistence
+    MuxImpl "1" *-- "1" RetirementQueue : final pane cleanup
+    MuxImpl "1" *-- "1" OverlayFileReader : copied file requests
+    MuxImpl "1" *-- "1" PaneOperations : ordered live-pane work
+    MuxImpl "1" *-- "2" CreationQueue : process and file executors
+    MuxImpl "1" o-- "0..24" Creation : process and file reservations
+    MuxImpl "1" o-- "0..64" PendingRequest : startup commands
+    PendingRequest --> Creation : publication prerequisite
+    CreationQueue o-- Creation : execute and settle
+    PaneOperations o-- Pane : strong operation leases
 ```
 
 - Companions are stored in the workspace's flat session vector and linked by Session.parent. tree() nests them for presentation; Session does not own a vector of children.
 - A session owns primary, optional split and optional scratch panes through shared_ptr. Overlay jobs and the daemon-wide Quick Terminal own separate panes.
 - Session.overlays maps a scope key to a job ID, not to a copied process. Window.selected identifies the selected session.
+- Two creation workers admit 16 process tasks; a separate two-worker executor admits eight config/image tasks. Reservations pin destinations and capacity, reject stale results, and keep close/move replies behind cleanup. Config input is a regular file capped at 64 KiB and depth 16. Up to 64 early child requests replay at publication.
 
-**Source:** [src/mux.cpp](../../src/mux.cpp), [include/shellstead/mux.hpp](../../include/shellstead/mux.hpp), [include/shellstead/pty_session.hpp](../../include/shellstead/pty_session.hpp)
+**Source:** [src/mux.cpp](../../src/mux.cpp), [include/shellstead/mux.hpp](../../include/shellstead/mux.hpp), [include/shellstead/pty_session.hpp](../../include/shellstead/pty_session.hpp), [include/shellstead/overlay_file_reader.hpp](../../include/shellstead/overlay_file_reader.hpp), [src/pane_operations.cpp](../../src/pane_operations.cpp), [src/creation_queue.cpp](../../src/creation_queue.cpp)
 
 ## 08. Control transport and event classes
 
@@ -114,16 +170,21 @@ classDiagram
         +optional tcp_port
         +token_path
         +unix_enabled
+        +max_deferred_requests
     }
     class ControlServer {
         +start()
         +stop()
         +tcp_port() uint16
+        +deferred_requests() size_t
     }
     class ServerImpl["ControlServer::Impl"] {
         -handler
         -acceptor
         -workers
+        -completion_monitor
+        -incoming_deferred
+        -deferred_count
         -pending
         -active
         -stopping
@@ -153,13 +214,14 @@ classDiagram
     ServerImpl "1" *-- "1" ServerOptions : options
     ServerImpl --> MuxState : handler callback
     MuxState ..> ControlReply : returns
-    ServerImpl ..> ControlReply : waits or sends
+    ServerImpl ..> ControlReply : transfers or sends
     Rpc ..> ControlServer : socket protocol
     MuxState ..> EventRingBuffer : implementation owns
 ```
 
 - A deferred reply occupies one worker until completion or disconnect. The four-job limit leaves capacity for ordinary requests under typical use, but it is not strict priority scheduling.
 - EventRingBuffer owns its mutex and run UUID. All cursor validation and filtered page scanning occur under that mutex.
+- Deferred connections transfer from ordinary workers to one bounded monitor. Cancellation callbacks run outside transport locks and must enqueue expensive cleanup.
 
 **Source:** [include/shellstead/ipc.hpp](../../include/shellstead/ipc.hpp), [include/shellstead/protocol.hpp](../../include/shellstead/protocol.hpp), [src/ipc_server.cpp](../../src/ipc_server.cpp)
 
@@ -186,6 +248,7 @@ classDiagram
         +spawn(options, output, exited)*
         +write(bytes) bool*
         +resize(cols, rows)*
+        +cancel_io()*
         +stop()*
     }
     class PosixPty {
@@ -193,7 +256,8 @@ classDiagram
         -pid_
         -reader_
         -stopping_
-        -reaped_
+        -waiter_
+        -input_cancelled_
     }
     class WindowsPty {
         -pc_
@@ -205,6 +269,7 @@ classDiagram
         -waiter_
     }
     class PtySession {
+        -lifecycle_mutex_
         -vt_mutex_
         -queue_mutex_
         -queue_cv_
@@ -238,7 +303,7 @@ classDiagram
 ```
 
 - The Ghostty handles below are external C API types, not C++ classes introduced by this project.
-- PosixPty uses one output/reaping thread. WindowsPty uses an output reader plus a process waiter; its host pipe endpoints use overlapped I/O.
+- Both backends use independent output readers and exit observers. POSIX retains a waitable direct child to pin session identity until teardown; Windows pipes use overlapped I/O.
 - The exit callback captures only shared ExitState, preventing the last Pane owner from destroying its own reader/waiter thread.
 
 **Source:** [include/shellstead/pty_session.hpp](../../include/shellstead/pty_session.hpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_frame.cpp](../../src/pty_frame.cpp), [src/pty_input.cpp](../../src/pty_input.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp)
@@ -263,12 +328,20 @@ classDiagram
         -commands_
         -surfaces_
         -cache_
+        -epoch_
+        -ownedPanes_
+        -cacheBytes_
         +command(name, args, target)
         +answer(id, choice, text, cancel)
         +toggleQuick()
         +addSurface(id)
         +removeSurface(id)
         +frameReceived(id, frame)
+        +frameReset(id)
+        +diagnostics()
+        -deliver(stop, action)
+        -beginEpoch(epoch)
+        -trimCache()
         +stateChanged()
     }
     class TerminalItem {
@@ -376,6 +449,6 @@ classDiagram
 
 - The layout contains session IDs solely to remap companion parent relationships; restore creates new IDs. Window/workspace IDs, focused selection, Quick, overlays, status, scrollback and process memory are not saved.
 - Mode 1 still retains recorded startup strings in the in-memory model so a later explicit Mode 2 can execute them.
-- save_layout() writes via a private temporary file and replacement. Durable database transactions, migrations and crash/reboot process recovery are not implemented.
+- LayoutStore serializes private temporary-file replacement and deletion, with bounded coalescing and retries. Atomic visibility does not guarantee power-loss durability: POSIX file/directory fsync and Windows explicit FlushFileBuffers are not performed. Layout parsing is capped at 16 MiB and JSON depth 64.
 
-**Source:** [src/mux.cpp](../../src/mux.cpp), [src/platform.cpp](../../src/platform.cpp)
+**Source:** [src/mux.cpp](../../src/mux.cpp), [src/platform.cpp](../../src/platform.cpp), [src/layout.cpp](../../src/layout.cpp), [src/layout_store.cpp](../../src/layout_store.cpp)

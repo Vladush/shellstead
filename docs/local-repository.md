@@ -49,9 +49,9 @@ to obtain the actual Git repository.
 
 | Item | Recorded value |
 |---|---|
-| Imported source version | agterm-x 0.4.0, milestones 1–4 prototype |
+| Imported source version | milestones 1–4 prototype |
 | Initial Git commit | 0c6fdbf |
-| Prior delivered file | agterm-x-milestones2-4.zip |
+| Prior delivered file | prototype-milestones2-4.zip |
 | Prior archive SHA-256 | e4e18d8185f1e641507bd5146ce6a4b0dd4d3d7ef83c01259561ebf4632d0c9f |
 | Source comparison | All 55 imported files matched that archive byte-for-byte |
 | Repository branch | main |

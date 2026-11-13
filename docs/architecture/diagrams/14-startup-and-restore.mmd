@@ -6,6 +6,9 @@ flowchart TD
     spawn["Start sibling shellstead-muxd detached"]
     restore{"Saved layout exists?"}
     mode{"Explicit daemon restore mode?"}
+    validate["Read bounded file and validate entire layout"]
+    commit["Publish complete staged tree; enqueue initial save"]
+    failed["Fail startup; release staged PTYs; preserve source layout"]
     fresh["Create default workspace and shell"]
     layout["Mode 1: reconstruct tree with fresh shells"]
     commands["Mode 2: reconstruct tree and rerun startup commands"]
@@ -17,8 +20,12 @@ flowchart TD
     probe -->|"No"| allowed
     allowed -->|"Yes"| spawn --> restore
     allowed -->|"No"| retry
-    restore -->|"No"| fresh --> attach
-    restore -->|"Yes"| mode
-    mode -->|"layout, launcher default"| layout --> attach
-    mode -->|"commands, explicit"| commands --> attach
-
+    restore -->|"No"| fresh --> commit
+    restore -->|"Yes"| validate --> mode
+    validate -->|"Invalid"| failed
+    mode -->|"layout, launcher default"| layout --> commit
+    mode -->|"commands, explicit"| commands --> commit
+    layout -->|"Spawn failure"| failed
+    commands -->|"Spawn failure"| failed
+    fresh -->|"Spawn failure"| failed
+    commit --> attach

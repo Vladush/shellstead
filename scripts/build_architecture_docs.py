@@ -165,7 +165,7 @@ def atlas(catalog, receipts):
        'Every view links to source files and calls out its limits.</p>',
        '<div class="badges"><span class="badge">32 diagrams</span><span class="badge">All 4 C4 levels</span>'
        '<span class="badge">Offline SVG atlas</span><span class="badge">C++23 · Qt 6.8 · Ghostty</span></div></header>',
-       '<p class="callout"><strong>Status:</strong> milestones 1–4 have a working prototype. Full upstream parity, '
+       '<p class="callout"><strong>Status:</strong> milestones 1–4 have a working prototype. Protocol conformance, '
        'native Windows/macOS execution, terminal polish, real-agent validation and production packaging remain open.</p>',
        '<p><a href="../remaining-work.md">Remaining work and acceptance gates</a> · '
        '<a href="../decisions.md">Architecture decisions</a> · <a href="../validation.md">Validation record</a> · '
@@ -193,7 +193,7 @@ def atlas(catalog, receipts):
 
 def check_links():
     errors = []
-    for path in [ROOT / "README.md", *(ROOT / "docs").rglob("*.md"), *(ROOT / "tools").rglob("README.md")]:
+    for path in [ROOT / "README.md", *(ROOT / "docs").rglob("*.md"), ROOT / "tools/diagrams/README.md"]:
         for dest in re.findall(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", path.read_text(encoding="utf-8")):
             if dest.startswith(("https:", "http:", "mailto:", "#", "data:")):
                 continue

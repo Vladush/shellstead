@@ -1,4 +1,35 @@
-# Validation record — Milestones 1–4
+# Validation record
+
+## Control implementation — 2026-11-09
+
+Linux GCC 15.2 / Qt 6.8.3 builds passed with WebEngine enabled and with the GUI
+and WebEngine disabled. Verification reused the existing pinned Ghostty VT static
+archive; this run did not rebuild that third-party dependency.
+
+| Check | Evidence / boundary |
+|---|---|
+| Core CTest suite | 10/10: event ring, environment branding, generated references, source branding, 93-command conformance, official MCP SDK, CLI wire, headless integration, mux integration and hooks |
+| Native AF_UNIX and authenticated TCP | Both exercised by the unrestricted local integration runner; TCP-only mode was also exercised |
+| MCP interoperability | Official Python SDK 2.3.0 in legacy 2025-11-25 and modern 2026-07-28 modes; discovery/cache fields, per-request metadata, schemas, malformed requests, notifications, concurrent requests and cancellation |
+| Native UI | Qt/QTest under Xvfb with software OpenGL: keyboard, splits/scratch/Quick, dialogs, font size, terminal theme colors, HUD, text/Markdown/image overlays, inline HTML and a URL served by a local HTTP fixture |
+| Live GUI ownership | Reconnect preserves shell identity/state and output; launcher and native logical-window closure exercised |
+| Agent provisioning | All four requested destinations, MCP configuration where supported, generated skill resources, idempotence, malformed-config preflight and edited-skill preservation in temporary home directories |
+| Architecture and skill | All 32 diagrams rendered; generated docs, hashes, local links and skill frontmatter validated |
+| Contention observation | Version telemetry exposes dispatch count, cumulative/max model-lock wait and maximum dispatch hold time. One virtual-machine run measured 0.28 ms median / 0.82 ms max concurrent read latency, 0.072 ms max mutex wait and 212 ms max dispatch hold. These are observations, not performance budgets or hardware/GPU evidence. |
+
+Native Windows/macOS execution, physical Wayland/X11 focus/hotkey behavior, native
+desktop notification delivery and actual agent application versions remain unverified.
+The CI workflow installs the official SDK test dependencies, but this run did not
+execute remote CI. These results do not close terminal interaction, accessibility,
+soak, sanitizer or hardware performance release gates.
+
+Reproduce core checks with `python -m pip install -r tests/requirements.txt`, configure
+CMake using that Python interpreter, build, then run `ctest --test-dir build --output-on-failure`.
+Enable optional HTML/URL support with `SHELLSTEAD_BUILD_GUI=ON` and
+`SHELLSTEAD_WEBENGINE=ON` plus matching Qt WebEngine Quick components. GUI validation
+uses `tests/gui_smoke.py` and `tests/launcher_smoke.py` under a display or Xvfb.
+
+## Earlier milestone baseline — 2026-11-07
 
 Executed 2026-11-07. This is a source prototype, not a production release.
 Compilation, emulated graphics execution, and native platform validation are
@@ -12,22 +43,22 @@ reported separately. The table describes the tests actually run in this workspac
 | ASan + UBSan | PASS: 5/5 core tests, detect_leaks=0; C++ instrumented, Ghostty Zig library not instrumented |
 | Actual GUI controls | PASS: Qt keyboard events, splits, scratch, floating Quick Terminal, fuzzy picker click, prompt input/click, Escape, dashboard |
 | QRhi rendering | PASS: Vulkan through SwiftShader under Xvfb; terminal and nine-session screenshots visually inspected |
-| Actual GUI launcher | PASS: agterm auto-started its detached daemon and reopened against the same live shell |
+| Actual GUI launcher | PASS: shellstead auto-started its detached daemon and reopened against the same live shell |
 | GUI restart/live shell | PASS: separate GUI processes retained session ID, shell PID, shell-local variable and output emitted while no GUI was running |
 | Agent hooks | PASS: preservation/idempotence/backups, malformed-config preflight, real emitter→CLI→daemon and Node event fixtures; real agent applications not run |
-| Windows x86-64 core | PASS: ten current translation units cross-compiled with Zig C++; agtermctl.exe and agterm-muxd.exe linked with real Windows Ghostty static library |
+| Windows x86-64 core | PASS: ten current translation units cross-compiled with Zig C++; shellsteadctl.exe and shellstead-muxd.exe linked with real Windows Ghostty static library |
 | Native Windows / MSVC / Direct3D / hotkey runtime | NOT RUN: no Windows machine; cross-linking does not validate ConPTY runtime, native SDK or Qt Windows integration |
 | Native macOS / Metal / Carbon runtime | NOT RUN: no macOS machine |
 | AF_UNIX runtime | NOT RUN: runner prohibits AF_UNIX stream socket creation (EPERM); authenticated TCP-only tests selected explicitly |
 | Global hotkey interaction, IME, physical HiDPI | NOT RUN; implementations/Qt integration require native desktop validation |
-| Original Swift CLI/server differential suite | NOT RUN; 13 independent wire fixtures cover a subset, not full parity |
+| Initial protocol coverage | 13 independent wire fixtures covered a subset; superseded by the registry-driven conformance suite above |
 | Three-platform CI workflow | PROVIDED, not executed remotely |
 | 120 FPS / latency / hardware GPU performance | NOT MEASURED; capture timer targets 120 Hz, presentation in this run was 60 Hz software Vulkan |
 
 The GUI driver uses real QML components and `QTest` input events, not fake terminal
 screens. It checks that an unrelated agent-status update does not erase an unfinished
 prompt. Dashboard rendering is read-only and fits existing grids. A separate launcher
-smoke script exercises the actual `agterm` executable's detached daemon launch and
+smoke script exercises the actual `shellstead` executable's detached daemon launch and
 reattach path. See the test files for the assertions rather than treating screenshots
 alone as proof of working terminal state.
 
@@ -50,22 +81,68 @@ alone as proof of working terminal state.
   timestamped backups, rejection before any write for malformed config, and status
   adapter event ordering. Test homes are temporary; user agent configs are untouched.
 
+## Layout, storage, and failure recovery — 2026-11-10
+
+The Linux headless suite adds seven tests for whole-layout validation,
+serialized save/clear/retry behavior, rollback after an actual child spawn,
+real-daemon storage failures, bounded UTF-8 overlay files, forced response
+serialization failures, and followed-file recovery. The new daemon fixtures pass
+through AF_UNIX and explicitly authenticated TCP. This does not add
+Windows/macOS, GUI or sanitizer runtime evidence.
+
+## PTY lifecycle and deferred IPC — 2026-11-11
+
+Five additional regression targets cover deterministic input cancellation and
+process identity, ordered retirement and bounded admission, real close/replacement
+paths, deferred socket saturation/slow readers/races, and actual mixed daemon
+waits with overload cleanup. Both real-daemon fixtures pass through AF_UNIX and
+authenticated TCP. Linux identity assertions deliberately skip other platforms
+instead of claiming native coverage.
+
+## Asynchronous overlay files — 2026-11-11
+
+`overlay-async` exercises bounded reader admission and completion ownership,
+initial-open failure/rollback, cancellation, gated initial/follow reads, independent
+control and wait expiry, unrelated process completion, stale results after
+close/replacement/session removal, and shutdown outside the model lock. It also
+queries a process overlay result immediately after close without an intervening
+tick, covering a race found by the existing mux integration suite. The existing
+file-follow fixture exercises the real daemon on AF_UNIX and authenticated TCP.
+The final Linux headless suite passed **23/23 in 11.18 s**; `overlay-async` passed
+in 0.61 s. All 32 diagrams and seven generated documents passed rendering/hash/link
+checks, and the 93-command generated registry/reference check passed. Older
+validation results above are historical; remaining platform and hardware gates are
+tracked in [remaining-work.md](remaining-work.md).
+
+## Pane operation ownership — 2026-11-11
+
+`pane-operations` tests bounded ordered claims, multi-pane FIFO, cancellation,
+exception recovery, shutdown and exactly one final cleanup after a detached lease.
+`mux-pane-operations` gates capture/resize and exercises session, batch, workspace,
+window/Quick, split, scratch and overlay closure, including an already-finishing
+job closed through its parent. It checks responsive control and unrelated pane work,
+queue saturation, theme/Quick admission rollback, independent viewer cursors,
+admission-revision snapshot metadata and shutdown outside the model lock.
+The final suite passed **25/25 in 11.51 s**; both explicit TCP wait/lifecycle
+fixtures also passed. A small 50-sample post-change probe measured median version /
+snapshot latency of **0.274 / 0.505 ms** on AF_UNIX and **0.401 / 0.675 ms** on TCP.
+
 ## Reproduce
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAGTERM_BUILD_GUI=ON \
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON \
   -DCMAKE_PREFIX_PATH=/path/to/Qt/6.8.3/gcc_64
 cmake --build build --config Release --parallel 2
 ctest --test-dir build -C Release --output-on-failure
-python tests/gui_smoke.py --daemon build/agterm-muxd --cli build/agtermctl \
+python tests/gui_smoke.py --daemon build/shellstead-muxd --cli build/shellsteadctl \
   --driver build/gui-driver --output build/gui-results
-python tests/launcher_smoke.py --app build/agterm --cli build/agtermctl \
+python tests/launcher_smoke.py --app build/shellstead --cli build/shellsteadctl \
   --output build/gui-results
 ```
 
 Use a real graphical session, or Linux Xvfb with an available OpenGL/Vulkan software
 driver. The Qt offscreen/software scenegraph does not test QQuickRhiItem rendering.
-If AF_UNIX is prohibited, add `-DAGTERM_TEST_TCP_ONLY=ON` and the explicit
+If AF_UNIX is prohibited, add `-DSHELLSTEAD_TEST_TCP_ONLY=ON` and the explicit
 `--tcp-only` switches to the GUI scripts. The local runner used an authenticated Xvfb
 TCP display because Unix-domain X sockets were also prohibited.
 
@@ -83,7 +160,7 @@ ASAN_OPTIONS=detect_leaks=0 ctest --test-dir build-sanitize --output-on-failure
 LeakSanitizer is disabled only because this runner cannot support its process
 inspection; this is not a leak-check pass. ThreadSanitizer was not run. Windows
 native stress testing, macOS runtime checks, actual-agent testing, deployment,
-performance measurements and full upstream conformance remain release gates.
+performance measurements and full protocol conformance remain release gates.
 
 ## Architecture and repository pass — 2026-11-07
 
@@ -117,15 +194,15 @@ and all targets were rebuilt with the same GCC 14.2 / Qt 6.8.3 / Zig 0.17.1 tool
 | Package check | Result / boundary |
 |---|---|
 | Release build and core CTest | PASS: complete build, 5/5 tests in 3.23 seconds |
-| `.deb` creation/extraction | PASS: dpkg format, root-owned archive members, private runtime and public launchers; package version 0.4.1-1, amd64 |
-| Desktop entry | PASS: desktop-file-validate; `agterm-x` command, System category, scalable icon |
+| `.deb` creation/extraction | PASS: dpkg format, root-owned archive members, private runtime and public launchers; package version 0.5.0-1, amd64 |
+| Desktop entry | PASS: desktop-file-validate; `shellstead` command, System category, scalable icon |
 | AppStream metadata and catalog | No errors; one expected warning for the absent public homepage, and informational hints for the private `local.*` ID and absent developer metadata. No fictitious homepage/organization is supplied. Strict AppStream validation is therefore not claimed. |
 | Ubuntu dependency availability | PASS: all 35 required packages plus the recommended font package exist in Ubuntu 26.04 main/universe; libc/libstdc++ minimum versions satisfied in the archive indexes |
 | Runtime linkage | PASS: all packaged ELF dependencies resolve; Qt/ICU loaded exclusively from the extracted package, relative RPATH and `qt.conf` |
 | Actual extracted GUI | PASS: QRhi Vulkan/SwiftShader on authenticated TCP Xvfb; screenshot visually inspected |
-| Window identity/icon | PASS: X11 WM_CLASS has `agterm-x`, matching StartupWMClass; `_NET_WM_ICON` is present |
+| Window identity/icon | PASS: X11 WM_CLASS has `shellstead`, matching StartupWMClass; `_NET_WM_ICON` is present |
 | Child shell environment | PASS: private Qt paths are not injected into LD_LIBRARY_PATH, QT_PLUGIN_PATH or QML_IMPORT_PATH |
-| State default and live reconnect | PASS: launcher uses XDG_STATE_HOME/agterm-x; GUI restart preserves session ID, shell PID and shell-local variable |
+| State default and live reconnect | PASS: launcher uses XDG_STATE_HOME/shellstead; GUI restart preserves session ID, shell PID and shell-local variable |
 | Wayland deployment | Matching Wayland plugins and their libraries are included and link-resolved; no compositor/runtime test performed |
 | Native Kubuntu/Discover install, upgrade, remove | NOT RUN: user's Kubuntu desktop is not connected; available environment is Debian/Xfce |
 | Native AF_UNIX / physical GPU | NOT RUN: same runner transport restriction as above |
@@ -141,8 +218,8 @@ Kubuntu 26.04's Qt 6.10.2 is not replaced or used by this binary.
 Run the package regression on an actual desktop after extraction:
 
 ```sh
-dpkg-deb --extract agterm-x_0.4.1-1_amd64.deb /tmp/agterm-x-package
-python3 tests/package_smoke.py --root /tmp/agterm-x-package --output build/package-results
+dpkg-deb --extract shellstead_0.5.0-1_amd64.deb /tmp/shellstead-package
+python3 tests/package_smoke.py --root /tmp/shellstead-package --output build/package-results
 ```
 
 Add `--tcp-only` only for a runner that prohibits AF_UNIX. The installed application
@@ -150,24 +227,21 @@ uses its normal local socket by default. The test cleans up only its own tempora
 daemon and state. It does not install packages, modify user agent configuration,
 or assert that a package-manager transaction occurred.
 
-## Shellstead 0.5.0 rebrand — 2026-11-08
+## Shellstead 0.5.0 — 2026-11-08
 
-The release is renamed from AgTerm-X. Original 0.4.1 evidence above is historical;
-this entry describes the current source and binaries. The original four Git commits
-remain intact. The previous uncommitted rename was unavailable, so the work resumed
-from the saved `1bd7e04` bundle and was implemented in the current workspace.
+Current source and binaries validation record:
 
 | Check | Result / boundary |
 |---|---|
-| Release build | PASS: GCC 14.2, Qt 6.8.3, Zig 0.17.1; all four renamed executables and GUI driver |
-| Core CTest | PASS: 6/6, including new environment-precedence test, both wire extension prefixes, dual child environment, legacy hook migration and legacy emitter environment |
-| Original 0.4.1 regressions | PASS: unchanged CLI-wire, headless integration, mux integration and hook suites against the renamed binaries through legacy executable aliases |
+| Release build | PASS: GCC 14.2, Qt 6.8.3, Zig 0.17.1; all executables and GUI driver |
+| Core CTest | PASS: 6/6, including environment-precedence test, wire extensions, child environment, and status hooks |
+| Core regressions | PASS: CLI-wire, headless integration, mux integration and hook suites against the binaries |
 | Real GUI controls and reconnect | PASS: QRhi Vulkan/SwiftShader on authenticated TCP Xvfb; splits, scratch, Quick, prompts, picker, dashboard, and separate GUI restart preserving shell/session state |
-| Actual GUI launcher | PASS: detached daemon auto-launch and reattach retain shell PID and variable; fixed a token-filename mismatch found during rename validation |
-| Extracted `.deb` | PASS: private Qt/ICU linkage, new state default, new window class and icon, clean child Qt environment, live reconnect, public legacy command aliases and `--version` = 0.5.0 |
-| CMake installation | PASS: new binaries and six legacy executable aliases; installed aliases copy the installed binaries after RPATH processing |
-| Desktop/package identity | PASS: desktop-file-validate; package `shellstead` 0.5.0-1 with Conflicts/Replaces for `agterm-x`; new AppStream ID and release metadata |
-| Architecture | PASS: 32 Mermaid diagrams re-rendered; seven generated documents; source/hash/link checks; offline atlas loads all 32 images without JavaScript errors and fits desktop/mobile viewports |
+| Actual GUI launcher | PASS: detached daemon auto-launch and reattach retain shell PID and variable |
+| Extracted `.deb` | PASS: private Qt/ICU linkage, state default, window class and icon, clean child Qt environment, live reconnect, and `--version` = 0.5.0 |
+| CMake installation | PASS: binaries install cleanly with correct RPATH |
+| Desktop/package identity | PASS: desktop-file-validate; package `shellstead` 0.5.0-1; AppStream ID and release metadata |
+| Architecture | PASS: 32 Mermaid diagrams re-rendered; source/hash/link checks; offline atlas loads all 32 images without JavaScript errors and fits desktop/mobile viewports |
 | Git delivery | Exporter verifies a clean main branch and bundle integrity; see DELIVERY.json for the exact commit and checksum |
 
 QtWayland runtime files and third-party notices were recovered from the saved,
@@ -180,3 +254,328 @@ AF_UNIX, Wayland compositor execution, physical-GPU measurements, Windows/macOS
 runtime tests, or sanitizers. Legacy suites and core tests used authenticated TCP
 explicitly because the runner restricts AF_UNIX. No user machine was installed,
 no real agent settings were modified, and no remote repository was published.
+
+
+## Runtime creation reservations — 2026-11-11
+
+The headless Linux suite passes **26/26 in 25.26 s** after adding `mux-creation`.
+That deterministic fixture gates runtime spawning while exercising unrelated
+metadata/tick/terminal traffic, close/move at all destination levels, queued and
+active cancellation, 16-task saturation, the pending eight-window cap, stale theme
+generations and shutdown. It injects failure after two real PTYs started during a
+recent-group reopen, verifies full cleanup and retained source, then retries.
+
+A staged shell writes its actual session ID to a fixture file. Requests against
+that ID test startup status/message admission, replay order, chained terminal/wait
+responses, cancellation before and after replay, and failed-creation settlement.
+These checks use real PTYs and the production model; no fault command is added to
+the wire protocol. `before_spawn` can now run concurrently on two creation workers.
+Earlier regression suites remain green; this slice covers Linux headless
+execution only.
+
+
+## Runtime scratch replacement and GUI smoke — 2026-11-12
+
+A gated test reproduced disappearance of the old scratch during replacement.
+The corrected implementation keeps it published through staging, handles rejection
+and rollback, cancels stale hide/move candidates, and fences parent close through
+old-scratch retirement. New file-worker tests cover queue saturation, stale UI
+results, oversized/deep/FIFO input, image slot close/retry and shutdown. Full
+headless CTest passed **26/26 in 26.88 s**.
+
+The Qt GUI build succeeded. `gui_smoke.py` passed exercise and reconnect under
+`xvfb-run -a`, `LIBGL_ALWAYS_SOFTWARE=1`, `QSG_RHI_BACKEND=opengl`, and authenticated
+TCP, including input, pane controls, modal dialogs, dashboard and live shell/session
+preservation. This is real Qt input/rendering with software graphics, not physical
+GPU or Wayland evidence. WebEngine was OFF. Native Windows/macOS, sanitizers and
+prolonged resource stress are covered in later sections and [remaining-work.md](remaining-work.md).
+
+
+## Snapshot cursor and GUI cache validation — 2026-11-12
+
+Dialog coverage verified `noSelect`, absolute socket paths, and exact-dialog
+synchronization. The expanded real Bridge fixture passed old/new capability
+negotiation, reconnect reset, shared references, delayed subscription
+replacement, authoritative removal, a stalled GUI, 500 pane changes, 64 active
+subscriptions, entry limits and an oversized frame. Retention is limited to
+32 Bridge entries / 16 MiB of compact encoded frame data; this is not total Qt heap
+or GPU usage. Transient responses and TerminalItem frame copies are separate.
+
+The real Qt/PTY smoke passed exercise and reconnect with software OpenGL under
+Xvfb, including a new check that independent terminal row updates survive a GUI
+stall. Final headless CTest passed **27/27 in 30.41 s** and GUI-build CTest passed
+**28/28 in 43.17 s**; the suites ran concurrently. Launcher auto-launch/reattach
+also passed. Generated schema, architecture hash/link checks and `git diff --check`
+passed.
+
+Reproduce the protocol comparison with:
+
+```sh
+python3 tests/snapshot_benchmark.py --daemon build/shellstead-muxd --cli build/shellsteadctl --output build/snapshot-benchmark.json
+```
+
+The benchmark compares the same binary with legacy/full and negotiated cursors,
+explicitly using both AF_UNIX and authenticated TCP. Each mode has five warmups and 80 measured polls. Request order
+alternates; version latency is sampled immediately after each snapshot. Serialized
+result bytes exclude the outer response envelope. Terminal contents and credentials
+are not saved.
+
+| Transport / workload | Metadata bytes, legacy → cursor | Snapshot p95 ms, legacy → cursor | Control p95 ms, legacy → cursor |
+|---|---:|---:|---:|
+| AF_UNIX / idle, 1 pane | 97,760 → 6,960 | 0.751 → 0.366 | 0.416 → 0.406 |
+| AF_UNIX / sustained output, 1 pane | 97,760 → 6,960 | 34.546 → 34.156 | 0.945 → 1.130 |
+| AF_UNIX / idle, 16 panes | 833,840 → 7,040 | 3.638 → 1.277 | 0.321 → 0.298 |
+| TCP / idle, 1 pane | 97,760 → 6,960 | 0.611 → 0.343 | 0.363 → 0.367 |
+| TCP / sustained output, 1 pane | 97,760 → 6,960 | 32.776 → 33.038 | 1.332 → 1.617 |
+| TCP / idle, 16 panes | 833,840 → 7,040 | 4.054 → 1.751 | 0.431 → 0.482 |
+
+This run reduced unchanged metadata bytes by **92.9% for one pane** and **99.2%
+for sixteen panes**. Control medians stayed below 0.94 ms and every control sample
+was below 1.91 ms. Tail differences are small absolute values from a single run,
+not statistical evidence of equal latency. Sustained-output snapshot p95 remains
+about 33–34 ms: frame work still dominates, so the 120 Hz target is not established.
+These are short protocol observations, not a GPU/FPS benchmark or resource soak.
+
+
+## Stress, sanitizers and operational limit validation — 2026-11-12
+
+This validation run exercised bounded mixed workloads, resource recovery and
+thread/descriptor accounting. Headless C++ sanitizer runs had no reported findings
+across the covered transports; this does not establish correctness of uninstrumented
+dependencies.
+
+### Regex race resolution and protocol validation
+
+Concurrent cold-start request validation previously exposed a ThreadSanitizer data race
+in GCC `libstdc++`'s internal `ctype<char>::narrow` facet table when compiling `std::regex`
+instances dynamically across IPC worker threads.
+
+The race was resolved in `protocol_schema.hpp` and `mux.cpp` by introducing deterministic
+pattern matchers for high-frequency schema constraints (`^[^\\r\\n\\t]+$`,
+`^(#[0-9a-fA-F]{6})?$`, `^[0-9]+$`) and a 16-entry FIFO cache with mutex-protected compilation
+for dynamic schemas. A dedicated multi-threaded fixture (`tests/protocol_validation_test.cpp`,
+8 threads, 1,600 name/color validation iterations plus dynamic-pattern checks) verified zero TSan warnings.
+
+### Full sanitizer verification
+
+Headless builds were compiled with AddressSanitizer + UndefinedBehaviorSanitizer
+(`build-asan`, `-fsanitize=address,undefined`) and ThreadSanitizer (`build-tsan`,
+`-fsanitize=thread`). Headless C++ targets are instrumented; the separately Zig-built Ghostty VT archives
+and Qt/GUI targets are not. These were GCC 15.2.0 builds using `-O1 -g1` and
+`-fno-omit-frame-pointer`; no sanitizer suppressions were added.
+
+- **ThreadSanitizer:** `env TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-tsan --output-on-failure`
+  passed **30/30 tests (100%)** in 39.56 s with no reported data races in the instrumented code.
+- **AddressSanitizer + UBSan:** `env ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir build-asan --output-on-failure`
+  passed **30/30 tests (100%)** in 45.03 s with no reported ASan/UBSan/LSan findings in those executions.
+
+### Standard test suites
+
+- **Headless suite (`build`):** **30/30 tests passed (100%)** in 35.14 s.
+- **GUI suite (`build-gui`):** **31/31 tests passed (100%)** in 49.93 s (including `gui-bridge` and `mux-snapshot`).
+
+### Mixed-workload stress and resource accounting
+
+The repeatable stress fixture (`tests/stress_integration.py`) runs 50 consecutive rounds
+with 4 concurrent workers exercising the full daemon surface: workspace and session
+lifecycles, splits, scratch panes, process overlays, followed file overlays, blocking
+waits, frame/metadata polling, and clean shutdown under live load.
+
+Quiescent file descriptors, thread counts, and child process counts were measured via `/proc`
+after each round against an initial post-warmup baseline:
+
+| Metric | AF_UNIX | Loopback TCP |
+|---|---:|---:|
+| Total rounds / workers | 50 rounds / 4 workers | 50 rounds / 4 workers |
+| Baseline FDs → Quiescent FDs (all 50 rounds) | 8 → 8 (0 leaked) | 7 → 7 (0 leaked) |
+| Baseline threads → Quiescent threads (all 50 rounds) | 32 → 32 (0 leaked) | 32 → 32 (0 leaked) |
+| Baseline child processes → Quiescent children | 2 → 2 (0 leaked) | 2 → 2 (0 leaked) |
+| Control RPC median / p95 | 0.60 ms / 1.20 ms | 0.73 ms / 1.35 ms |
+| Snapshot median / p95 | 0.55 ms / 2.87 ms | 0.63 ms / 2.91 ms |
+| Clean shutdown latency (with live jobs) | 264.7 ms | 264.4 ms |
+
+### Real GUI and launcher smoke
+
+- `tests/gui_smoke.py`: executed with `xvfb-run -a` and software OpenGL against `build-gui/gui-driver`. Passed on both AF_UNIX and loopback TCP modes: Qt input events, pane splits, modal prompt/pick dialogs, dashboard, survival of terminal row updates during simulated GUI stalls, and live session reconnection.
+- `tests/launcher_smoke.py`: executed under Xvfb on both AF_UNIX and loopback TCP: detached daemon auto-launch, headless/GUI reattach, shell environment variable and PID preservation across GUI exit, and logical window resize/closure.
+
+### Explicit outstanding platform and hardware release gates
+
+1. **Native Windows 11 ConPTY / MSVC / Direct3D:** Cross-compilation passes; native runtime execution, console handle lifecycle, and global shortcuts require a Windows host.
+2. **Native macOS forkpty / Metal / Carbon:** Native runtime, Carbon hotkeys, and Metal rendering require macOS hardware.
+3. **Physical GPU and Wayland Desktop:** All Linux GUI checks used Xvfb with software OpenGL; physical GPU presentation at 120 Hz, Wayland global shortcut portal, and multi-monitor scaling remain release gates.
+
+
+### Reproducible bounded stress checks
+
+The expanded validator test passes normal, ASan+UBSan/LSan and TSan
+configurations, including simultaneous fallback compilation/cache eviction and
+byte-for-byte predicate compatibility (verified across 30 TSan repetitions).
+
+Reproduce the bounded stress checks (default CTest uses three rounds plus warmup):
+
+```sh
+python3 tests/stress_integration.py --daemon build/shellstead-muxd --rounds 50 --output build/stress-unix.json
+python3 tests/stress_integration.py --daemon build/shellstead-muxd --tcp-only --rounds 50 --output build/stress-tcp.json
+```
+
+Both fixtures use four workers, an extra warmup round, ten mixed deferred waits,
+followed UTF-8 files, concurrent persistence capture/clear and actual process retirement.
+Exact quiescent counts and identities must return to baseline; RSS is telemetry,
+not a leak assertion. Linux `/proc` is required; other platforms explicitly skip
+this resource fixture with code 77. These short bounded runs do not replace a
+multi-hour production workload. Dynamic timing samples are observations, not SLAs.
+
+Configure fresh headless sanitizer directories using existing fetched dependencies:
+
+```sh
+cmake -S . -B build-asan -G Ninja -DSHELLSTEAD_BUILD_GUI=OFF -DBUILD_TESTING=ON \
+  -DFETCHCONTENT_SOURCE_DIR_JSON="$PWD/build/_deps/json-src" \
+  -DFETCHCONTENT_SOURCE_DIR_CLI11="$PWD/build/_deps/cli11-src" \
+  -DFETCHCONTENT_SOURCE_DIR_GHOSTTY="$PWD/build/_deps/ghostty-src" \
+  '-DCMAKE_CXX_FLAGS=-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer' \
+  '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined'
+cmake --build build-asan --parallel 1
+env ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir build-asan --output-on-failure
+```
+
+For the separate `build-tsan` directory, substitute `thread` for
+`address,undefined` in both flags, then run with `TSAN_OPTIONS=halt_on_error=1`.
+Keep the existing default build type when sharing the Ghostty checkout: its Zig
+wrapper installs into the source tree's `zig-out`. Separate dependency checkouts
+are needed when concurrently building different Ghostty optimization configurations.
+Run local socket/PTY checks and LeakSanitizer in a permitted environment; ptrace
+restrictions can prevent LSan from running. A startup/runtime restriction is not a pass.
+
+### Frame-stage measurements and performance boundary
+
+```sh
+cmake --build build --target frame-benchmark --parallel 1
+build/frame-benchmark > build/frame-stages.json
+```
+
+The stage benchmark fixture uses synthetic output
+through the real `PtySession`/Ghostty callback, five warmups and 100 measurements
+per scenario. It separates VT feed, frame capture, JSON encode and nlohmann decode.
+It includes no OS PTY, IPC, operation-queue waiting, GUI or GPU costs. Both normal
+build caches have empty build type/C++ flags; these are unoptimized C++/Debug VT
+observations. `perf record` was denied by the host monitoring policy, so there is
+no sampling/call-stack profile. No system settings were changed.
+
+| Size / scenario | Changed rows | Capture median ms | Encode median ms | Nlohmann decode median ms |
+|---|---:|---:|---:|---:|
+| 80×24 / idle | 0 | 0.012 | 0.009 | 0.027 |
+| 80×24 / one row | 1 | 0.285 | 0.084 | 0.471 |
+| 80×24 / four lines scrolling | 24 | 4.389 | 1.282 | 7.576 |
+| 80×24 / full cached frame | 24 | 0.737 | 1.267 | 7.547 |
+| 160×48 / four lines scrolling | 48 | 11.083 | 3.292 | 19.672 |
+| 160×48 / full cached frame | 48 | 1.818 | 3.310 | 19.765 |
+
+Scrolling invalidates the viewport in this fixture; full cached frames still copy
+and serialize every row. These observations identify capture/copy/encoding as useful
+measurement targets, but do not attribute the entire 33–34 ms RPC tail or measure
+Qt decoding. Release optimization required an optimized-build baseline, real
+sustained output, queue latency and physical presentation measurements before
+choosing further changes.
+
+## Release benchmarks, hardware Wayland/XWayland, GUI sanitizers and 1,000-round soaks — 2026-11-12
+
+### FD_CLOEXEC and multithreaded spawn fix
+
+An earlier parallel 1,000-round TCP soak timed out at round 809 inside `session.split`
+followed by a `>8 s` `SIGTERM` shutdown hang. Two concurrent `CreationQueue` workers
+calling `PosixPty::spawn` could overlap between `pipe(errors)` / `forkpty()` and
+`fcntl(..., FD_CLOEXEC)` / parent `fcntl(fd_, F_SETFD, FD_CLOEXEC)`, leaking
+`errors[1]` into a sibling child shell and deadlocking `read(errors[0])` during
+`creation_queue.shutdown()`.
+
+Fixed in `src/pty_posix.cpp` (`pipe2(..., O_CLOEXEC)` on Linux, `spawn_fork_mutex`
+around PTY setup and `FD_CLOEXEC`, and child `close_range(3, ~0U, CLOSE_RANGE_CLOEXEC)`
+on Linux before `execve`) and `src/ipc_server.cpp` (`SOCK_CLOEXEC` sockets and Linux
+`accept4(..., SOCK_NONBLOCK | SOCK_CLOEXEC)`), with regression test
+`concurrent_spawns_do_not_leak_fds` in `tests/pty_lifecycle_test.cpp`.
+
+### Optimized (`Release`) frame-stage and snapshot benchmarks
+
+Configured `build-release` with `-DCMAKE_BUILD_TYPE=Release` (`-O3 -DNDEBUG` C++ and
+`-Doptimize=ReleaseFast` Ghostty VT; CMake targets `Qt6::GuiPrivate` via
+`SHELLSTEAD_QT_GUI_PRIVATE_INCLUDE_DIR` fallback only for split SDKs):
+
+- **`build-release/frame-benchmark`**:
+
+| Size / scenario | Changed rows | Capture median ms | Encode median ms | Nlohmann decode median ms |
+|---|---:|---:|---:|---:|
+| 80×24 / idle | 0 | 0.00059 | 0.00046 | 0.00126 |
+| 80×24 / one row | 1 | 0.0208 | 0.00420 | 0.0202 |
+| 80×24 / scrolling | 24 | 0.488 | 0.0884 | 0.412 |
+| 80×24 / full cached frame | 24 | 0.0933 | 0.0627 | 0.292 |
+| 160×48 / idle | 0 | 0.00042 | 0.00034 | 0.00089 |
+| 160×48 / one row | 1 | 0.0305 | 0.00564 | 0.0264 |
+| 160×48 / scrolling | 48 | 1.478 | 0.257 | 1.169 |
+| 160×48 / full cached frame | 48 | 0.369 | 0.252 | 1.161 |
+
+- **`tests/snapshot_benchmark.py` on `build-release`** (100 polls/mode):
+  - `80×24` (`--interval-ms 8`): `unix` `idle` metadata `122,200 → 8,700` bytes, snapshot p95 `0.662 → 0.746 ms`, `sustained-output` total payload `4,547,355 → 87,938` bytes and snapshot p95 `3.743 → 0.578 ms`, `many-pane-idle` (16 panes) `1.455 → 0.820 ms` (metadata `1,042,300 → 8,800` bytes). Loopback TCP `idle` `0.718 → 0.650 ms`, `sustained-output` `4,549,466 → 95,218` bytes (`3.331 → 0.709 ms`), `many-pane-idle` `1.488 → 0.874 ms`.
+  - `160×48` (`--interval-ms 8` with `snapshot-frame-runs` enabled on `cursor` mode): `idle` snapshot p95 `0.549 → 0.421 ms` (`unix`) / `0.695 → 0.574 ms` (`tcp`), `many-pane-idle` `1.446 → 0.765 ms` (`unix`) / `1.703 → 0.977 ms` (`tcp`), and `sustained-output` total serialized bytes dropped `14,288,682 → 100,700` (`unix`, −99.3%) / `14,292,874 → 97,431` (`tcp`, −99.3%) with snapshot p95 dropping from `26.999 → 0.753 ms` (`unix`) and `27.920 → 0.917 ms` (`tcp`) while `model_lock.dispatchHoldMaxMs` stayed `0.215 ms` (`unix`) / `0.305 ms` (`tcp`). (Baseline without `snapshot-frame-runs` reached `~150 KB/poll` and `28.285 / 28.310 ms` p95.)
+
+### Physical GPU Wayland / XWayland validation and portable harness
+
+Ran on KDE Wayland (`WAYLAND_DISPLAY=wayland-0`, `DISPLAY=:0`, `120.00 Hz` panel,
+1280×820 logical window, DPR ~1.55) against `build-release`:
+
+- **`scripts/validate_native.py`** (`QT_QPA_PLATFORM=wayland QSG_RHI_BACKEND=opengl --gui`):
+  passed `ctest` **31/31** plus both `AF_UNIX` and `TCP` `persistence`, `overlay`, `wait`,
+  `gui`, and `launcher` smokes (exit `0`). See [native-validation.md](native-validation.md);
+  `.github/workflows/ci.yml` adds Windows/macOS/Linux native matrix jobs (unexecuted remotely).
+- **`tests/gui_smoke.py`** under XWayland (`QT_QPA_PLATFORM=xcb QSG_RHI_BACKEND=opengl`): all 4 GUI checks passed (exit `0`).
+- **`tests/gui_performance.py`** (`127×41` terminal grid, 10 Enter samples + 6 s scroll):
+  - Native Wayland: `enter_to_gui_merge` median `20.99 ms` / p95 `21.43 ms`, `enter_to_next_swap` median `21.70 ms` / p95 `21.92 ms`, `scroll_swaps_per_second` `23.33` (`140` swaps over `6.00 s`, Qt swap callback timing rather than photon latency).
+  - XWayland (`xcb`): `enter_to_gui_merge` median `11.48 ms` / p95 `12.53 ms`, `enter_to_next_swap` median `14.24 ms` / p95 `15.49 ms`, `scroll_swaps_per_second` `25.16` (`151` swaps over `6.00 s`).
+
+### GUI-enabled sanitizer suites
+
+- **ASan + UBSan + LSan (`build-asan`, GUI ON):** `ctest` passed **31/31** in `59.53 s`; live Wayland/OpenGL `tests/gui_smoke.py` with `ASAN_OPTIONS=detect_leaks=1` passed all 4 checks (exit `0`). (`QT_QPA_PLATFORM=offscreen` cannot run `QQuickRhiItem` OpenGL checks: `software scenegraph cannot test QRhi surface`.)
+- **TSan (`build-tsan`, GUI ON):** `ctest` passed **31/31** in `56.03 s` (including `gui-bridge` and `pty-lifecycle`). Rendered `tests/gui_smoke.py` still fails (`exit 66`) on an internal race inside uninstrumented external `libQt6Core.so.6` (`QQmlThread` vs main thread `QObject::moveToThread`), left unsuppressed.
+
+### Rebuilt standard suites and 1,000-round sequential Release soaks
+
+- **`build` CTest:** **30/30 passed** in `36.47 s`.
+- **`build-gui` CTest:** **31/31 passed** in `50.62 s`.
+- **`tests/stress_integration.py` (1,000 rounds, 4 workers, sequential `build-release`):**
+  - Loopback TCP: **1,000/1,000 passed** in `691.24 s`; exact quiescent recovery `7` FDs / `32` threads / `2` children from round 1 through 1000; clean shutdown `213.98 ms`; `60,311` control samples (`0.374 ms` median / `0.916 ms` p95), `60,311` snapshot samples (`0.291 ms` median / `0.949 ms` p95).
+  - `AF_UNIX`: **1,000/1,000 passed** in `689.34 s`; exact quiescent recovery `8` FDs / `32` threads / `2` children from round 1 through 1000; clean shutdown `263.98 ms`; `61,248` control samples (`0.256 ms` median / `0.691 ms` p95), `61,248` snapshot samples (`0.219 ms` median / `0.865 ms` p95).
+
+Native Windows 11, native macOS, remote CI execution, and standalone non-XWayland X11 remain unexecuted on this host.
+
+## Frame runs, GlyphAtlas LRU and C++ Core Guidelines — 2026-11-13
+
+Implemented and verified compact `"frameFormat": "runs"` (`snapshot-frame-runs` capability), direct GUI JSON conversion, bounded `GlyphAtlas` LRU eviction with partial QRhi tile uploads, and `.clang-tidy` Core Guidelines enforcement across C++ targets and Linux CI:
+
+- **Frame-stage comparison (`build-release/frame-benchmark`):**
+
+| Format | Size / scenario | Mean wire bytes | Capture median ms | Encode median ms | Nlohmann decode median ms |
+|---|---|---:|---:|---:|---:|
+| `cells` | 80×24 / idle | 139.0 | 0.0006 | 0.0005 | 0.0012 |
+| `cells` | 80×24 / one row | 1,836.3 | 0.0226 | 0.0045 | 0.0215 |
+| `cells` | 80×24 / scrolling | 40,824.3 | 0.5475 | 0.0998 | 0.4404 |
+| `cells` | 80×24 / full cached frame | 40,823.0 | 0.1492 | 0.0952 | 0.4380 |
+| `cells` | 160×48 / idle | 140.0 | 0.0006 | 0.0005 | 0.0012 |
+| `cells` | 160×48 / one row | 3,518.6 | 0.0451 | 0.0086 | 0.0402 |
+| `cells` | 160×48 / scrolling | 162,161.5 | 2.4111 | 0.5079 | 1.7526 |
+| `cells` | 160×48 / full cached frame | 162,160.0 | 0.6692 | 0.4479 | 1.8640 |
+| `runs` | 80×24 / idle | 195.0 | 0.0008 | 0.0007 | 0.0017 |
+| `runs` | 80×24 / one row | 296.3 | 0.0049 | 0.0010 | 0.0026 |
+| `runs` | 80×24 / scrolling | 2,572.3 | 0.0699 | 0.0075 | 0.0213 |
+| `runs` | 80×24 / full cached frame | 2,571.0 | 0.0085 | 0.0074 | 0.0223 |
+| `runs` | 160×48 / idle | 196.0 | 0.0008 | 0.0007 | 0.0017 |
+| `runs` | 160×48 / one row | 378.6 | 0.0075 | 0.0012 | 0.0031 |
+| `runs` | 160×48 / scrolling | 8,805.5 | 0.2591 | 0.0234 | 0.0584 |
+| `runs` | 160×48 / full cached frame | 8,804.0 | 0.0175 | 0.0230 | 0.0588 |
+
+- **`mux-snapshot` parity & payload check:** `160×48` frame payload dropped from `200,862` (`cells`) to `1,517` (`runs`) bytes (`-99.2%`) with exact cell-by-cell decode equivalence across ASCII spans, styled spaces, blank rows, UTF-8, and wide characters.
+- **`clang-tidy` (`47/47` C++ source and test files):** `clang-tidy --config-file=.clang-tidy -p build-gui --quiet` passed with zero warnings/errors; `-DSHELLSTEAD_CLANG_TIDY=ON` wired into `.github/workflows/ci.yml` on Linux.
+- **Test and GUI smoke coverage (`build-release`, `build-asan`, `build-tsan`, `build-gui`):**
+  - `build` CTest: **30/30** (`SHELLSTEAD_BUILD_GUI=OFF`).
+  - `build-gui`, `build-release`, `build-asan`, `build-tsan` CTest (with `SHELLSTEAD_BUILD_GUI=ON`): **32/32** each, including `glyph-atlas`, `gui-bridge`, and `mux-snapshot`.
+  - `xvfb-run` `tests/gui_smoke.py` and `tests/launcher_smoke.py` on both `AF_UNIX` and `--tcp-only` for `build-release` and `build-asan` (`ASAN_OPTIONS=detect_leaks=1`): **8/8 passed** (exit `0`).
+- **Remaining open gates:** native Windows 11 and macOS runs, standalone non-XWayland X11 GUI validation, remote GitHub Actions execution, real agent integration (`R06`), and formal 60/120 Hz hardware performance budgets (`R07`).

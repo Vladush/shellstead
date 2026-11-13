@@ -2,19 +2,38 @@ sequenceDiagram
     participant C as shellsteadctl
     participant S as ControlServer
     participant M as Daemon main / MuxState
+    participant L as LayoutStore worker
+    participant F as OverlayFileReader workers
+    participant O as PaneOperations workers
+    participant N as CreationQueue workers
+    participant V as Config/image workers
+    participant R as RetirementQueue
     participant P as PtySession / platform adapter
     participant A as Child process
-    C->>S: agterm-x.shutdown
+    C->>S: shellstead.shutdown
     S->>M: Set stopping flag
     S-->>C: Success response
     M->>S: stop listeners and queued work
     S->>S: Flush briefly, shutdown active sockets, join workers
     S->>M: Cancel deferred jobs on disconnect
+    M->>M: Cancel creation reservations, startup requests and file opens
+    M->>L: Explicit final save attempt and shutdown outside model lock
+    L-->>M: Persistence status, report failure and continue cleanup
+    M->>F: Stop admission and join outside model lock
+    F-->>M: Active file calls returned, queued reads skipped
+    M->>N: Stop admission and drain outside model lock
+    N->>R: Retire stale candidates and settle reservation fences
+    N-->>M: Active and queued creations settled
+    M->>V: Drain cancelled config/image reservations outside lock
+    V-->>M: File work settled, no late publication
+    M->>O: Cancel queued work and join outside model lock
+    O-->>M: Active operations finished and leases released
     M->>M: Destroy model, release pane owners
-    M->>P: stop()
-    P->>P: Stop bounded input writer
+    M->>R: Release all pane owners and drain cleanup
+    R->>P: stop() outside model lock
+    P->>P: Cancel input, then join writer
     P->>A: Platform termination and console close
     A-->>P: Remaining output / process exit
     P->>P: Join I/O threads, close handles, free VT
+    R-->>M: All admitted cleanup finished
     M->>M: Exit daemon
-

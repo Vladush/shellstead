@@ -6,8 +6,9 @@ stateDiagram-v2
     Running --> Running: input, output, resize and snapshots
     Running --> ExitedRetained: child exit reported
     ExitedRetained --> ExitedRetained: text and frame read-back
-    Running --> Stopping: pane close / daemon shutdown
-    ExitedRetained --> Stopping: owner releases pane
-    Stopping --> Released: stop I/O, reap or terminate, free handles
+    Running --> RetirementQueued: final owner released
+    ExitedRetained --> RetirementQueued: final owner released
+    RetirementQueued --> Stopping: retirement worker begins cleanup
+    Stopping --> Released: cancel input, join writer, terminate owned processes, join and free
     Released --> [*]
 

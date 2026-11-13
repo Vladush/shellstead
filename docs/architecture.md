@@ -63,8 +63,7 @@ job is controlled through explicit result/cancel calls instead.
 
 Internal `shellstead.*` commands are versioned by the viewer attach result's
 `protocol: 1`. They include attach/detach, snapshot, raw input, key, paste, resize,
-scroll, answer, wait/cancel, overlay result and shutdown. They are private extensions,
-not additions to upstream's compatibility contract. Snapshot requests contain up to
+scroll, answer, wait/cancel, overlay result and shutdown. Snapshot requests contain up to
 32 `{id,since}` entries and return model metadata, active dialogs and changed frames.
 
 ## Hooks and persistence — Milestone 4
@@ -88,4 +87,4 @@ resize, GUI crashes and shutdown. Exercise native hotkeys, IME, High-DPI monitor
 real agent versions and accessibility on each OS. Add Wayland global-shortcut portal
 support. Measure rendering/IPC under sustained output; consider binary/shared-memory
 frames if profiling justifies it. Provide platform deployment bundles, installers,
-upgrade migration and a full upstream differential conformance suite.
+and a full protocol conformance suite.

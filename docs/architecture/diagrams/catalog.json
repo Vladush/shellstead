@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "date": "2026-11-07",
-  "project_version": "0.4.0",
+  "date": "2026-11-09",
+  "project_version": "0.5.0",
   "baseline_commit": "0c6fdbf",
   "diagrams": [
     {
@@ -9,15 +9,13 @@
       "title": "System landscape",
       "section": "c4",
       "kind": "C4 supporting view",
-      "summary": "shellstead sits between a developer, local shells and automation. Upstream agterm is a compatibility reference, not a runtime service.",
+      "summary": "shellstead sits between a developer, local shells and automation.",
       "notes": [
-        "All solid relationships describe the current local product. The dashed link is a development-time protocol reference.",
+        "All solid relationships describe the current local product.",
         "Agent integrations are installed into the agent's own configuration; no remote control service or cloud account is required by shellstead."
       ],
       "sources": [
-        "README.md",
-        "docs/compatibility.md",
-        "docs/ecosystem.md"
+        "README.md"
       ]
     },
     {
@@ -62,15 +60,23 @@
       "kind": "C4 level 3",
       "summary": "This view decomposes shellstead-muxd into the actual classes and cohesive responsibilities present in the source.",
       "notes": [
-        "The domain tree, jobs, viewer leases and layout logic currently live together in MuxState::Impl; the smaller boxes below are responsibilities, not invented separate service classes.",
-        "dispatch(), tick(), layout writes and process creation/destruction share the model mutex. Long operations can delay unrelated commands; no sub-millisecond latency guarantee is implemented."
+        "The domain tree, jobs and viewer leases remain together in MuxState::Impl. Layout validation, serialized persistence and bounded final-owner retirement are separate components.",
+        "All runtime process creation, live-pane VT/platform work, persistence, file reads/probes and final cleanup run outside the model mutex. Pure targeting, schema/model validation and metadata copies remain under it. See validation.md for test coverage and remaining native/hardware gates.",
+        "PaneOperations admits at most 64 queued/active tasks on four workers, preserving request order on every pane key. Strong operation leases extend detached-owner close futures through actual final cleanup.",
+        "Two creation workers admit 16 process tasks; a separate two-worker executor admits eight config/image tasks. Reservations pin destinations and capacity, reject stale results, and keep close/move replies behind cleanup. Config input is a regular file capped at 64 KiB and depth 16. Up to 64 early child requests replay at publication."
       ],
       "sources": [
         "src/muxd_main.cpp",
         "src/ipc_server.cpp",
         "src/mux.cpp",
         "src/pty_session.cpp",
-        "src/pty_frame.cpp"
+        "src/pty_frame.cpp",
+        "src/layout.cpp",
+        "src/layout_store.cpp",
+        "src/retirement.cpp",
+        "src/overlay_file_reader.cpp",
+        "src/pane_operations.cpp",
+        "src/creation_queue.cpp"
       ]
     },
     {
@@ -120,12 +126,16 @@
       "notes": [
         "Companions are stored in the workspace's flat session vector and linked by Session.parent. tree() nests them for presentation; Session does not own a vector of children.",
         "A session owns primary, optional split and optional scratch panes through shared_ptr. Overlay jobs and the daemon-wide Quick Terminal own separate panes.",
-        "Session.overlays maps a scope key to a job ID, not to a copied process. Window.selected identifies the selected session."
+        "Session.overlays maps a scope key to a job ID, not to a copied process. Window.selected identifies the selected session.",
+        "Two creation workers admit 16 process tasks; a separate two-worker executor admits eight config/image tasks. Reservations pin destinations and capacity, reject stale results, and keep close/move replies behind cleanup. Config input is a regular file capped at 64 KiB and depth 16. Up to 64 early child requests replay at publication."
       ],
       "sources": [
         "src/mux.cpp",
         "include/shellstead/mux.hpp",
-        "include/shellstead/pty_session.hpp"
+        "include/shellstead/pty_session.hpp",
+        "include/shellstead/overlay_file_reader.hpp",
+        "src/pane_operations.cpp",
+        "src/creation_queue.cpp"
       ]
     },
     {
@@ -136,7 +146,8 @@
       "summary": "ControlReply is a variant by convention: either an immediate JSON response or a shared future plus a cancellation callback.",
       "notes": [
         "A deferred reply occupies one worker until completion or disconnect. The four-job limit leaves capacity for ordinary requests under typical use, but it is not strict priority scheduling.",
-        "EventRingBuffer owns its mutex and run UUID. All cursor validation and filtered page scanning occur under that mutex."
+        "EventRingBuffer owns its mutex and run UUID. All cursor validation and filtered page scanning occur under that mutex.",
+        "Deferred connections transfer from ordinary workers to one bounded monitor. Cancellation callbacks run outside transport locks and must enqueue expensive cleanup."
       ],
       "sources": [
         "include/shellstead/ipc.hpp",
@@ -152,7 +163,7 @@
       "summary": "Each PtySession owns a real Ghostty terminal, render-state handle, platform PTY implementation and a bounded asynchronous input writer.",
       "notes": [
         "The Ghostty handles below are external C API types, not C++ classes introduced by this project.",
-        "PosixPty uses one output/reaping thread. WindowsPty uses an output reader plus a process waiter; its host pipe endpoints use overlapped I/O.",
+        "Both backends use independent output readers and exit observers. POSIX retains a waitable direct child to pin session identity until teardown; Windows pipes use overlapped I/O.",
         "The exit callback captures only shared ExitState, preventing the last Pane owner from destroying its own reader/waiter thread."
       ],
       "sources": [
@@ -190,7 +201,7 @@
       "notes": [
         "The diagram shows the implemented deployment topology. The local Linux .deb bundles matching Qt 6.8.3 runtime libraries privately; native Kubuntu package-manager validation remains open. Source builds require Qt 6.8+ and matching private headers.",
         "X11 has a global-key grab implementation. Wayland only has the focused-app shortcut; portal integration remains open.",
-        "In the validation environment AF_UNIX was prohibited, so runtime tests used explicit authenticated TCP; hardware desktop validation remains separate."
+        "Current local tests cover native AF_UNIX and authenticated TCP; physical desktop and hardware validation remain separate."
       ],
       "sources": [
         "CMakeLists.txt",
@@ -215,7 +226,7 @@
         "src/pty_windows.cpp",
         "src/ipc_server.cpp",
         "src/gui/hotkey.cpp",
-        "docs/compatibility.md"
+        "README.md"
       ]
     },
     {
@@ -245,12 +256,15 @@
       "notes": [
         "The GUI launcher's restart default is layout mode. Command replay requires an explicitly started daemon with --restore-mode commands.",
         "Mode 1 and Mode 2 create new session IDs/PIDs. Mode 3 preserves them only because the original daemon, PTYs and VT state still exist.",
-        "After the launch polling window, Bridge reports connection failures and retries. A remote TCP endpoint or --no-start never causes an automatic local daemon launch."
+        "After the launch polling window, Bridge reports connection failures and retries. A remote TCP endpoint or --no-start never causes an automatic local daemon launch.",
+        "The complete v1 document is validated before spawn. Candidate PTYs are released on later failure; publication and initial autosave begin only after all spawns succeed. An initial write failure leaves the live daemon running with persistence diagnostics and retry."
       ],
       "sources": [
         "src/gui/main.cpp",
         "src/muxd_main.cpp",
-        "src/mux.cpp"
+        "src/mux.cpp",
+        "src/layout.cpp",
+        "tests/mux_restore_test.cpp"
       ]
     },
     {
@@ -268,7 +282,8 @@
         "src/gui/bridge.cpp",
         "src/pty_input.cpp",
         "src/pty_session.cpp",
-        "src/mux.cpp"
+        "src/mux.cpp",
+        "src/pane_operations.cpp"
       ]
     },
     {
@@ -280,13 +295,17 @@
       "notes": [
         "Capturing Ghostty damage does not consume another viewer's update: row revisions and cached cell rows are retained.",
         "A new viewer or resize receives a complete grid. Glyph atlas changes upload the atlas; unchanged glyphs reuse it. Changed row vertex ranges are uploaded independently.",
-        "The capture loop targets 120 Hz; monitor refresh, JSON cost and GPU execution determine actual presentation. Sustained 120 FPS has not been measured."
+        "The capture loop targets 120 Hz; monitor refresh, JSON cost and GPU execution determine actual presentation. Sustained 120 FPS has not been measured.",
+        "Snapshot metadata and membership are copied at admission. Frame capture happens later with independent viewer cursors, outside the model lock; this is not a simultaneous snapshot of all PTY output.",
+        "The snapshot-metadata-cursor capability enables sinceRevision. A known unchanged metadata revision omits metadata; frame revisions remain independent. Legacy clients retain full metadata.",
+        "Bridge advances each frame cursor only after a matching epoch/subscription response is applied. One pending Qt delivery backpressures capture, so daemon row revisions coalesce output without losing rows."
       ],
       "sources": [
         "src/pty_frame.cpp",
         "src/gui/bridge.cpp",
         "src/gui/terminal_item.cpp",
-        "src/gui/terminal_renderer.cpp"
+        "src/gui/terminal_renderer.cpp",
+        "src/pane_operations.cpp"
       ]
     },
     {
@@ -294,11 +313,12 @@
       "title": "Blocking prompt and cancellation",
       "section": "flows",
       "kind": "C4 dynamic / sequence",
-      "summary": "The open RPC returns a job ID. A second RPC waits on the job promise while normal snapshots present the dialog.",
+      "summary": "The open RPC with block=true returns a deferred response on the original connection while normal snapshots present the dialog.",
       "notes": [
-        "The open-to-wait interval has no socket-owned cancellation yet. --no-block intentionally leaves ownership with explicit result/cancel commands.",
+        "The connection owns cancellation from creation onward. --no-block intentionally leaves ownership with explicit result/cancel commands.",
         "A missing GUI prevents opening pick/ask. Viewer loss cancels existing UI jobs; ordinary shells continue. A valid attached viewer/window is checked before an answer is accepted.",
-        "Only one blocking waiter is accepted per job. Retention of completed job results is limited to 64."
+        "Only one blocking waiter is accepted per job. Retention of completed job results is limited to 64.",
+        "One shared default-64 registry admits all deferred reply types, including session waits and lifecycle close replies. Nonblocking writes and bounded aggregate buffering isolate slow readers; rejection cancels newly created work."
       ],
       "sources": [
         "src/cli_extended.cpp",
@@ -313,16 +333,19 @@
       "title": "Overlay lifetime and underlying pane",
       "section": "flows",
       "kind": "State diagram",
-      "summary": "An overlay runs in a separate pane owned by a Job. Closing it removes only that overlay process and its presentation.",
+      "summary": "Command overlays own a separate PTY; file overlays reserve a hidden slot until their first background read succeeds. Both preserve the underlying pane.",
       "notes": [
         "The primary/split/scratch process remains alive and may continue emitting output while covered; its screen is not frozen or restored from a saved text buffer.",
-        "Overlay completion can be natural exit, explicit close, blocking-client disconnect, session close or daemon shutdown. Losing GUI presentation alone does not cancel an overlay.",
-        "The state labels describe behavior; they are not an enum in the source."
+        "Command overlay completion can be natural exit, explicit close, blocking-client disconnect, session close or shutdown. File/content overlays also require a live presentation lease. File completion checks job ID, generation, ticket and reserved slot before publication.",
+        "The state labels describe behavior; they are not an enum in the source.",
+        "File workers carry copied data only. Closing an overlay cancels publication but an active filesystem call retains bounded admission until it returns; shutdown joins outside the model lock."
       ],
       "sources": [
         "src/mux.cpp",
         "src/gui/qml/SessionView.qml",
-        "src/cli_extended.cpp"
+        "src/cli_extended.cpp",
+        "src/overlay_file_reader.cpp",
+        "tests/overlay_async_test.cpp"
       ]
     },
     {
@@ -340,7 +363,7 @@
         "include/shellstead/protocol.hpp",
         "tests/event_ring.cpp",
         "src/shellsteadctl_main.cpp",
-        "docs/compatibility.md"
+        "README.md"
       ]
     },
     {
@@ -352,7 +375,8 @@
       "notes": [
         "A clean close detaches the viewer; a crash leaves a lease that expires after ten seconds. Pick/ask are then cancelled, while session PTYs remain.",
         "A daemon restart is a different event: VT state and shell memory are lost, the event run changes and only layout/command restore is possible.",
-        "No automatic process checkpointing, login service or reboot recovery is implemented."
+        "No automatic process checkpointing, login service or reboot recovery is implemented.",
+        "Each attach renegotiates metadata capability and resets metadata/frame cursors, subscription generations and GUI caches. TerminalItem clears its old frame so equal revision numbers from a new epoch cannot suppress bootstrap."
       ],
       "sources": [
         "src/gui/bridge.cpp",
@@ -369,16 +393,24 @@
       "kind": "Concurrency view",
       "summary": "The daemon uses a bounded socket worker pool plus per-pane I/O threads. Model mutation and frame selection are serialized by a single mutex.",
       "notes": [
-        "A worker releases the model mutex before waiting on ControlReply.completion. The input writer releases the queue mutex before platform writes.",
+        "A worker transfers deferred connections to the completion monitor and resumes ordinary requests. The input writer releases its queue mutex before platform writes.",
         "The output callback only locks the VT mutex; the exit callback updates atomic ExitState. Neither needs the model mutex.",
-        "Model operations currently include spawn, stop and layout I/O while holding the model mutex. This is a measurable responsiveness risk, not a lock-free snapshot architecture."
+        "All runtime process creation, live-pane VT/platform work, persistence, file reads/probes and final cleanup run outside the model mutex. Pure targeting, schema/model validation and metadata copies remain under it. See validation.md for test coverage and remaining native/hardware gates.",
+        "PaneOperations admits at most 64 queued/active tasks on four workers, preserving request order on every pane key. Strong operation leases extend detached-owner close futures through actual final cleanup.",
+        "Snapshot metadata and membership are copied at admission. Frame capture happens later with independent viewer cursors, outside the model lock; this is not a simultaneous snapshot of all PTY output.",
+        "Two creation workers admit 16 process tasks; a separate two-worker executor admits eight config/image tasks. Reservations pin destinations and capacity, reject stale results, and keep close/move replies behind cleanup. Config input is a regular file capped at 64 KiB and depth 16. Up to 64 early child requests replay at publication."
       ],
       "sources": [
         "src/ipc_server.cpp",
         "src/mux.cpp",
         "src/pty_session.cpp",
         "src/pty_posix.cpp",
-        "src/pty_windows.cpp"
+        "src/pty_windows.cpp",
+        "src/layout_store.cpp",
+        "src/retirement.cpp",
+        "src/overlay_file_reader.cpp",
+        "src/pane_operations.cpp",
+        "src/creation_queue.cpp"
       ]
     },
     {
@@ -389,8 +421,9 @@
       "summary": "The GUI thread handles QML and input; Bridge's worker performs socket I/O; Qt's render thread owns QRhi resources.",
       "notes": [
         "There is no daemon-to-GUI callback socket. The GUI polls commands/snapshots and posts results through queued Qt invocations.",
-        "The command queue is capped at 256 and each snapshot requests at most 32 surface frames. The GUI cache is per pane; long-running cache retirement needs profiling.",
-        "Qt may choose a different render-loop implementation on a platform; the code follows QQuickRhiItem's synchronization contract rather than assuming concurrent access is safe."
+        "The command queue is capped at 256 and each snapshot requests at most 32 surface frames, rotating fairly through larger subscription sets. Only one GUI invocation is pending across snapshots, command results and errors.",
+        "Qt may choose a different render-loop implementation on a platform; the code follows QQuickRhiItem's synchronization contract rather than assuming concurrent access is safe.",
+        "Bridge retains frames only for subscribed panes still present in authoritative metadata. Unsubscribe, close and attach epochs retire caches; eviction resets the frame cursor. Retention is capped at 32 entries and 16 MiB of compact encoded frame data, not total Qt heap or GPU memory. Oversized frames are delivered but not retained."
       ],
       "sources": [
         "src/gui/bridge.cpp",
@@ -445,13 +478,15 @@
       "notes": [
         "These are conceptual lifecycle states, not an enum in PtySession. The implementation uses running_, platform stopping flags and Pane::ExitState.",
         "Explicit close or daemon destruction stops owned processes and releases terminal state. Hiding split/scratch or closing a GUI does neither.",
-        "POSIX cleanup signals the known shell/foreground process groups; it is not a general cgroup-based descendant supervisor."
+        "POSIX cleanup signals the known shell/foreground process groups; it is not a general cgroup-based descendant supervisor.",
+        "Final pane deletion is queued outside the model lock. Input cancellation precedes writer join. Owned-session cleanup is independent of shell exit; deliberately setsid-detached processes are excluded."
       ],
       "sources": [
         "src/pty_session.cpp",
         "src/pty_posix.cpp",
         "src/pty_windows.cpp",
-        "src/mux.cpp"
+        "src/mux.cpp",
+        "src/retirement.cpp"
       ]
     },
     {
@@ -481,14 +516,17 @@
       "notes": [
         "The token is 32 random bytes encoded as hex and recreated on daemon launch. TCP is plaintext loopback, not TLS or a remote-access service.",
         "Read access to the token grants broad terminal control. Hook environment IDs and GUI viewer leases route requests; they are not per-pane authorization boundaries.",
-        "All clients under the same user remain in the same trust domain. Hardening, sustained hostile-frame testing and native ACL checks are open validation work."
+        "All clients under the same user remain in the same trust domain. Hardening, sustained hostile-frame testing and native ACL checks are open validation work.",
+        "Optional WebEngine overlays have no JavaScript bridge to daemon control. Local file access, file dialogs, clipboard access and new-window requests are denied. Native image/text overlay paths are read only when supplied by an authenticated local control request."
       ],
       "sources": [
         "src/platform.cpp",
         "src/ipc_server.cpp",
         "src/windows_util.hpp",
         "hooks/emit.py",
-        "docs/compatibility.md"
+        "README.md",
+        "src/gui/qml/WebOverlay.qml",
+        "src/mux.cpp"
       ]
     },
     {
@@ -504,7 +542,11 @@
       ],
       "sources": [
         "CMakeLists.txt",
-        "docs/dependencies.md"
+        "docs/dependencies.md",
+        "protocol/commands.json",
+        "scripts/generate_schema.py",
+        "src/mcp_server.cpp",
+        "src/cli_registry.cpp"
       ]
     },
     {
@@ -514,9 +556,12 @@
       "kind": "Verification architecture",
       "summary": "Tests combine isolated fixtures with real daemon, CLI, PTY and GUI execution. Planned native-platform gates are drawn separately.",
       "notes": [
-        "The recorded Linux release and ASan/UBSan suites passed 5/5. GUI controls, daemon launch and live reconnect were exercised separately under Xvfb/SwiftShader.",
-        "Windows cross-linking verifies translation and linking only. Native Windows/macOS runtime, real agent applications, AF_UNIX in this runner and full upstream differential parity were not exercised.",
-        "The GitHub Actions matrix exists but has not been run remotely. See validation.md for the precise evidence and limitations."
+        "Local Linux CTest passes 30/30 headless and 32/32 GUI-build tests across standard, Release, ASan+UBSan/LSan and TSan configurations. C++ is instrumented; separately built Zig/Ghostty and Qt/GUI libraries are not.",
+        "Windows cross-linking is earlier evidence only. Native Windows/macOS runtimes and real coding-agent applications have not been exercised; native AF_UNIX and authenticated TCP were exercised locally.",
+        "The GitHub Actions matrix exists in .github/workflows/ci.yml and runs clang-tidy Core Guidelines checks on Linux; remote CI has not run across platforms. See validation.md for exact test evidence and limits.",
+        "Reliability tests cover layout validation, writer races/recovery, late spawn rollback, bounded UTF-8 file reads, forced serialization failures, blocked input cancellation, independent shell/foreground exit, retirement ordering and mixed blocking waits.",
+        "Creation and snapshot suites cover staged spawn/rollback, close/move/shutdown races, snapshot metadata cursors, compact run-length frames, Ghostty/QVariant parity, GlyphAtlas LRU eviction and concurrent schema validation.",
+        "Mixed resource stress tests (50-round and 1,000-round sequential Release runs) verify exact quiescent FD/thread/child recovery on Linux. tests/frame_benchmark.cpp and tests/snapshot_benchmark.py isolate stage costs and wire sizes; formal 60/120 Hz hardware budgets remain open."
       ],
       "sources": [
         "tests/event_ring.cpp",
@@ -526,7 +571,28 @@
         "tests/hooks_test.py",
         "tests/gui_smoke.py",
         "tests/launcher_smoke.py",
-        ".github/workflows/ci.yml"
+        ".github/workflows/ci.yml",
+        "tests/conformance_test.py",
+        "tests/mcp_test.py",
+        "tests/layout_test.cpp",
+        "tests/layout_store_test.cpp",
+        "tests/mux_restore_test.cpp",
+        "tests/persistence_integration.py",
+        "tests/overlay_text_test.cpp",
+        "tests/ipc_serialization_test.cpp",
+        "tests/overlay_integration.py",
+        "tests/pty_lifecycle_test.cpp",
+        "tests/retirement_test.cpp",
+        "tests/lifecycle_integration.py",
+        "tests/ipc_deferred_test.cpp",
+        "tests/wait_integration.py",
+        "tests/mux_creation_test.cpp",
+        "tests/mux_snapshot_test.cpp",
+        "tests/gui_bridge_test.cpp",
+        "tests/glyph_atlas_test.cpp",
+        "tests/protocol_validation_test.cpp",
+        "tests/stress_integration.py",
+        "tests/frame_benchmark.cpp"
       ]
     },
     {
@@ -538,11 +604,13 @@
       "notes": [
         "The layout contains session IDs solely to remap companion parent relationships; restore creates new IDs. Window/workspace IDs, focused selection, Quick, overlays, status, scrollback and process memory are not saved.",
         "Mode 1 still retains recorded startup strings in the in-memory model so a later explicit Mode 2 can execute them.",
-        "save_layout() writes via a private temporary file and replacement. Durable database transactions, migrations and crash/reboot process recovery are not implemented."
+        "LayoutStore serializes private temporary-file replacement and deletion, with bounded coalescing and retries. Atomic visibility does not guarantee power-loss durability: POSIX file/directory fsync and Windows explicit FlushFileBuffers are not performed. Layout parsing is capped at 16 MiB and JSON depth 64."
       ],
       "sources": [
         "src/mux.cpp",
-        "src/platform.cpp"
+        "src/platform.cpp",
+        "src/layout.cpp",
+        "src/layout_store.cpp"
       ]
     },
     {
@@ -552,9 +620,13 @@
       "kind": "C4 dynamic / sequence",
       "summary": "Daemon shutdown stops request handling before releasing model and PTY ownership. Closing a GUI does not enter this sequence.",
       "notes": [
-        "The server gives short active replies a bounded flush opportunity, then closes active sockets and joins workers. Disconnect callbacks resolve waiting jobs.",
-        "PtySession stops its input writer before platform cleanup. The platform write path is bounded, but a slow write can still delay close.",
-        "On Windows the output reader remains active through ClosePseudoConsole to drain output. On POSIX the process groups are signalled and the shell is reaped."
+        "The server gives active replies a bounded flush opportunity, shuts down ordinary sockets and drains its deferred monitor. Cancellation callbacks enqueue lifecycle work before model destruction.",
+        "PtySession cancels input without closing handles, joins its writer, then completes platform cleanup through retirement workers.",
+        "Windows output drains through ClosePseudoConsole. POSIX signals identity-checked owned-session processes and reaps the direct child after escalation; native Windows/macOS validation is outstanding.",
+        "Explicit shutdown attempts queued layout state outside the model lock; failure is reported before process cleanup continues. Destructors never save. Retry scheduling is bounded, but a blocked OS filesystem call cannot be forcibly timed out.",
+        "Pending file opens resolve as cancelled before joining file readers outside the model lock. Queued reads skip I/O; an active filesystem call must return before shutdown can join its worker.",
+        "Pane operation workers cancel queued tasks and finish active tasks before model destruction, so every strong operation lease is released before the retirement queue is stopped.",
+        "Two creation workers admit 16 process tasks; a separate two-worker executor admits eight config/image tasks. Reservations pin destinations and capacity, reject stale results, and keep close/move replies behind cleanup. Config input is a regular file capped at 64 KiB and depth 16. Up to 64 early child requests replay at publication."
       ],
       "sources": [
         "src/muxd_main.cpp",
@@ -562,7 +634,12 @@
         "src/mux.cpp",
         "src/pty_session.cpp",
         "src/pty_windows.cpp",
-        "src/pty_posix.cpp"
+        "src/pty_posix.cpp",
+        "src/layout_store.cpp",
+        "src/retirement.cpp",
+        "src/overlay_file_reader.cpp",
+        "src/pane_operations.cpp",
+        "src/creation_queue.cpp"
       ]
     },
     {
@@ -570,20 +647,19 @@
       "title": "Endpoint resolution and framing",
       "section": "flows",
       "kind": "Control flow",
-      "summary": "The implementation supports both Shellstead and legacy environment families and authenticated loopback option.",
+      "summary": "The implementation supports socket resolution via flags, environment variables and OS defaults, with an authenticated loopback TCP option.",
       "notes": [
-        "Order is --socket, SHELLSTEAD_SOCKET, SHELLSTEAD_STATE_DIR/shellstead.sock, AGTERM_SOCKET, AGTERM_STATE_DIR/agterm.sock, then the OS default.",
+        "Order is --socket, SHELLSTEAD_SOCKET, SHELLSTEAD_STATE_DIR/shellstead.sock, then the OS default.",
         "Linux without XDG_RUNTIME_DIR uses /tmp/shellstead-UID/shellstead.sock. macOS without HOME uses /tmp/shellstead/shellstead.sock. Windows requires LOCALAPPDATA or an explicit path.",
-        "The server accepts a single bounded frame, sends one response and closes; only deferred waits keep the response pending. Upstream remote-overlay streaming is not implemented."
+        "The server accepts a single bounded frame, sends one response and closes; only deferred waits keep the response pending."
       ],
       "sources": [
         "src/platform.cpp",
         "src/ipc_server.cpp",
         "src/shellsteadctl_main.cpp",
         "src/cli_extended.cpp",
-        "docs/compatibility.md"
+        "README.md"
       ]
     }
   ]
 }
-

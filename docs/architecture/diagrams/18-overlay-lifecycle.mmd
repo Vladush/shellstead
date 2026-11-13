@@ -1,5 +1,17 @@
 stateDiagram-v2
-    [*] --> OverlayRunning: session.overlay.open creates job
+    [*] --> OverlayRunning: command overlay creates PTY job
+    [*] --> FileOpening: file overlay reserves hidden slot
+    FileOpening --> FileVisible: worker read succeeds and reservation is current
+    FileOpening --> RetainedResult: read error / close / disconnect
+    FileVisible --> FileReading: follow refresh admitted
+    FileReading --> FileVisible: current result updates content or diagnostic
+    FileReading --> RetainedResult: close cancels publication
+    FileVisible --> RetainedResult: close / presentation lost
+    note left of FileReading
+        Existing content stays visible.
+        Worker carries no model owners.
+        Late cancelled results are discarded.
+    end note
     state OverlayRunning {
         [*] --> OwnPTY
         OwnPTY --> Visible: GUI snapshot presents surface
@@ -8,11 +20,10 @@ stateDiagram-v2
     }
     OverlayRunning --> Finishing: child exits
     OverlayRunning --> Finishing: close / cancel / session close
-    Finishing --> RetainedResult: stop overlay PTY and resolve promise
+    Finishing --> RetainedResult: off-lock retirement finishes and result resolves
     note right of RetainedResult
         Overlay removed from next snapshot.
         Underlying surface becomes visible.
     end note
     RetainedResult --> Evicted: completed result retention exceeds 64
     Evicted --> [*]
-

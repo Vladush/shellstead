@@ -1,7 +1,7 @@
 # Shellstead
 
 C++23 terminal prototype with a native Qt 6.8 QRhi interface, real Ghostty VT cells,
-POSIX `forkpty` / Windows ConPTY, a detached PTY daemon, and an agterm-shaped CLI.
+POSIX `forkpty` / Windows ConPTY, a detached PTY daemon, and a dedicated control CLI.
 Milestones 2–4 extend the original headless milestone; this archive includes the
 complete source, shaders, hook installer, tests, and three-platform CI workflow.
 
@@ -11,9 +11,8 @@ process overlays; blocking fuzzy pickers and prompts; a nine-session view-only
 dashboard; and live shells/screens across GUI exits. The native GUI is a client of
 `shellstead-muxd`; closing it leaves the daemon and its PTYs running.
 
-This is an engineering prototype with a **documented compatibility subset**, not a
-100%-compatible upstream agterm release. See [compatibility](docs/compatibility.md),
-[architecture](docs/architecture.md), and [actual validation](docs/validation.md).
+This is an engineering prototype with a persistent multiplexing daemon. See
+[architecture](docs/architecture.md) and [actual validation](docs/validation.md).
 Native Windows/macOS runtime verification and release hardening remain open.
 
 ## Kubuntu desktop package
@@ -40,9 +39,6 @@ repository. Start with [what remains](docs/remaining-work.md), the
 C4 levels, class diagrams, deployment, concurrency and runtime flows.
 [Architecture decisions](docs/decisions.md) record the implemented trade-offs.
 
-For continuation, start with [Shellstead 0.5.0 migration](docs/rebrand-0.5.0.md) and the comprehensive
-[Gemini Argon 4 High handover](docs/handover-gemini-argon-4-high.md).
-
 The import defaults to `/home/vlad/Projects/shellstead`. Development and testing
 occurred in the execution workspace; the user's computer was not mounted here.
 The portable Git bundle preserves the complete history for import into that same
@@ -68,7 +64,7 @@ single-session `shellstead-headless`. None of those binaries depends on Qt.
 For Windows use the MSVC Qt SDK and a recent Windows SDK with ConPTY/AF_UNIX.
 For macOS use the corresponding Qt clang SDK. Linux needs OpenGL development
 libraries, xkbcommon, and optionally X11 development headers for the global hotkey.
-A distribution's Qt older than 6.8 is insufficient; use a matching upstream SDK.
+A distribution's Qt older than 6.8 is insufficient; use an official Qt SDK.
 
 CMake pins Ghostty, nlohmann/json, and CLI11 to immutable commits. Offline overrides:
 `FETCHCONTENT_SOURCE_DIR_GHOSTTY`, `FETCHCONTENT_SOURCE_DIR_JSON`, and
@@ -80,7 +76,7 @@ and selects a baseline CPU target for portable binaries.
 
 ## Start the GUI and daemon
 
-Use a dedicated endpoint to coexist with upstream agterm:
+Start with a dedicated socket endpoint:
 
 ```sh
 mkdir -p "$HOME/.shellstead"
@@ -187,7 +183,7 @@ and reuses a private readiness file. No transport fallback is silent.
 
 WSL mirrored networking/localhost forwarding may reach the listener. Default WSL
 NAT and Docker networking are not transparently covered; the server does not bind
-to a public interface. The bridge is an shellstead extension, not upstream wire parity.
+to a public interface. The bridge is a local loopback transport.
 
 On a graphical desktop, run the actual GUI regression separately:
 

@@ -12,6 +12,7 @@ classDiagram
         +spawn(options, output, exited)*
         +write(bytes) bool*
         +resize(cols, rows)*
+        +cancel_io()*
         +stop()*
     }
     class PosixPty {
@@ -19,7 +20,8 @@ classDiagram
         -pid_
         -reader_
         -stopping_
-        -reaped_
+        -waiter_
+        -input_cancelled_
     }
     class WindowsPty {
         -pc_
@@ -31,6 +33,7 @@ classDiagram
         -waiter_
     }
     class PtySession {
+        -lifecycle_mutex_
         -vt_mutex_
         -queue_mutex_
         -queue_cv_

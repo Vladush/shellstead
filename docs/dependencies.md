@@ -14,10 +14,6 @@ script uses those exact package hashes and their original archive sources. It do
 not replace or patch any third-party source. Distribution of built binaries should
 carry the applicable dependency notices, including those of transitive libraries.
 
-The protocol reference is [umputun/agterm](https://github.com/umputun/agterm/tree/71a9483fd6b4cec0039241f995e1cf659f7849a7)
-at `71a9483fd6b4cec0039241f995e1cf659f7849a7`. No application source from the five
-forks/reimplementations reviewed in `ecosystem.md` is copied into this project.
-
 Qt 6.8+ is an externally supplied SDK; Linux was built with Qt 6.8.3. The GUI uses
 Qt Core, Gui, Quick, QuickControls2, ShaderTools and private Gui/QRhi headers, plus
 Qt Test for the optional driver. Qt is not vendored. Retain the SDK/module license

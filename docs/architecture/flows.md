@@ -22,6 +22,9 @@ flowchart TD
     spawn["Start sibling shellstead-muxd detached"]
     restore{"Saved layout exists?"}
     mode{"Explicit daemon restore mode?"}
+    validate["Read bounded file and validate entire layout"]
+    commit["Publish complete staged tree; enqueue initial save"]
+    failed["Fail startup; release staged PTYs; preserve source layout"]
     fresh["Create default workspace and shell"]
     layout["Mode 1: reconstruct tree with fresh shells"]
     commands["Mode 2: reconstruct tree and rerun startup commands"]
@@ -33,17 +36,23 @@ flowchart TD
     probe -->|"No"| allowed
     allowed -->|"Yes"| spawn --> restore
     allowed -->|"No"| retry
-    restore -->|"No"| fresh --> attach
-    restore -->|"Yes"| mode
-    mode -->|"layout, launcher default"| layout --> attach
-    mode -->|"commands, explicit"| commands --> attach
+    restore -->|"No"| fresh --> commit
+    restore -->|"Yes"| validate --> mode
+    validate -->|"Invalid"| failed
+    mode -->|"layout, launcher default"| layout --> commit
+    mode -->|"commands, explicit"| commands --> commit
+    layout -->|"Spawn failure"| failed
+    commands -->|"Spawn failure"| failed
+    fresh -->|"Spawn failure"| failed
+    commit --> attach
 ```
 
 - The GUI launcher's restart default is layout mode. Command replay requires an explicitly started daemon with --restore-mode commands.
 - Mode 1 and Mode 2 create new session IDs/PIDs. Mode 3 preserves them only because the original daemon, PTYs and VT state still exist.
 - After the launch polling window, Bridge reports connection failures and retries. A remote TCP endpoint or --no-start never causes an automatic local daemon launch.
+- The complete v1 document is validated before spawn. Candidate PTYs are released on later failure; publication and initial autosave begin only after all spawns succeed. An initial write failure leaves the live daemon running with persistence diagnostics and retry.
 
-**Source:** [src/gui/main.cpp](../../src/gui/main.cpp), [src/muxd_main.cpp](../../src/muxd_main.cpp), [src/mux.cpp](../../src/mux.cpp)
+**Source:** [src/gui/main.cpp](../../src/gui/main.cpp), [src/muxd_main.cpp](../../src/muxd_main.cpp), [src/mux.cpp](../../src/mux.cpp), [src/layout.cpp](../../src/layout.cpp), [tests/mux_restore_test.cpp](../../tests/mux_restore_test.cpp)
 
 ## 15. Keyboard and output round trip
 
@@ -58,19 +67,22 @@ sequenceDiagram
     participant UI as TerminalItem
     participant B as Bridge worker
     participant M as MuxState
+    participant O as PaneOperations worker
     participant P as PtySession
     participant S as Shell
     UI->>B: Enqueue key / paste / raw input
     B->>M: NDJSON command with pane ID
-    M->>P: key_input / paste_input / write_input
+    M->>O: Admit copied input and pane lease
+    O->>P: key_input / paste_input / write_input outside model lock
     P->>P: Encode with current Ghostty modes
     P->>P: Enqueue bytes within 4 MiB budget
-    M-->>B: Accepted or error response
+    O-->>B: Accepted or error response via ControlReply
     P->>S: Dedicated writer sends PTY bytes
     S-->>P: Output reader receives terminal bytes
     P->>P: Feed VT under mutex, increment revision
     B->>M: snapshot with pane revision
-    M->>P: frame(since)
+    M->>O: Copy metadata and admit ordered frame capture
+    O->>P: frame(since)
     P-->>B: Changed rows and cursor via snapshot
     B-->>UI: Queued frameReceived update
 ```
@@ -78,7 +90,7 @@ sequenceDiagram
 - Each Bridge command and each snapshot are separate request/response connections. Queue admission is the control acknowledgment; it does not mean the child has consumed input.
 - CLI session.type replaces LF with Return. GUI paste instead uses Ghostty's bracketed-paste encoder. Dashboard views send neither input nor resize commands.
 
-**Source:** [src/gui/terminal_item.cpp](../../src/gui/terminal_item.cpp), [src/gui/bridge.cpp](../../src/gui/bridge.cpp), [src/pty_input.cpp](../../src/pty_input.cpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/mux.cpp](../../src/mux.cpp)
+**Source:** [src/gui/terminal_item.cpp](../../src/gui/terminal_item.cpp), [src/gui/bridge.cpp](../../src/gui/bridge.cpp), [src/pty_input.cpp](../../src/pty_input.cpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/mux.cpp](../../src/mux.cpp), [src/pane_operations.cpp](../../src/pane_operations.cpp)
 
 ## 16. Damage capture and GPU rendering
 
@@ -93,16 +105,21 @@ sequenceDiagram
     participant P as PtySession
     participant V as Ghostty VT
     participant B as Bridge worker
+    participant M as MuxState
+    participant O as PaneOperations worker
     participant I as TerminalItem / GUI thread
     participant R as TerminalRenderer / render thread
     P->>V: Feed output under VT mutex
-    B->>P: frame(since) via mux snapshot
+    B->>M: Snapshot with negotiated metadata and independent frame cursors
+    M->>O: Full or unchanged metadata at admission revision, retained pane lease
+    O->>P: frame(since) outside model lock
     P->>V: Update render state, inspect damaged rows
     V-->>P: Cells, styles, colors and cursor
     P->>P: Cache rows with revisions
     P-->>B: Full grid or per-viewer delta
-    B-->>I: Queued immutable snapshot
-    I->>I: Merge row cache, request update
+    B-->>I: One pending immutable delivery, epoch and subscription tickets
+    I->>I: Reject obsolete tickets, merge bounded cache, advance applied cursors
+    I-->>B: Delivery consumed, capture may resume
     R->>I: synchronize while Qt protects GUI state
     I-->>R: Frame, DPI, selection and dimensions
     R->>R: Rasterize missing glyphs into atlas
@@ -113,14 +130,17 @@ sequenceDiagram
 - Capturing Ghostty damage does not consume another viewer's update: row revisions and cached cell rows are retained.
 - A new viewer or resize receives a complete grid. Glyph atlas changes upload the atlas; unchanged glyphs reuse it. Changed row vertex ranges are uploaded independently.
 - The capture loop targets 120 Hz; monitor refresh, JSON cost and GPU execution determine actual presentation. Sustained 120 FPS has not been measured.
+- Snapshot metadata and membership are copied at admission. Frame capture happens later with independent viewer cursors, outside the model lock; this is not a simultaneous snapshot of all PTY output.
+- The snapshot-metadata-cursor capability enables sinceRevision. A known unchanged metadata revision omits metadata; frame revisions remain independent. Legacy clients retain full metadata.
+- Bridge advances each frame cursor only after a matching epoch/subscription response is applied. One pending Qt delivery backpressures capture, so daemon row revisions coalesce output without losing rows.
 
-**Source:** [src/pty_frame.cpp](../../src/pty_frame.cpp), [src/gui/bridge.cpp](../../src/gui/bridge.cpp), [src/gui/terminal_item.cpp](../../src/gui/terminal_item.cpp), [src/gui/terminal_renderer.cpp](../../src/gui/terminal_renderer.cpp)
+**Source:** [src/pty_frame.cpp](../../src/pty_frame.cpp), [src/gui/bridge.cpp](../../src/gui/bridge.cpp), [src/gui/terminal_item.cpp](../../src/gui/terminal_item.cpp), [src/gui/terminal_renderer.cpp](../../src/gui/terminal_renderer.cpp), [src/pane_operations.cpp](../../src/pane_operations.cpp)
 
 ## 17. Blocking prompt and cancellation
 
 **C4 dynamic / sequence**
 
-The open RPC returns a job ID. A second RPC waits on the job promise while normal snapshots present the dialog.
+The open RPC with block=true returns a deferred response on the original connection while normal snapshots present the dialog.
 
 [Editable Mermaid](diagrams/17-blocking-dialog.mmd) · [Rendered SVG](rendered/17-blocking-dialog.svg)
 
@@ -128,39 +148,41 @@ The open RPC returns a job ID. A second RPC waits on the job promise while norma
 sequenceDiagram
     participant C as shellsteadctl
     participant S as ControlServer worker
+    participant D as Deferred completion monitor
     participant M as MuxState / Job
     participant G as GUI / Bridge
     participant U as Developer
-    C->>S: ask.open or pick.open
+    C->>S: ask.open or pick.open, block=true
     S->>M: Validate viewer availability, create promise
-    M-->>C: Job ID, first connection closes
-    C->>S: agterm-x.wait with job ID
-    S->>M: Obtain future and cancellation callback
+    M-->>S: Deferred future and cancellation callback
+    S->>D: Transfer socket and future, free ordinary worker
+    Note over C,D: The original connection stays open until completion
     G->>M: Periodic snapshot
     M-->>G: Pending dialog arguments
     G-->>U: Display prompt or fuzzy picker
     alt Developer answers
         U->>G: Choose / enter text / Escape
-        G->>M: agterm-x.answer with viewer lease
+        G->>M: shellstead.answer with viewer lease
         M->>M: Resolve once, retain result
-        M-->>S: Future ready
-        S-->>C: One response, wait connection closes
+        M-->>D: Future ready
+        D-->>C: One response, original connection closes
     else Waiting caller disconnects
-        C--xS: EOF / Ctrl+C disconnect
-        S->>M: cancel callback
+        C--xD: EOF / Ctrl+C disconnect
+        D->>M: cancel callback outside transport locks
         M->>M: Resolve cancelled and remove UI job
         G->>M: Next snapshot
         M-->>G: Dialog removed
     else Last viewer disappears
         M->>M: Tick expires lease, presentation-lost
-        M-->>S: Future ready with cancelled result
-        S-->>C: Cancellation result, CLI exits 130
+        M-->>D: Future ready with cancelled result
+        D-->>C: Cancellation result, CLI exits 130
     end
 ```
 
-- The open-to-wait interval has no socket-owned cancellation yet. --no-block intentionally leaves ownership with explicit result/cancel commands.
+- The connection owns cancellation from creation onward. --no-block intentionally leaves ownership with explicit result/cancel commands.
 - A missing GUI prevents opening pick/ask. Viewer loss cancels existing UI jobs; ordinary shells continue. A valid attached viewer/window is checked before an answer is accepted.
 - Only one blocking waiter is accepted per job. Retention of completed job results is limited to 64.
+- One shared default-64 registry admits all deferred reply types, including session waits and lifecycle close replies. Nonblocking writes and bounded aggregate buffering isolate slow readers; rejection cancels newly created work.
 
 **Source:** [src/cli_extended.cpp](../../src/cli_extended.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/mux.cpp](../../src/mux.cpp), [src/gui/bridge.cpp](../../src/gui/bridge.cpp), [src/gui/qml/Main.qml](../../src/gui/qml/Main.qml)
 
@@ -168,13 +190,25 @@ sequenceDiagram
 
 **State diagram**
 
-An overlay runs in a separate pane owned by a Job. Closing it removes only that overlay process and its presentation.
+Command overlays own a separate PTY; file overlays reserve a hidden slot until their first background read succeeds. Both preserve the underlying pane.
 
 [Editable Mermaid](diagrams/18-overlay-lifecycle.mmd) · [Rendered SVG](rendered/18-overlay-lifecycle.svg)
 
 ```mermaid
 stateDiagram-v2
-    [*] --> OverlayRunning: session.overlay.open creates job
+    [*] --> OverlayRunning: command overlay creates PTY job
+    [*] --> FileOpening: file overlay reserves hidden slot
+    FileOpening --> FileVisible: worker read succeeds and reservation is current
+    FileOpening --> RetainedResult: read error / close / disconnect
+    FileVisible --> FileReading: follow refresh admitted
+    FileReading --> FileVisible: current result updates content or diagnostic
+    FileReading --> RetainedResult: close cancels publication
+    FileVisible --> RetainedResult: close / presentation lost
+    note left of FileReading
+        Existing content stays visible.
+        Worker carries no model owners.
+        Late cancelled results are discarded.
+    end note
     state OverlayRunning {
         [*] --> OwnPTY
         OwnPTY --> Visible: GUI snapshot presents surface
@@ -183,7 +217,7 @@ stateDiagram-v2
     }
     OverlayRunning --> Finishing: child exits
     OverlayRunning --> Finishing: close / cancel / session close
-    Finishing --> RetainedResult: stop overlay PTY and resolve promise
+    Finishing --> RetainedResult: off-lock retirement finishes and result resolves
     note right of RetainedResult
         Overlay removed from next snapshot.
         Underlying surface becomes visible.
@@ -193,10 +227,11 @@ stateDiagram-v2
 ```
 
 - The primary/split/scratch process remains alive and may continue emitting output while covered; its screen is not frozen or restored from a saved text buffer.
-- Overlay completion can be natural exit, explicit close, blocking-client disconnect, session close or daemon shutdown. Losing GUI presentation alone does not cancel an overlay.
+- Command overlay completion can be natural exit, explicit close, blocking-client disconnect, session close or shutdown. File/content overlays also require a live presentation lease. File completion checks job ID, generation, ticket and reserved slot before publication.
 - The state labels describe behavior; they are not an enum in the source.
+- File workers carry copied data only. Closing an overlay cancels publication but an active filesystem call retains bounded admission until it returns; shutdown joins outside the model lock.
 
-**Source:** [src/mux.cpp](../../src/mux.cpp), [src/gui/qml/SessionView.qml](../../src/gui/qml/SessionView.qml), [src/cli_extended.cpp](../../src/cli_extended.cpp)
+**Source:** [src/mux.cpp](../../src/mux.cpp), [src/gui/qml/SessionView.qml](../../src/gui/qml/SessionView.qml), [src/cli_extended.cpp](../../src/cli_extended.cpp), [src/overlay_file_reader.cpp](../../src/overlay_file_reader.cpp), [tests/overlay_async_test.cpp](../../tests/overlay_async_test.cpp)
 
 ## 19. Independent event cursors
 
@@ -231,7 +266,7 @@ sequenceDiagram
 - Filters still advance over nonmatching events; a full page stops at its final matching event. Reads never remove ring entries.
 - A wrong run, expired cursor or future cursor returns ok:false plus a fresh anchor under result.events. Callers must decide how to recover from a gap.
 
-**Source:** [include/shellstead/protocol.hpp](../../include/shellstead/protocol.hpp), [tests/event_ring.cpp](../../tests/event_ring.cpp), [src/shellsteadctl_main.cpp](../../src/shellsteadctl_main.cpp), [docs/compatibility.md](../../docs/compatibility.md)
+**Source:** [include/shellstead/protocol.hpp](../../include/shellstead/protocol.hpp), [tests/event_ring.cpp](../../tests/event_ring.cpp), [src/shellsteadctl_main.cpp](../../src/shellsteadctl_main.cpp), [README.md](../../README.md)
 
 ## 20. Live daemon reconnect
 
@@ -253,17 +288,19 @@ sequenceDiagram
     Note over M,S: Same PID, variables, jobs and VT remain alive
     S-->>M: Output while no GUI is connected
     M->>M: Update VT and event history
-    N->>M: Probe endpoint, attach new viewer
+    N->>M: Probe version capabilities, attach new viewer
     M-->>N: Existing model and session IDs
-    N->>M: snapshot since=0
+    N->>N: New epoch, clear caches and reset subscriptions
+    N->>M: snapshot frame since=0, metadata sinceRevision=0 if supported
     M-->>N: Full current grid and cursor
-    N->>M: Later input / incremental snapshots
+    N->>M: Later input / incremental snapshots after GUI applies each response
     M->>S: Input to original process
 ```
 
 - A clean close detaches the viewer; a crash leaves a lease that expires after ten seconds. Pick/ask are then cancelled, while session PTYs remain.
 - A daemon restart is a different event: VT state and shell memory are lost, the event run changes and only layout/command restore is possible.
 - No automatic process checkpointing, login service or reboot recovery is implemented.
+- Each attach renegotiates metadata capability and resets metadata/frame cursors, subscription generations and GUI caches. TerminalItem clears its old frame so equal revision numbers from a new epoch cannot suppress bootstrap.
 
 **Source:** [src/gui/bridge.cpp](../../src/gui/bridge.cpp), [src/gui/main.cpp](../../src/gui/main.cpp), [src/mux.cpp](../../src/mux.cpp), [tests/gui_smoke.py](../../tests/gui_smoke.py), [tests/launcher_smoke.py](../../tests/launcher_smoke.py)
 
@@ -354,17 +391,19 @@ stateDiagram-v2
     Running --> Running: input, output, resize and snapshots
     Running --> ExitedRetained: child exit reported
     ExitedRetained --> ExitedRetained: text and frame read-back
-    Running --> Stopping: pane close / daemon shutdown
-    ExitedRetained --> Stopping: owner releases pane
-    Stopping --> Released: stop I/O, reap or terminate, free handles
+    Running --> RetirementQueued: final owner released
+    ExitedRetained --> RetirementQueued: final owner released
+    RetirementQueued --> Stopping: retirement worker begins cleanup
+    Stopping --> Released: cancel input, join writer, terminate owned processes, join and free
     Released --> [*]
 ```
 
 - These are conceptual lifecycle states, not an enum in PtySession. The implementation uses running_, platform stopping flags and Pane::ExitState.
 - Explicit close or daemon destruction stops owned processes and releases terminal state. Hiding split/scratch or closing a GUI does neither.
 - POSIX cleanup signals the known shell/foreground process groups; it is not a general cgroup-based descendant supervisor.
+- Final pane deletion is queued outside the model lock. Input cancellation precedes writer join. Owned-session cleanup is independent of shell exit; deliberately setsid-detached processes are excluded.
 
-**Source:** [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp), [src/mux.cpp](../../src/mux.cpp)
+**Source:** [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp), [src/mux.cpp](../../src/mux.cpp), [src/retirement.cpp](../../src/retirement.cpp)
 
 ## 31. Explicit daemon shutdown
 
@@ -379,34 +418,58 @@ sequenceDiagram
     participant C as shellsteadctl
     participant S as ControlServer
     participant M as Daemon main / MuxState
+    participant L as LayoutStore worker
+    participant F as OverlayFileReader workers
+    participant O as PaneOperations workers
+    participant N as CreationQueue workers
+    participant V as Config/image workers
+    participant R as RetirementQueue
     participant P as PtySession / platform adapter
     participant A as Child process
-    C->>S: agterm-x.shutdown
+    C->>S: shellstead.shutdown
     S->>M: Set stopping flag
     S-->>C: Success response
     M->>S: stop listeners and queued work
     S->>S: Flush briefly, shutdown active sockets, join workers
     S->>M: Cancel deferred jobs on disconnect
+    M->>M: Cancel creation reservations, startup requests and file opens
+    M->>L: Explicit final save attempt and shutdown outside model lock
+    L-->>M: Persistence status, report failure and continue cleanup
+    M->>F: Stop admission and join outside model lock
+    F-->>M: Active file calls returned, queued reads skipped
+    M->>N: Stop admission and drain outside model lock
+    N->>R: Retire stale candidates and settle reservation fences
+    N-->>M: Active and queued creations settled
+    M->>V: Drain cancelled config/image reservations outside lock
+    V-->>M: File work settled, no late publication
+    M->>O: Cancel queued work and join outside model lock
+    O-->>M: Active operations finished and leases released
     M->>M: Destroy model, release pane owners
-    M->>P: stop()
-    P->>P: Stop bounded input writer
+    M->>R: Release all pane owners and drain cleanup
+    R->>P: stop() outside model lock
+    P->>P: Cancel input, then join writer
     P->>A: Platform termination and console close
     A-->>P: Remaining output / process exit
     P->>P: Join I/O threads, close handles, free VT
+    R-->>M: All admitted cleanup finished
     M->>M: Exit daemon
 ```
 
-- The server gives short active replies a bounded flush opportunity, then closes active sockets and joins workers. Disconnect callbacks resolve waiting jobs.
-- PtySession stops its input writer before platform cleanup. The platform write path is bounded, but a slow write can still delay close.
-- On Windows the output reader remains active through ClosePseudoConsole to drain output. On POSIX the process groups are signalled and the shell is reaped.
+- The server gives active replies a bounded flush opportunity, shuts down ordinary sockets and drains its deferred monitor. Cancellation callbacks enqueue lifecycle work before model destruction.
+- PtySession cancels input without closing handles, joins its writer, then completes platform cleanup through retirement workers.
+- Windows output drains through ClosePseudoConsole. POSIX signals identity-checked owned-session processes and reaps the direct child after escalation; native Windows/macOS validation is outstanding.
+- Explicit shutdown attempts queued layout state outside the model lock; failure is reported before process cleanup continues. Destructors never save. Retry scheduling is bounded, but a blocked OS filesystem call cannot be forcibly timed out.
+- Pending file opens resolve as cancelled before joining file readers outside the model lock. Queued reads skip I/O; an active filesystem call must return before shutdown can join its worker.
+- Pane operation workers cancel queued tasks and finish active tasks before model destruction, so every strong operation lease is released before the retirement queue is stopped.
+- Two creation workers admit 16 process tasks; a separate two-worker executor admits eight config/image tasks. Reservations pin destinations and capacity, reject stale results, and keep close/move replies behind cleanup. Config input is a regular file capped at 64 KiB and depth 16. Up to 64 early child requests replay at publication.
 
-**Source:** [src/muxd_main.cpp](../../src/muxd_main.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/mux.cpp](../../src/mux.cpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp)
+**Source:** [src/muxd_main.cpp](../../src/muxd_main.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/mux.cpp](../../src/mux.cpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/layout_store.cpp](../../src/layout_store.cpp), [src/retirement.cpp](../../src/retirement.cpp), [src/overlay_file_reader.cpp](../../src/overlay_file_reader.cpp), [src/pane_operations.cpp](../../src/pane_operations.cpp), [src/creation_queue.cpp](../../src/creation_queue.cpp)
 
 ## 32. Endpoint resolution and framing
 
 **Control flow**
 
-The implementation supports both Shellstead and legacy environment families and authenticated loopback option.
+The implementation supports socket resolution via flags, environment variables and OS defaults, with an authenticated loopback TCP option.
 
 [Editable Mermaid](diagrams/32-endpoint-resolution.mmd) · [Rendered SVG](rendered/32-endpoint-resolution.svg)
 
@@ -415,14 +478,11 @@ flowchart TD
     flag{"Explicit --socket?"}
     env{"SHELLSTEAD_SOCKET set?"}
     state{"SHELLSTEAD_STATE_DIR set?"}
-    legacyEnv{"AGTERM_SOCKET set?"}
-    legacyState{"AGTERM_STATE_DIR set?"}
-    legacyPath["Use legacy directory / agterm.sock"]
     os["OS runtime default | Windows, Linux or macOS"]
     statePath["Use state directory / shellstead.sock"]
     endpoint["Resolved endpoint"]
     kind{"Starts with tcp://127.0.0.1:PORT?"}
-    token["Token file: flag, SHELLSTEAD, then AGTERM"]
+    token["Token file: flag or SHELLSTEAD_TOKEN_FILE"]
     unix["Connect AF_UNIX"]
     tcp["Connect IPv4 loopback, include token"]
     frame["Send one bounded NDJSON request"]
@@ -432,19 +492,15 @@ flowchart TD
     env -->|"Yes"| endpoint
     env -->|"No"| state
     state -->|"Yes"| statePath --> endpoint
-    state -->|"No"| legacyEnv
-    legacyEnv -->|"Yes"| endpoint
-    legacyEnv -->|"No"| legacyState
-    legacyState -->|"Yes"| legacyPath --> endpoint
-    legacyState -->|"No"| os --> endpoint
+    state -->|"No"| os --> endpoint
     endpoint --> kind
     kind -->|"Yes"| token --> tcp --> frame
     kind -->|"No"| unix --> frame
     frame --> response
 ```
 
-- Order is --socket, SHELLSTEAD_SOCKET, SHELLSTEAD_STATE_DIR/shellstead.sock, AGTERM_SOCKET, AGTERM_STATE_DIR/agterm.sock, then the OS default.
+- Order is --socket, SHELLSTEAD_SOCKET, SHELLSTEAD_STATE_DIR/shellstead.sock, then the OS default.
 - Linux without XDG_RUNTIME_DIR uses /tmp/shellstead-UID/shellstead.sock. macOS without HOME uses /tmp/shellstead/shellstead.sock. Windows requires LOCALAPPDATA or an explicit path.
-- The server accepts a single bounded frame, sends one response and closes; only deferred waits keep the response pending. Upstream remote-overlay streaming is not implemented.
+- The server accepts a single bounded frame, sends one response and closes; only deferred waits keep the response pending.
 
-**Source:** [src/platform.cpp](../../src/platform.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/shellsteadctl_main.cpp](../../src/shellsteadctl_main.cpp), [src/cli_extended.cpp](../../src/cli_extended.cpp), [docs/compatibility.md](../../docs/compatibility.md)
+**Source:** [src/platform.cpp](../../src/platform.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/shellsteadctl_main.cpp](../../src/shellsteadctl_main.cpp), [src/cli_extended.cpp](../../src/cli_extended.cpp), [README.md](../../README.md)

@@ -1,25 +1,46 @@
 flowchart TD
     acceptor["Accept thread | poll listeners"]
     queue["Pending connections | max 64, server mutex"]
-    workers["8 control workers | parse, dispatch or wait"]
+    workers["8 control workers | parse, dispatch and transfer deferred replies"]
     tick["Main thread | tick every 20 ms"]
     model["Model mutex | tree, jobs, leases and layout"]
-    future["Job future | worker polls socket every 50 ms"]
+    future["Deferred monitor | max 64, fair nonblocking replies"]
+    layout["LayoutStore mutex | coalesced immutable operations"]
+    disk["One layout worker | writes, clears and bounded-backoff retries"]
+    retirement["Retirement workers | four, live and outstanding admission bounded"]
+    files["Two file workers | max eight queued, active or unread results"]
+    operations["Four pane operation workers | max 64 tasks, ordered pane claims"]
+    creations["Two creation workers | max 16 process creation tasks"]
+    probes["Two file operation workers | max eight config/image tasks"]
+    pending["Pending child commands | max 64, deferred replies polled by tick"]
     subgraph pane["Per PtySession"]
         reader["PTY output reader"]
         vt["VT mutex | Ghostty state and revisioned rows"]
         input["Input queue | queue mutex, max 4 MiB"]
         writer["Input writer thread | bounded platform writes"]
-        exit["Atomic ExitState | reader or Windows waiter"]
+        exit["Atomic ExitState | separate process waiter"]
     end
     acceptor --> queue --> workers
     workers --> model
+    model -->|"Reserve capacity and copy launches"| creations
+    creations -->|"Stage outside lock, revalidate and commit under lock"| model
+    creations -->|"Clean rollback then complete reservation fence"| retirement
+    model -->|"Reserve target and image slot, return deferred reply"| probes
+    probes -->|"Read or probe off-lock, validate target before commit"| model
+    model -->|"Explicit target still being created"| pending
+    pending -->|"Replay at commit before later updates"| model
     tick --> model
-    model -->|"frame / text / resize / encoding"| vt
-    model -->|"write_input"| input --> writer
+    model -->|"Enqueue snapshot / clear; no disk wait"| layout --> disk
+    model -->|"Copied path, generation and cancellation ticket"| files
+    files -->|"Tick consumes results and validates reservation"| model
+    model -->|"Copied metadata, arguments and pane leases"| operations
+    operations -->|"frame / text / resize / encoding / theme"| vt
+    operations -->|"write_input"| input --> writer
     model -->|"Deferred reply, release model lock"| future
     reader -->|"VT feed"| vt
     vt -->|"Terminal reply callback enqueues only"| input
-    reader -->|"POSIX reap"| exit
+    reader -.->|"Output independent of exit"| exit
+    model -->|"Detached-owner futures fence close"| retirement
+    operations -->|"Last lease release may enqueue cleanup"| retirement
+    retirement -->|"Cancel input before join, stop and reap"| pane
     exit -->|"Observed by tick"| model
-

@@ -20,3 +20,9 @@ flowchart TD
     external["Other user / guest environment"]
     external -.->|"No general remote listener, TCP requires reachability and token"| tcp
 
+    files[("Explicitly requested local overlay files")]
+    web["Optional WebEngine view | HTTP / HTTPS content"]
+    mux -->|"Authenticated file path, bounded text read"| files
+    gui -->|"Optional HTML / URL presentation"| web
+    web -.->|"No JS-to-daemon bridge; local file access denied"| files
+    network["Web network origins"] --> web
