@@ -7,7 +7,7 @@ import sys
 
 
 def env(suffix):
-    return os.environ.get('SHELLSTEAD_' + suffix) or os.environ.get('AGTERM_' + suffix)
+    return os.environ.get('SHELLSTEAD_' + suffix)
 
 
 def main():

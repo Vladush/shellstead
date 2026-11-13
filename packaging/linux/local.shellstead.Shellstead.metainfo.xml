@@ -18,7 +18,7 @@
   <keywords><keyword>terminal</keyword><keyword>shell</keyword><keyword>workspace</keyword></keywords>
   <releases>
     <release version="0.5.0" date="2026-11-08">
-      <description><p>Rename AgTerm-X to Shellstead, retain legacy command and environment aliases, and migrate managed agent hooks.</p></description>
+      <description><p>Shellstead release 0.5.0 with native desktop packaging, GPU terminal interface, and persistent multiplexing daemon.</p></description>
     </release>
   </releases>
   <content_rating type="oars-1.1"/>

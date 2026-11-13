@@ -1,8 +1,7 @@
 #!/bin/sh
 set -eu
-# Keep this private package's state separate from upstream agterm. Explicit
-# SHELLSTEAD_SOCKET / SHELLSTEAD_STATE_DIR and command-line options retain precedence.
-if [ -z "${SHELLSTEAD_SOCKET:-}${SHELLSTEAD_STATE_DIR:-}${AGTERM_SOCKET:-}${AGTERM_STATE_DIR:-}" ]; then
+# Explicit SHELLSTEAD_SOCKET / SHELLSTEAD_STATE_DIR and command-line options retain precedence.
+if [ -z "${SHELLSTEAD_SOCKET:-}${SHELLSTEAD_STATE_DIR:-}" ]; then
     case "${XDG_STATE_HOME:-}" in
         /*) SHELLSTEAD_STATE_DIR="$XDG_STATE_HOME/shellstead" ;;
         *) SHELLSTEAD_STATE_DIR="${HOME:?HOME is not set}/.local/state/shellstead" ;;

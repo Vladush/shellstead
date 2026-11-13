@@ -4,7 +4,7 @@ import { AgentState } from '__STATE_URL__';
 export default {
   id: 'shellstead.status',
   setup(ctx) {
-    if (!(process.env.SHELLSTEAD_SESSION_ID || process.env.AGTERM_SESSION_ID)) return;
+    if (!process.env.SHELLSTEAD_SESSION_ID) return;
     const report = reporter();
     let root, state = new AgentState(), last, disposed = false;
     const family = new Set();

@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -23,8 +24,7 @@ def read(path):
     return path.read_text(encoding='utf8') if path.exists() else ''
 
 
-def managed_toml(original, emitter, python):
-    original = re.sub(r'(?ms)^# BEGIN agterm-x agent hooks\n.*?^# END agterm-x agent hooks\n?', '', original)
+def managed_toml(original, emitter, python, cli=None, install_mcp=False, force=False):
     text = re.sub(r'(?ms)^'+re.escape(BEGIN)+r'\n.*?^'+re.escape(END)+r'\n?', '', original).rstrip()+'\n'
     parsed = tomllib.loads(text)
     features = parsed.get('features', {})
@@ -54,20 +54,30 @@ def managed_toml(original, emitter, python):
         win = '& ' + ' '.join("'"+s.replace("'","''")+"'" for s in argv)
         block += [f'[[hooks.{event}]]', f'[[hooks.{event}.hooks]]', 'type = "command"',
                   'command = '+json.dumps(shlex.join(argv)), 'commandWindows = '+json.dumps(win), 'timeout = 3', '']
+    if install_mcp and cli:
+        existing = tomllib.loads(text).get('mcp_servers', {}).get('shellstead')
+        desired = {'command': str(cli), 'args': ['mcp']}
+        is_legacy = existing and ('shellstead-mcp' in str(existing.get('command', '')) or force)
+        if is_legacy:
+            text = re.sub(r'(?ms)^\[mcp_servers\.shellstead\][ \t]*(?:#.*)?\n(?:(?!^\s*\[).)*\n?', '', text)
+            existing = None
+        if existing is None:
+            block += ['[mcp_servers.shellstead]', 'command = '+json.dumps(str(cli)), 'args = ["mcp"]', '']
+        elif existing != desired:
+            raise ValueError('Existing unmanaged mcp_servers.shellstead differs; pass --force to overwrite')
     text = text.rstrip()+'\n\n'+'\n'.join(block)+END+'\n'
     tomllib.loads(text)  # validate every planned edit before writing any file
     return text
 
 
-def merge_claude(original, emitter, python):
+def merge_claude(original, emitter, python, cli=None, install_mcp=False):
     document = json.loads(original or '{}')
     events = document.setdefault('hooks', {})
     for event, state in {**STATES, 'Notification':'blocked'}.items():
         groups = events.setdefault(event, [])
         for group in groups:
             group['hooks'] = [h for h in group.get('hooks', []) if not
-                (h.get('type')=='command' and h.get('args',[])[:2] in ([str(emitter), '--shellstead-hook'],
-                    [str(emitter.parents[2]/'agterm-x/hooks/emit.py'), '--agterm-x-hook']))]
+                (h.get('type')=='command' and h.get('args',[])[:2] == [str(emitter), '--shellstead-hook'])]
         groups[:] = [g for g in groups if g.get('hooks')]
         group = {'hooks':[{'type':'command','command':str(python),
                           'args':[str(emitter),'--shellstead-hook',state], 'timeout':3,'onFailure':'continue'}]}
@@ -86,14 +96,46 @@ def install(args):
     emitter = common/'emit.py'
     plans = {common/'config.json': json.dumps({'cli':str(cli),'python':str(python)},indent=2)+'\n'}
     for name in ('emit.py','reporter.mjs','opencode-state.mjs'): plans[common/name] = read(source/name)
-    selected = ['claude','codex','pi','opencode'] if args.agent=='all' else [args.agent]
+    selected = ['antigravity','claude','codex','pi','opencode'] if args.agent=='all' else [args.agent]
+    install_mcp = getattr(args, 'mcp', False)
+    force = getattr(args, 'force', False)
     if 'claude' in selected:
         path=root/'.claude/settings.json'; plans[path]=merge_claude(read(path),emitter,python)
+        if install_mcp:
+            path=root/'.claude.json'; doc=json.loads(read(path) or '{}')
+            doc.setdefault('mcpServers', {})['shellstead']={'type':'stdio','command':str(cli),'args':['mcp']}
+            projects = doc.get('projects', {})
+            for proj in projects.values():
+                if isinstance(proj, dict) and 'mcpServers' in proj and 'shellstead' in proj['mcpServers']:
+                    del proj['mcpServers']['shellstead']
+            plans[path]=json.dumps(doc,ensure_ascii=False,indent=2)+'\n'
     if 'codex' in selected:
-        path=root/'.codex/config.toml'; plans[path]=managed_toml(read(path),emitter,python)
+        path=root/'.codex/config.toml'; plans[path]=managed_toml(read(path),emitter,python,cli,install_mcp,force)
     def render(name):
         return read(source/name).replace('__REPORTER_URL__',(common/'reporter.mjs').as_uri()).replace('__STATE_URL__',(common/'opencode-state.mjs').as_uri())
-    if 'pi' in selected: plans[root/'.pi/agent/extensions/shellstead-status.ts']=render('pi.ts')
+    if 'pi' in selected:
+        plans[root/'.pi/agent/extensions/shellstead-status.ts']=render('pi.ts')
+    if 'antigravity' in selected and install_mcp:
+        path=root/'.gemini/antigravity/mcp_config.json'; doc=json.loads(read(path) or '{}')
+        doc.setdefault('mcpServers', {})['shellstead']={'command':str(cli),'args':['mcp']}
+        plans[path]=json.dumps(doc,ensure_ascii=False,indent=2)+'\n'
+    skill_source = source.parent/'skills/shellstead'
+    manifest_path = common/'skills.json'
+    previous = json.loads(read(manifest_path) or '{}')
+    manifest = dict(previous)
+    locations = {'antigravity':'.gemini/config/skills/shellstead','claude':'.claude/skills/shellstead',
+                 'codex':'.codex/skills/shellstead','pi':'.pi/agent/skills/shellstead'}
+    digest = lambda text: hashlib.sha256(text.encode('utf8')).hexdigest()
+    for agent in selected:
+        if agent not in locations: continue
+        for src in sorted(skill_source.rglob('*')):
+            if not src.is_file(): continue
+            path=root/locations[agent]/src.relative_to(skill_source)
+            content=read(src); original=read(path); key=str(path.relative_to(root))
+            if original and original != content and previous.get(key) != digest(original):
+                print('Preserving user-edited skill '+str(path)); continue
+            plans[path]=content; manifest[key]=digest(content)
+    plans[manifest_path]=json.dumps(manifest,indent=2)+'\n'
     if 'opencode' in selected:
         if args.opencode=='v1': plans[root/'.config/opencode/plugins/shellstead-status.js']=render('opencode-v1.js')
         else:
@@ -103,22 +145,9 @@ def install(args):
             path=root/'.config/opencode/cli.json'; doc=json.loads(read(path) or '{}')
             plugins=doc.setdefault('plugins',[])
             if not isinstance(plugins,list): raise ValueError('OpenCode cli.json plugins must be an array')
-            plugins[:] = [x for x in plugins if x != str(root/'.config/opencode/agterm-x-status')]
             if str(plugin) not in plugins: plugins.append(str(plugin))
             plans[path]=json.dumps(doc,ensure_ascii=False,indent=2)+'\n'
-    # Retire only generated legacy adapters whose import identifies our old reporter.
-    legacy = root/'.config/agterm-x/hooks/reporter.mjs'
     retired = []
-    candidates = []
-    if 'pi' in selected: candidates.append(root/'.pi/agent/extensions/agterm-x-status.ts')
-    if 'opencode' in selected:
-        candidates += [root/'.config/opencode/plugins/agterm-x-status.js',
-                       root/'.config/opencode/agterm-x-status/tui.js']
-    for path in candidates:
-        if path.exists():
-            if legacy.as_uri() not in read(path):
-                raise ValueError(f'Cannot migrate modified legacy adapter: {path}')
-            retired.append(path)
     changes = {p:t for p,t in plans.items() if read(p)!=t}
     # All configs are parsed before any write. Backups and files preserve restrictive permissions.
     for path, text in changes.items():
@@ -149,7 +178,9 @@ def install(args):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--agent',choices=['all','claude','codex','pi','opencode'],default='all')
+    p.add_argument('--agent',choices=['all','claude','codex','pi','opencode','antigravity'],default='all')
+    p.add_argument('--mcp',action='store_true',help='Configure MCP server registrations across agents')
+    p.add_argument('--force',action='store_true',help='Overwrite differing unmanaged shellstead definitions')
     p.add_argument('--cli',required=True);p.add_argument('--python',default=sys.executable)
     p.add_argument('--root',type=Path,default=Path.home(),help='Agent home directory; supports isolated installations')
     p.add_argument('--opencode',choices=['v1','v2'],default='v2')
