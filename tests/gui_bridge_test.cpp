@@ -1,7 +1,10 @@
 // Real Bridge worker and Qt event queue against a strict older/newer wire peer.
 #include "bridge.hpp"
 #include "shellstead/ipc.hpp"
+#include <QAction>
 #include <QApplication>
+#include <QMenu>
+#include <QSystemTrayIcon>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QSignalSpy>
@@ -16,8 +19,9 @@ struct Peer {
     std::condition_variable gate;
     bool hold_next = false, entered = false, released = true;
     bool capable = false, fail_next = false, invalid = false, saw_runs_format = false;
+    bool reject_next_command = false, saw_unexpected_window_arg = false;
     int versions = 0, attaches = 0, legacy_polls = 0, bootstrap_polls = 0, unchanged_polls = 0;
-    int polls = 0;
+    int polls = 0, new_windows = 0, shutdowns = 0;
     std::uint64_t revision = 5, offered = 0;
     std::vector<std::string> panes{"pane"};
     std::size_t cell_bytes = 1;
@@ -37,6 +41,21 @@ struct Peer {
             ++attaches; offered = 0; return success({{"client", "lease-" + std::to_string(attaches)}, {"window", "window"}, {"protocol", 1}});
         }
         if (command == "shellstead.detach") return success();
+        if (command == "window.new") {
+            if (args.contains("window")) { saw_unexpected_window_arg = true; return failure("invalid argument: window"); }
+            ++new_windows;
+            return success({{"id", "window-2"}});
+        }
+        if (command == "window.select") {
+            if (args.value("window", "") != "window") { invalid = true; return failure("expected injected window"); }
+            if (reject_next_command) { reject_next_command = false; return failure("transient command error"); }
+            return success();
+        }
+        if (command == "shellstead.shutdown") {
+            if (args.contains("window")) { saw_unexpected_window_arg = true; return failure("invalid argument: window"); }
+            ++shutdowns;
+            return success();
+        }
         if (command != "shellstead.snapshot") { invalid = true; return failure("unexpected fixture command"); }
         ++polls;
         if (fail_next) { fail_next = false; return failure("viewer lease expired; attach again"); }
@@ -195,7 +214,45 @@ void run(bool capable) {
             throw std::runtime_error("oversized frame delivery: " + bridge.error().toStdString());
         QObject::disconnect(connection);
         require(bridge.diagnostics().value("cacheEncodedBytes").toLongLong() == 0 && bridge.cachedFrame("oversized").isEmpty(), "encoded byte budget cannot retain an oversized frame");
-        std::cout << "PASS: stale subscriptions, shared references, delayed GUI, 500-pane churn, 64 subscriptions and cache byte/entry bounds\n";
+
+        auto* tray = bridge.findChild<QSystemTrayIcon*>();
+        require(tray != nullptr && tray->contextMenu() != nullptr, "tray context menu created");
+        const auto actions = tray->contextMenu()->actions();
+        QAction* showAction = nullptr;
+        QAction* quitAction = nullptr;
+        QAction* shutdownAction = nullptr;
+        for (auto* action : actions) {
+            if (action->text().contains(QStringLiteral("Show Window"))) showAction = action;
+            if (action->text().contains(QStringLiteral("Quit Window"))) quitAction = action;
+            if (action->text().contains(QStringLiteral("Stop Daemon"))) shutdownAction = action;
+        }
+        require(showAction != nullptr && quitAction != nullptr && shutdownAction != nullptr, "tray menu actions present");
+        QSignalSpy activationSpy(&bridge, &Bridge::windowActivationRequested);
+        showAction->trigger();
+        require(activationSpy.count() == 1, "tray Show Window activates window");
+
+        QSignalSpy finishedSpy(&bridge, &Bridge::commandFinished);
+        bridge.command(QStringLiteral("window.new"), {});
+        wait([&] { return finishedSpy.count() >= 1; }, "window.new finished");
+        require(finishedSpy.last().at(0).toString() == QStringLiteral("window.new") &&
+                finishedSpy.last().at(1).toMap().value(QStringLiteral("result")).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("window-2"),
+            "window.new executed without window arg injection");
+
+        peer.inspect([](auto& p) { p.reject_next_command = true; });
+        bridge.command(QStringLiteral("window.select"), {}, QStringLiteral("window"));
+        wait([&] { return bridge.error() == QStringLiteral("transient command error"); }, "transient command error reported");
+        bridge.command(QStringLiteral("window.select"), {}, QStringLiteral("window"));
+        wait([&] { return bridge.error().isEmpty() && peer.inspect([](const auto& p) { return !p.reject_next_command; }); }, "succeeding command clears stale error");
+
+        QSignalSpy closedSpy(&bridge, &Bridge::windowClosedRequested);
+        quitAction->trigger();
+        require(closedSpy.count() == 1, "tray Quit Window requests GUI close without shutting down daemon");
+        shutdownAction->trigger();
+        wait([&] { return closedSpy.count() >= 2 && peer.inspect([](const auto& p) { return p.shutdowns == 1; }); }, "tray Stop Daemon & Exit stops daemon and exits GUI");
+        peer.inspect([](const auto& p) {
+            require(!p.saw_unexpected_window_arg && !p.invalid && p.new_windows == 1 && p.shutdowns == 1, "schema-driven window arg filtering verified");
+        });
+        std::cout << "PASS: stale subscriptions, shared references, delayed GUI, 500-pane churn, 64 subscriptions, tray menu, window.new and shutdown\n";
     }
     std::cout << "PASS: real GUI bridge " << (capable ? "new-to-old" : "old-to-new") << " negotiation, unchanged metadata, frames and reconnect\n";
 }

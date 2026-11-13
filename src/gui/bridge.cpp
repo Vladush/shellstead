@@ -1,12 +1,17 @@
 #include "bridge.hpp"
 #include "shellstead/ipc.hpp"
+#include "shellstead/protocol_schema.hpp"
+#include <QAction>
+#include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMenu>
 #include <QSystemTrayIcon>
-#include <QIcon>
+#include <QTimer>
 #include <QUrl>
 #include <QGuiApplication>
 #include <condition_variable>
+#include <unordered_set>
 
 using shellstead::Json;
 namespace {
@@ -42,6 +47,19 @@ QVariant toVariant(const Json& value) {
 }
 QVariantMap variant(const Json& j) { return j.is_object() ? toVariant(j).toMap() : QVariantMap{}; }
 Json json(const QVariantMap& value) { return Json::parse(QJsonDocument(QJsonObject::fromVariantMap(value)).toJson().toStdString()); }
+const std::unordered_set<std::string>& windowScopedCommands() {
+    static const std::unordered_set<std::string> commands = [] {
+        std::unordered_set<std::string> set;
+        const auto& registry = shellstead::command_registry().at("commands");
+        for (auto it = registry.begin(); it != registry.end(); ++it) {
+            if (!it.value().at("args").contains("window")) continue;
+            set.insert(it.key());
+            for (const auto& alias : it.value().value("aliases", Json::array())) set.insert(alias.get<std::string>());
+        }
+        return set;
+    }();
+    return commands;
+}
 qsizetype jsonEncodedBytes(const Json& value) noexcept {
     switch (value.type()) {
     case Json::value_t::null:
@@ -86,12 +104,38 @@ qsizetype jsonEncodedBytes(const Json& value) noexcept {
 }
 }
 Bridge::Bridge(std::string endpoint, std::string token, std::string window, QObject* parent)
-    : QObject(parent), endpoint_(std::move(endpoint)), token_(std::move(token)), window_(std::move(window)) {
-    tray_ = new QSystemTrayIcon(QIcon(":/packaging/linux/local.shellstead.Shellstead.svg"), this); // NOLINT(cppcoreguidelines-owning-memory)
-    tray_->setToolTip("Shellstead"); if (QSystemTrayIcon::isSystemTrayAvailable()) tray_->show();
+    : QObject(parent), endpoint_(std::move(endpoint)), token_(std::move(token)), window_(std::move(window)),
+      platform_(QGuiApplication::platformName().toStdString()) {
+    trayMenu_ = std::make_unique<QMenu>();
+    auto* showAction = trayMenu_->addAction(QStringLiteral("Show Window"));
+    auto* quickAction = trayMenu_->addAction(QStringLiteral("Toggle Quick Terminal"));
+    trayMenu_->addSeparator();
+    auto* quitAction = trayMenu_->addAction(QStringLiteral("Quit Window (Keep Sessions)"));
+    quitAction->setMenuRole(QAction::QuitRole);
+    auto* shutdownAction = trayMenu_->addAction(QStringLiteral("Stop Daemon && Exit"));
+    connect(showAction, &QAction::triggered, this, &Bridge::windowActivationRequested);
+    connect(quickAction, &QAction::triggered, this, &Bridge::toggleQuick);
+    connect(quitAction, &QAction::triggered, this, &Bridge::quit);
+    connect(shutdownAction, &QAction::triggered, this, &Bridge::shutdownAndQuit);
+    tray_ = std::make_unique<QSystemTrayIcon>(QIcon(":/packaging/linux/local.shellstead.Shellstead.svg"), this);
+    tray_->setToolTip("Shellstead");
+    connect(tray_.get(), &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) emit windowActivationRequested();
+    });
+    tray_->setContextMenu(trayMenu_.get());
+    if (QSystemTrayIcon::isSystemTrayAvailable()) tray_->show();
     worker_ = std::jthread([this](std::stop_token stop) { loop(stop); });
 }
-Bridge::~Bridge() { worker_.request_stop(); if (worker_.joinable()) worker_.join(); }
+Bridge::~Bridge() {
+    worker_.request_stop();
+    if (worker_.joinable()) worker_.join();
+    if (tray_) {
+        tray_->hide();
+        tray_->setContextMenu(nullptr);
+        tray_.reset();
+    }
+    trayMenu_.reset();
+}
 void Bridge::command(const QString& name, const QVariantMap& args, const QString& target) {
     std::unique_lock lock(mutex_);
     if (commands_.size() >= 256) { lock.unlock(); failure("Input queue is full"); return; }
@@ -102,6 +146,14 @@ void Bridge::answer(const QString& id, const QString& choice, const QString& tex
 }
 QString Bridge::fileUrl(const QString& path) const { return QUrl::fromLocalFile(path).toString(); }
 void Bridge::toggleQuick() { command("quick", {{"mode", "toggle"}}); }
+void Bridge::quit() { emit windowClosedRequested(); }
+void Bridge::shutdownAndQuit() {
+    if (shuttingDown_) { emit windowClosedRequested(); return; }
+    shuttingDown_ = true;
+    if (!connected_) { emit windowClosedRequested(); return; }
+    command(QStringLiteral("shellstead.shutdown"), {});
+    QTimer::singleShot(2000, this, &Bridge::windowClosedRequested);
+}
 void Bridge::addSurface(const QString& id) {
     if (id.isEmpty()) return;
     std::lock_guard lock(mutex_); auto& subscription = surfaces_[id.toStdString()];
@@ -113,7 +165,10 @@ void Bridge::removeSurface(const QString& id) {
       if (found != surfaces_.end() && --found->second.references == 0) { surfaces_.erase(found); removed = true; } }
     if (removed) dropFrame(id, true);
 }
-void Bridge::failure(const QString& message) { error_ = message; emit connectionChanged(); }
+void Bridge::failure(const QString& message) {
+    error_ = message; emit connectionChanged();
+    if (shuttingDown_) emit windowClosedRequested();
+}
 QVariantMap Bridge::diagnostics() const {
     std::lock_guard lock(mutex_);
     return {{"cacheEntries", cache_.size()}, {"cacheEncodedBytes", cacheBytes_}, {"cacheEntryLimit", cacheEntryLimit_},
@@ -166,9 +221,10 @@ void Bridge::loop(std::stop_token stop) {
     bool frameRuns = false;
     auto send = [&](Json request) {
         if (!request.contains("args")) request["args"] = Json::object();
-        if (!window_.empty() && request.at("cmd") != "version" && request.at("cmd") != "shellstead.detach" && request.at("cmd") != "shellstead.answer" &&
-            request.at("cmd") != "shellstead.input" && request.at("cmd") != "shellstead.key" && request.at("cmd") != "shellstead.paste" &&
-            request.at("cmd") != "shellstead.scroll" && request.at("cmd") != "shellstead.resize") request["args"]["window"] = window_;
+        if (!window_.empty() && !request["args"].contains("window") &&
+            windowScopedCommands().contains(request.at("cmd").get_ref<const std::string&>())) {
+            request["args"]["window"] = window_;
+        }
         if (!token_.empty()) request["token"] = token_;
         auto result = Json::parse(shellstead::rpc(endpoint_, request, 5, stop));
         if (!result.value("ok", false)) throw std::runtime_error(result.value("error", "request failed"));
@@ -181,7 +237,7 @@ void Bridge::loop(std::stop_token stop) {
                 const auto capabilities = send({{"cmd", "version"}}).at("result").value("capabilities", Json::array());
                 metadataCursor = std::find(capabilities.begin(), capabilities.end(), "snapshot-metadata-cursor") != capabilities.end();
                 frameRuns = std::find(capabilities.begin(), capabilities.end(), "snapshot-frame-runs") != capabilities.end();
-                auto attached = send({{"cmd", "shellstead.attach"}, {"args", {{"platform", QGuiApplication::platformName().toStdString()}}}}).at("result");
+                auto attached = send({{"cmd", "shellstead.attach"}, {"args", {{"platform", platform_}}}}).at("result");
                 client = attached.at("client"); window_ = attached.at("window"); metadataRevision = 0;
                 const auto epoch = ++epoch_;
                 if (!deliver(stop, [this, epoch] { beginEpoch(epoch); })) break;
@@ -191,14 +247,24 @@ void Bridge::loop(std::stop_token stop) {
             { std::lock_guard lock(mutex_); commands.swap(commands_); }
             for (auto& request : commands) {
                 if (stop.stop_requested()) break;
-                auto name = QString::fromStdString(request.at("cmd"));
-                if (request.at("cmd") == "shellstead.answer") request["args"]["client"] = client;
+                auto name = request.at("cmd").get<std::string>();
+                if (name == "shellstead.answer") request["args"]["client"] = client;
                 try {
-                    auto response = variant(send(request));
-                    if (!deliver(stop, [this, epoch, name, response] { if (epoch == epoch_) emit commandFinished(name, response); })) break;
+                    auto response = send(request);
+                    const bool isShutdown = name == "shellstead.shutdown";
+                    if (isShutdown) client.clear();
+                    if (!deliver(stop, [this, epoch, name = std::move(name), response = std::move(response), isShutdown] {
+                        if (epoch != epoch_) return;
+                        if (!error_.isEmpty()) { error_.clear(); emit connectionChanged(); }
+                        emit commandFinished(QString::fromStdString(name), variant(response));
+                        if (shuttingDown_ && isShutdown) emit windowClosedRequested();
+                    })) break;
+                    if (isShutdown) return;
                 } catch (const std::exception& error) {
-                    const auto message = QString::fromUtf8(error.what());
-                    if (!deliver(stop, [this, epoch, message] { if (epoch == epoch_) failure(message); })) break;
+                    std::string message = error.what();
+                    if (!deliver(stop, [this, epoch, message = std::move(message)] {
+                        if (epoch == epoch_) failure(QString::fromUtf8(message));
+                    })) break;
                 }
             }
             if (stop.stop_requested()) break;
@@ -225,11 +291,11 @@ void Bridge::loop(std::stop_token stop) {
             if (!client.empty() && std::string_view(error.what()) == "window not found") {
                 deliver(stop, [this] { emit windowClosedRequested(); }); break;
             }
-            client.clear(); const auto message = QString::fromUtf8(error.what());
+            client.clear(); std::string message = error.what();
             const auto epoch = ++epoch_;
-            if (!deliver(stop, [this, epoch, message] {
+            if (!deliver(stop, [this, epoch, message = std::move(message)] {
                 if (epoch != epoch_) return;
-                beginEpoch(epoch); connected_ = false; failure(message);
+                beginEpoch(epoch); connected_ = false; failure(QString::fromUtf8(message));
             })) break;
             for (int i = 0; i < 20 && !stop.stop_requested(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
@@ -267,6 +333,8 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         const auto activation = data.value("activation", std::uint64_t{0});
         if (activation != activation_) { activation_ = activation; emit windowActivationRequested(); }
         ui_ = value.value("ui").toMap(); geometry_ = value.value("geometry").toMap(); windowName_ = value.value("windowName").toString();
+        if (tray_) tray_->setToolTip(windowName_.isEmpty() || windowName_ == QStringLiteral("shellstead")
+            ? QStringLiteral("Shellstead") : QStringLiteral("Shellstead — ") + windowName_);
         workspaces_ = value.value("tree").toMap().value("workspaces").toList();
         dialogs_ = value.value("dialogs").toList(); quickPane_ = value.value("quickPane").toString(); quickVisible_ = value.value("quickVisible").toBool();
         selected_.clear(); dashboard_.clear();
