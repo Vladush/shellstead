@@ -629,3 +629,21 @@ Implemented and verified compact `"frameFormat": "runs"` (`snapshot-frame-runs` 
   - **ASan+UBSan Wayland `tests/gui_smoke.py` (`ASAN_OPTIONS=detect_leaks=1`):** **2/2 passed** (`AF_UNIX` and `--tcp-only`, zero leaks) with `XDG_CURRENT_DESKTOP=generic QT_QPA_PLATFORMTHEME=generic`. Under KDE Plasma (`KDEPlasmaPlatformTheme6.so`), `QSystemTrayIcon::setContextMenu(QMenu*)` leaks `8,772` bytes across `74` allocations inside `/usr/lib/x86_64-linux-gnu/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so` (`KDEPlatformMenu`/`QAction` wrappers and `initializeWidgetFontHash`), independently reproduced with a standalone Qt `QSystemTrayIcon` + `QMenu` reproducer.
   - **ASan+UBSan Wayland `tests/launcher_smoke.py`:** **2/2 passed** (`AF_UNIX` and `--tcp-only`) with `ASAN_OPTIONS=detect_leaks=0` (same external `libwayland-client` and `KDEPlasmaPlatformTheme6.so` caveats).
 - **Remaining open gates:** interactive desktop compositor Wayland `GlobalShortcuts` permission prompts, Win32/Carbon/standalone non-XWayland X11 hotkey/focus/HiDPI validation, `16`-pane `60 Hz` scenegraph batching, extended multi-hour GPU/PTY soaks, native Windows/macOS execution, remote CI runs, and real agent testing (`R06`).
+
+## Uninstalled desktop-entry stderr filtering — 2026-11-14
+
+- **Host-portal warning suppression and secondary-window check ([`src/gui/main.cpp`](../src/gui/main.cpp), [`tests/launcher_smoke.py`](../tests/launcher_smoke.py)):**
+  - Verified on live KDE Wayland (`build-release/shellstead` with an isolated `XDG_RUNTIME_DIR` runtime directory symlinked to `wayland-0` against the real session D-Bus) that launching the primary window emits only a single `Note: desktop entry 'local.shellstead.Shellstead.desktop' is not installed; global hotkey is inactive, Ctrl+\` works while the app is focused.` line, suppressing `qt.qpa.services` (`App info not found for 'local.shellstead.Shellstead'`), while a second `--window` process emits zero stderr lines.
+  - Updated [`tests/launcher_smoke.py`](../tests/launcher_smoke.py) to capture `--window` viewer stderr and assert both primary and secondary windows omit `App info not found` and `Could not register app ID`.
+- **`clang-tidy` Core Guidelines check:**
+  - Passed with zero warnings/errors (`exit 0`, `--config-file=.clang-tidy -p build-gui --quiet`) on [`src/gui/main.cpp`](../src/gui/main.cpp).
+- **CTest verification (after final C++ edit):**
+  - `build` (headless): **30/30 passed** (`28/28` in `31.75 s` plus `conformance` and `mcp-test` `2/2` in `2.91 s`).
+  - `build-gui` (GUI ON): **33/33 passed** (`31/31` in `48.25 s` plus `conformance`/`mcp-test` `2/2` in `3.01 s`).
+  - `build-release` (`-O3 -DNDEBUG`, Ghostty `ReleaseFast`, GUI ON): **33/33 passed** (`43.42 s`, single full run).
+  - `build-asan` (`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`, GUI ON): **33/33 passed** (`31/31` in `55.61 s` plus `conformance`/`mcp-test` `2/2` in `3.56 s`).
+  - `build-tsan` (`TSAN_OPTIONS=halt_on_error=1`, GUI ON): **32/32 passed** excluding `portal-shortcut` (`30/30` in `49.21 s` plus `conformance`/`mcp-test` `2/2` in `3.26 s`).
+- **Wayland smoke checks (`QT_QPA_PLATFORM=wayland QSG_RHI_BACKEND=opengl`):**
+  - **Release Wayland:** **4/4 passed** (`tests/gui_smoke.py` and `tests/launcher_smoke.py` on both `AF_UNIX` and `--tcp-only`).
+  - **ASan+UBSan Wayland `tests/launcher_smoke.py` (`AF_UNIX`, `XDG_CURRENT_DESKTOP=generic QT_QPA_PLATFORMTHEME=generic`, `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1`):** **1/1 passed**.
+- **Remaining open gates:** interactive desktop compositor Wayland `GlobalShortcuts` permission prompts, Win32/Carbon/standalone non-XWayland X11 hotkey/focus/HiDPI validation, `16`-pane `60 Hz` scenegraph batching, extended multi-hour GPU/PTY soaks, native Windows/macOS execution, remote CI runs, and real agent testing (`R06`).

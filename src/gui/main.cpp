@@ -6,6 +6,7 @@
 #ifdef SHELLSTEAD_WEBENGINE
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #endif
+#include <QByteArray>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -13,11 +14,53 @@
 #include <QQuickWindow>
 #include <QProcess>
 #include <QTimer>
+#include <QtLogging>
 #include <CLI/CLI.hpp>
 #include <array>
+#include <atomic>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <span>
+
+namespace {
+
+std::atomic<QtMessageHandler>& previousQtMessageHandler() {
+    static std::atomic<QtMessageHandler> previous{nullptr};
+    return previous;
+}
+
+void filterHostPortalWarning(QtMsgType type, const QMessageLogContext& context, const QString& message) {
+    // Qt's Unix desktop service warns on stderr per process when launching an uninstalled build without the desktop entry.
+    if (type == QtWarningMsg && context.category != nullptr &&
+        qstrcmp(context.category, "qt.qpa.services") == 0 &&
+        message.contains(QStringLiteral("App info not found for 'local.shellstead.Shellstead'"))) {
+        return;
+    }
+    if (auto* prev = previousQtMessageHandler().load(std::memory_order_acquire); prev != nullptr) {
+        prev(type, context, message);
+        return;
+    }
+    static std::mutex outputMutex;
+    const std::lock_guard<std::mutex> lock(outputMutex);
+    std::cerr << qFormatLogMessage(type, context, message).toStdString() << '\n';
+}
+
+struct ScopedQtMessageFilter {
+    ScopedQtMessageFilter() {
+        previousQtMessageHandler().store(qInstallMessageHandler(filterHostPortalWarning),
+                                         std::memory_order_release);
+    }
+    ~ScopedQtMessageFilter() {
+        qInstallMessageHandler(previousQtMessageHandler().exchange(nullptr, std::memory_order_acq_rel));
+    }
+    ScopedQtMessageFilter(const ScopedQtMessageFilter&) = delete;
+    ScopedQtMessageFilter& operator=(const ScopedQtMessageFilter&) = delete;
+    ScopedQtMessageFilter(ScopedQtMessageFilter&&) = delete;
+    ScopedQtMessageFilter& operator=(ScopedQtMessageFilter&&) = delete;
+};
+
+} // namespace
 
 int main(int argc, char** argv) {
     CLI::App cli{"shellstead native terminal"}; argv = cli.ensure_utf8(argv);
@@ -33,6 +76,7 @@ int main(int argc, char** argv) {
     // CLI11 has consumed our options; Qt should not reinterpret them.
     const std::span<char*> cli_args(argv, static_cast<std::size_t>(argc));
     int qt_argc = 1; std::array<char*, 2> qt_argv{cli_args[0], nullptr};
+    const ScopedQtMessageFilter qtMessageFilter;
 #ifdef SHELLSTEAD_WEBENGINE
     QtWebEngineQuick::initialize();
 #endif
@@ -116,8 +160,8 @@ int main(int argc, char** argv) {
         });
         QObject::connect(&hotkey, &GlobalHotkey::unavailable, &app, [](const QString& reason) {
             if (reason.contains(QStringLiteral("App info not found"))) {
-                std::cerr << reason.toStdString()
-                          << " (desktop entry not installed; global hotkey is inactive, Ctrl+` works while the app is focused).\n";
+                std::cerr << "Note: desktop entry 'local.shellstead.Shellstead.desktop' is not installed; "
+                             "global hotkey is inactive, Ctrl+` works while the app is focused.\n";
                 return;
             }
             std::cerr << reason.toStdString() << "; Ctrl+` works while the app is focused.\n";
