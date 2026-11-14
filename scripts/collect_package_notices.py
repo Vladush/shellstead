@@ -12,6 +12,7 @@ import json
 from pathlib import Path, PurePosixPath
 import shutil
 import tarfile
+import urllib.error
 import urllib.request
 
 
@@ -25,9 +26,22 @@ def download(url):
         return response.read()
 
 
+def fetch_icu_license(version):
+    tags = [f"release-{version.replace('.', '-')}", f"release-{version}"]
+    for tag in dict.fromkeys(tags):
+        for rel in ("icu4c/LICENSE", "LICENSE"):
+            url = f"https://raw.githubusercontent.com/unicode-org/icu/{tag}/{rel}"
+            try:
+                return url, download(url)
+            except urllib.error.URLError:
+                continue
+    raise RuntimeError(f"Could not download ICU {version} license from upstream tags")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qt-version", default="6.8.3")
+    parser.add_argument("--icu-version", default="73.2")
     for name in ("ghostty", "json", "cli11", "uucode", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
     args = parser.parse_args()
@@ -81,10 +95,9 @@ def main():
         if not count:
             raise RuntimeError(f"No notices found for {name}")
         manifests.append({"name": name, "notice_files": count})
-    url = "https://raw.githubusercontent.com/unicode-org/icu/release-73-2/icu4c/LICENSE"
-    data = download(url)
-    (out / "ICU-73.2-LICENSE.txt").write_bytes(data)
-    manifests.append({"name": "ICU", "version": "73.2", "license_source": url,
+    url, data = fetch_icu_license(args.icu_version)
+    (out / f"ICU-{args.icu_version}-LICENSE.txt").write_bytes(data)
+    manifests.append({"name": "ICU", "version": args.icu_version, "license_source": url,
                       "license_sha256": hashlib.sha256(data).hexdigest()})
     (out / "sources.json").write_text(json.dumps(manifests, indent=2) + "\n")
     print(f"Collected dependency notices in {out}")
