@@ -104,6 +104,10 @@ int main(int argc,char**argv) {
         auto item=qobject_cast<QQuickItem*>(find(name));require(item&&item->isVisible(),name);
         QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,item->mapToScene(QPointF(item->width()/2,item->height()/2)).toPoint());
     };
+    auto rightClick=[&](const char* name) {
+        auto item=qobject_cast<QQuickItem*>(find(name));require(item&&item->isVisible(),name);
+        QTest::mouseClick(window,Qt::RightButton,Qt::NoModifier,item->mapToScene(QPointF(item->width()/2,item->height()/2)).toPoint());
+    };
     try {
         wait([&]{return bridge.connected()&&!bridge.selectedSession().isEmpty();},"GUI did not attach");
         require(QTest::qWaitForWindowExposed(window),"window not exposed");window->requestActivate();
@@ -292,6 +296,106 @@ int main(int argc,char**argv) {
             QTest::qWait(250);require(window->grabWindow().save(QString::fromStdString(screenshot+"-dashboard.png")),"dashboard screenshot");
             click("dashboardButton");
             wait([&]{return !window->property("dashboardVisible").toBool();},"dashboard did not close");
+            auto* sidebar = qobject_cast<QQuickItem*>(find("sidebarPanel"));
+            auto* primaryItem = qobject_cast<QQuickItem*>(find("primaryTerminal"));
+            auto* splitItem = qobject_cast<QQuickItem*>(find("splitTerminal"));
+            require(sidebar && sidebar->isVisible() && primaryItem && splitItem, "sidebar or split terminals missing");
+            const double terminalWidthWithSidebar = primaryItem->width();
+            const double splitWidthWithSidebar = splitItem->width();
+            click("sidebarButton");
+            wait([&]{return !window->property("sidebarVisible").toBool() && !sidebar->isVisible();},"sidebar did not hide");
+            wait([&]{
+                return primaryItem->width() > terminalWidthWithSidebar + 100 &&
+                       splitItem->width() > splitWidthWithSidebar + 100;
+            },"terminal did not reclaim hidden sidebar width");
+            for (char c : std::string("echo sb_hidden")) QTest::keyClick(window, c);
+            QTest::keyClick(window, Qt::Key_Return);
+            wait([&]{return rpc("session.text", {{"pane", "right"}}).at("text").get<std::string>().find("\nsb_hidden") != std::string::npos;},"terminal lost keyboard focus when hiding sidebar");
+            QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+            wait([&]{return window->property("sidebarVisible").toBool() && sidebar->isVisible();},"Ctrl+Shift+B did not restore sidebar");
+
+            const std::string originalSid = bridge.selectedSession().value(QStringLiteral("id")).toString().toStdString();
+            const auto initialSessions = rpc("session.list").at("sessions");
+            std::string pickTarget;
+            std::string closeTarget;
+            for (const auto& entry : initialSessions) {
+                const auto name = entry.value("name", "");
+                if (name == "agent 1") pickTarget = entry.at("id");
+                if (name == "agent 8") closeTarget = entry.at("id");
+            }
+            require(!pickTarget.empty() && !closeTarget.empty(), "expected dashboard target sessions");
+            click("dashboardButton");
+            wait([&]{return window->property("dashboardVisible").toBool();},"dashboard open for tile actions");
+            const std::string closeButtonName = "dashboardClose-" + closeTarget;
+            wait([&]{auto* item = qobject_cast<QQuickItem*>(find(closeButtonName.c_str())); return item && item->isVisible();},"dashboard close button missing");
+            click(closeButtonName.c_str());
+            wait([&]{
+                const auto list = rpc("session.list").at("sessions");
+                return std::none_of(list.begin(), list.end(), [&](const auto& s) { return s.at("id") == closeTarget; });
+            },"dashboard close button did not close session");
+            require(window->property("dashboardVisible").toBool(), "closing a dashboard tile unexpectedly exited dashboard");
+            const std::string selectAreaName = "dashboardSelect-" + pickTarget;
+            rightClick(selectAreaName.c_str());
+            wait([&]{return find("sessionMenu") && find("sessionMenu")->property("visible").toBool();},"dashboard tile context menu did not open");
+            QMetaObject::invokeMethod(find("sessionMenu"), "close");
+            wait([&]{return find("sessionMenu") && !find("sessionMenu")->property("visible").toBool();},"dashboard tile context menu did not close");
+            click(selectAreaName.c_str());
+            wait([&]{
+                return !window->property("dashboardVisible").toBool() &&
+                       bridge.selectedSession().value(QStringLiteral("id")).toString().toStdString() == pickTarget;
+            },"clicking dashboard tile did not switch active session");
+
+            const std::string secondWs = rpc("workspace.new", {{"name", "extra-ws"}}).at("id").get<std::string>();
+            const std::string secondWsEntry = "workspaceEntry-" + secondWs;
+            const std::string secondWsCollapse = "workspaceCollapse-" + secondWs;
+            wait([&]{auto* item = qobject_cast<QQuickItem*>(find(secondWsEntry.c_str())); return item && item->isVisible();},"extra workspace sidebar entry missing");
+            rightClick(secondWsEntry.c_str());
+            wait([&]{return find("workspaceMenu") && find("workspaceMenu")->property("visible").toBool();},"workspace context menu did not open");
+            click("wsMenuCollapse");
+            wait([&]{
+                for (const auto& ws : bridge.workspaces()) {
+                    const auto map = ws.toMap();
+                    if (map.value(QStringLiteral("id")).toString().toStdString() == secondWs)
+                        return map.value(QStringLiteral("collapsed")).toBool();
+                }
+                return false;
+            },"workspace context menu Collapse failed");
+            click(secondWsCollapse.c_str());
+            wait([&]{
+                for (const auto& ws : bridge.workspaces()) {
+                    const auto map = ws.toMap();
+                    if (map.value(QStringLiteral("id")).toString().toStdString() == secondWs)
+                        return !map.value(QStringLiteral("collapsed")).toBool();
+                }
+                return false;
+            },"workspace collapse button Expand failed");
+
+            const std::string pickEntry = "sessionEntry-" + pickTarget;
+            rightClick(pickEntry.c_str());
+            wait([&]{return find("sessionMenu") && find("sessionMenu")->property("visible").toBool();},"session context menu did not open");
+            click("sessionMenuFlag");
+            wait([&]{return bridge.selectedSession().value(QStringLiteral("flagged")).toBool();},"session context menu Flag failed");
+            rightClick(pickEntry.c_str());
+            wait([&]{return find("sessionMenu") && find("sessionMenu")->property("visible").toBool();},"session context menu reopen for rename failed");
+            click("sessionMenuRename");
+            wait([&]{return find("renameDialog") && find("renameDialog")->property("visible").toBool();},"rename dialog did not open");
+            find("renameInput")->setProperty("text", "renamed-agent");
+            QMetaObject::invokeMethod(find("renameDialog"), "accept");
+            wait([&]{return bridge.selectedSession().value(QStringLiteral("name")).toString() == QStringLiteral("renamed-agent");},"session context menu Rename failed");
+
+            const std::string origEntry = "sessionEntry-" + originalSid;
+            rightClick(origEntry.c_str());
+            wait([&]{return find("sessionMenu") && find("sessionMenu")->property("visible").toBool();},"session context menu on inactive entry failed");
+            click("sessionMenuSelect");
+            wait([&]{return bridge.selectedSession().value(QStringLiteral("id")).toString().toStdString() == originalSid;},"session context menu Activate failed");
+
+            rightClick(secondWsEntry.c_str());
+            wait([&]{return find("workspaceMenu") && find("workspaceMenu")->property("visible").toBool();},"workspace context menu reopen for close failed");
+            click("wsMenuClose");
+            wait([&]{
+                const auto list = rpc("workspace.list").at("workspaces");
+                return std::none_of(list.begin(), list.end(), [&](const auto& ws) { return ws.at("id") == secondWs; });
+            },"workspace context menu Close failed");
             const auto beforeWindows = rpc("window.list").at("windows").size();
             click("newWindowButton");
             wait([&]{return rpc("window.list").at("windows").size() == beforeWindows + 1;},"Window + did not create a window");
