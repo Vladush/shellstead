@@ -3716,6 +3716,9 @@ Mutates state: false.
       "type": "integer",
       "minimum": 1,
       "maximum": 1000
+    },
+    "ack": {
+      "type": "boolean"
     }
   },
   "result": {
@@ -3723,6 +3726,9 @@ Mutates state: false.
     "properties": {
       "paneID": {
         "type": "string"
+      },
+      "acknowledged": {
+        "type": "integer"
       },
       "messages": {
         "type": "array",
