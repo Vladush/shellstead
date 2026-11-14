@@ -7,14 +7,17 @@ Item {
     id: root
     property var session: ({})
     property bool viewOnly: false
+    property bool isActiveTile: true
     property string focusKey: ""
+    readonly property bool isLightTheme: !!(typeof controller !== "undefined" && controller && controller.ui && controller.ui.theme === "light")
+    readonly property int uiFontSize: (typeof controller !== "undefined" && controller && controller.ui && controller.ui.fontSize) ? controller.ui.fontSize : 14
     function focusTerminal() {
-        if (root.viewOnly || !root.visible || controller.dialogs.length || (root.session.overlays || []).length) return
+        if (root.viewOnly || !root.isActiveTile || !root.visible || controller.dialogs.length || (root.session.overlays || []).length) return
         if (root.session.split && root.session.splitFocused && !root.session.scratch) secondary.forceActiveFocus()
         else primary.forceActiveFocus()
     }
     onSessionChanged: {
-        const key = [session.id, session.scratch, session.split, session.splitFocused,
+        const key = [session.id, session.active, root.isActiveTile, session.scratch, session.split, session.splitFocused,
                      (session.overlays || []).map(o => o.id).join(",")].join(":")
         if (key !== focusKey) {
             focusKey = key
@@ -26,34 +29,44 @@ Item {
         for (let i = 0; i < list.length; ++i) if (list[i].kind === role) return list[i].paneID
         return ""
     }
-    Rectangle { anchors.fill: parent; color: "#10151e" }
+    Rectangle { anchors.fill: parent; color: root.isLightTheme ? "#f4f6f9" : "#10151e" }
     SplitView {
         id: split
+        property bool lightTheme: root.isLightTheme
         anchors.fill: parent
         orientation: root.session.splitAxis === "horizontal" ? Qt.Vertical : Qt.Horizontal
-        handle: Rectangle { implicitWidth: 5; implicitHeight: 5; color: SplitHandle.pressed ? "#69d5ad" : "#303a49" }
+        handle: Rectangle {
+            implicitWidth: 5; implicitHeight: 5
+            color: SplitHandle.pressed ? "#69d5ad" : ((parent && parent.lightTheme) ? "#c8d2e0" : "#303a49")
+        }
         TerminalSurface {
-            id: primary; objectName: root.viewOnly ? "previewTerminal" : "primaryTerminal"
-            fontSize: controller.ui.fontSize || 14
+            id: primary; objectName: root.viewOnly ? "previewTerminal" : (root.isActiveTile ? "primaryTerminal" : "swarmTerminal-" + (root.session.id || ""))
+            fontSize: root.uiFontSize
             bridge: controller
             paneId: root.session.scratch ? root.surface("scratch") : root.surface("primary")
             viewOnly: root.viewOnly
             SplitView.minimumWidth: 60; SplitView.minimumHeight: 40
             SplitView.preferredWidth: split.width * (root.session.splitRatio || 0.5)
             SplitView.preferredHeight: split.height * (root.session.splitRatio || 0.5)
-            onActivated: if (!root.session.scratch) controller.command("session.focus", {pane: "left"}, root.session.id)
-            onPaneIdChanged: if (!viewOnly && visible) forceActiveFocus()
+            onActivated: {
+                if (!root.session.active && root.session.id) controller.command("session.select", {}, root.session.id)
+                if (!root.session.scratch && root.session.id) controller.command("session.focus", {pane: "left"}, root.session.id)
+            }
+            onPaneIdChanged: if (!viewOnly && root.isActiveTile && visible) forceActiveFocus()
         }
         TerminalSurface {
-            id: secondary; objectName: root.viewOnly ? "previewSplit" : "splitTerminal"
+            id: secondary; objectName: root.viewOnly ? "previewSplit" : (root.isActiveTile ? "splitTerminal" : "swarmSplit-" + (root.session.id || ""))
             visible: !!root.session.split && !root.session.scratch
-            fontSize: controller.ui.fontSize || 14
+            fontSize: root.uiFontSize
             bridge: controller
             paneId: visible ? root.surface("right") : ""
             viewOnly: root.viewOnly
             SplitView.fillWidth: true; SplitView.fillHeight: true
             SplitView.minimumWidth: 60; SplitView.minimumHeight: 40
-            onActivated: controller.command("session.focus", {pane: "right"}, root.session.id)
+            onActivated: {
+                if (!root.session.active && root.session.id) controller.command("session.select", {}, root.session.id)
+                if (root.session.id) controller.command("session.focus", {pane: "right"}, root.session.id)
+            }
         }
         onResizingChanged: if (!resizing && root.session.split && !root.viewOnly) {
             const ratio = orientation === Qt.Horizontal ? primary.width / width : primary.height / height
@@ -65,9 +78,9 @@ Item {
         anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 12; z: 4
         visible: !!root.session.hud && !!root.session.hud.open
         width: Math.min(root.width - 24, hudLabel.implicitWidth + 24); height: hudLabel.implicitHeight + 20
-        color: "#263244"; radius: 6
+        color: root.isLightTheme ? "#e3e9f2" : "#263244"; radius: 6
         Label { id: hudLabel; objectName: root.viewOnly ? "previewSessionHud" : "sessionHud"; anchors.fill: parent; anchors.margins: 10; text: root.session.hud ? root.session.hud.text : "";
-            textFormat: Text.PlainText; wrapMode: Text.Wrap; color: "#e4e9f2" }
+            textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.isLightTheme ? "#1b2430" : "#e4e9f2" }
     }
     Repeater {
         model: root.session.overlays || []
@@ -84,13 +97,13 @@ Item {
                 anchors.centerIn: parent
                 width: parent.width * modelData.sizePercent / 100
                 height: parent.height * modelData.sizePercent / 100
-                color: "#151c27"; border.color: "#6ed6b0"; border.width: 1; radius: 4
+                color: root.isLightTheme ? "#ffffff" : "#151c27"; border.color: "#6ed6b0"; border.width: 1; radius: 4
                 TerminalSurface {
                     visible: !modelData.format || modelData.format === "command"
                     anchors.fill: parent; anchors.margins: 5
-                    fontSize: controller.ui.fontSize || 14
+                    fontSize: root.uiFontSize
                     bridge: controller; paneId: modelData.paneID; viewOnly: root.viewOnly
-                    Component.onCompleted: if (!viewOnly && visible) forceActiveFocus()
+                    Component.onCompleted: if (!viewOnly && root.isActiveTile && visible) forceActiveFocus()
                 }
                 ScrollView {
                     anchors.fill: parent; anchors.margins: 10
@@ -99,7 +112,7 @@ Item {
                         objectName: root.viewOnly ? "previewOverlayText" : "overlayText"
                         readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
                         textFormat: modelData.format === "markdown" ? TextEdit.MarkdownText : TextEdit.PlainText
-                        text: modelData.content || ""; color: "#e4e9f2"; font.pixelSize: controller.ui.fontSize || 14
+                        text: modelData.content || ""; color: root.isLightTheme ? "#1b2430" : "#e4e9f2"; font.pixelSize: root.uiFontSize
                     }
                 }
                 Image {
