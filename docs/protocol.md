@@ -3271,6 +3271,18 @@ Mutates state: false.
         "completed"
       ]
     },
+    "pane": {
+      "type": "string",
+      "enum": [
+        "left",
+        "right",
+        "scratch"
+      ]
+    },
+    "paneID": {
+      "type": "string",
+      "minLength": 1
+    },
     "timeoutMs": {
       "type": "integer",
       "minimum": 1,
@@ -3300,7 +3312,13 @@ Mutates state: false.
     "-32601": "unsupported command",
     "-32602": "invalid argument: <name>",
     "domain": "ok=false with an explicit operation failure"
-  }
+  },
+  "exclusive": [
+    [
+      "pane",
+      "paneID"
+    ]
+  ]
 }
 ```
 

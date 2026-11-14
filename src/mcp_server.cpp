@@ -55,7 +55,7 @@ Json make_tools() {
             {"timeoutMs", {{"type", "integer"}, {"minimum", 1}, {"maximum", 86400000}, {"default", 30000}}},
             {"settleMs", {{"type", "integer"}, {"minimum", 1}, {"maximum", 60000}, {"default", 300}}}}},
             {"required", {"text"}}, {"additionalProperties", false}}},
-        {"annotations", {{"readOnlyHint", false}, {"destructiveHint", true}, {"openWorldHint", false}}}});
+        {"annotations", {{"readOnlyHint", false}, {"destructiveHint", false}, {"openWorldHint", false}}}});
     return tools;
 }
 Json tool_result(Json response) {
@@ -106,10 +106,13 @@ int run_mcp_server(const McpOptions& options) {
         read_args.erase("pane"); read_args["paneID"] = before.at("result").at("paneID");
         Json type_args = read_args; type_args.erase("lines");
         auto text = args.at("text").get<std::string>(); if (args.value("submit", true)) text += '\r'; type_args["text"] = text;
+        if (args.contains("status") && args.at("status") != "idle")
+            send({{"cmd", "session.status"}, {"target", pinned}, {"args", {{"paneID", read_args.at("paneID")}, {"status", "idle"}}}}, cancel);
         auto written = send({{"cmd", "session.type"}, {"target", pinned}, {"args", type_args}}, cancel);
         if (!written.value("ok", false)) return written;
         if (args.contains("status")) {
-            auto waited = send({{"cmd", "session.wait"}, {"target", pinned}, {"args", {{"status", args.at("status")}, {"timeoutMs", args.value("timeoutMs", 30000)}}}}, cancel);
+            auto waited = send({{"cmd", "session.wait"}, {"target", pinned},
+                {"args", {{"paneID", read_args.at("paneID")}, {"status", args.at("status")}, {"timeoutMs", args.value("timeoutMs", 30000)}}}}, cancel);
             if (!waited.value("ok", false)) return waited;
             return send({{"cmd", "session.text"}, {"target", pinned}, {"args", read_args}}, cancel);
         }
@@ -124,7 +127,7 @@ int run_mcp_server(const McpOptions& options) {
             if (seen_change && Clock::now() - changed >= std::chrono::milliseconds(args.value("settleMs", 300))) {
                 current["result"]["settled"] = true; return current;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
         return failure(cancel.stop_requested() ? "request cancelled" : "output did not settle before timeout");
     };

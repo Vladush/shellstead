@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shlex
 import subprocess
 import tempfile
 import threading
@@ -25,11 +26,27 @@ async def sdk(opts,host):
             tools=await client.list_tools()
             assert 10<=len(tools.tools)<=18,len(tools.tools)
             for tool in tools.tools:Draft202012Validator.check_schema(tool.input_schema)
+            send_tool=next(tool for tool in tools.tools if tool.name=='send_and_read')
+            assert send_tool.annotations.destructive_hint is False and send_tool.annotations.read_only_hint is False
             response=await client.call_tool('shellstead_inspect',{'operation':'tree'})
             assert not response.is_error,response
             assert response.structured_content['ok']
             response=await client.call_tool('shellstead_session',{'operation':'session.new','name':'SDK agent'})
             sid=response.structured_content['result']['id']
+            response=await client.call_tool('shellstead_surface',{'operation':'session.split','target':sid,'mode':'on'})
+            assert not response.is_error
+            response=await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'pane':'left','status':'active'})
+            assert not response.is_error
+            response=await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'pane':'right','status':'completed'})
+            assert not response.is_error
+            # Pane-scoped session.wait resolves even when the primary pane has a higher-priority status.
+            response=await client.call_tool('shellstead_session',{'operation':'session.wait','target':sid,'pane':'right','status':'completed','timeoutMs':2000})
+            assert not response.is_error and response.structured_content['result']['status']=='completed'
+            # send_and_read resets the target pane before typing when waiting for a status transition.
+            if os.name!='nt':
+                cmd=f'printf "SEND_READ_%s\\n" "OK" && sleep 0.05 && {shlex.quote(opts.cli)} session status completed --target "$SHELLSTEAD_SESSION_ID" --pane-id "$SHELLSTEAD_PANE_ID"'
+                response=await client.call_tool('send_and_read',{'target':sid,'pane':'right','text':cmd,'submit':True,'status':'completed','lines':20,'timeoutMs':5000})
+                assert not response.is_error and 'SEND_READ_OK' in response.structured_content['result']['text'],response
             response=await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'status':'completed'})
             assert not response.is_error
             response=await client.call_tool('raw_rpc',{'cmd':'session.close','target':sid})

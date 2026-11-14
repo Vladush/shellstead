@@ -3179,6 +3179,18 @@
             "completed"
           ]
         },
+        "pane": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "scratch"
+          ]
+        },
+        "paneID": {
+          "type": "string",
+          "minLength": 1
+        },
         "timeoutMs": {
           "type": "integer",
           "minimum": 1,
@@ -3206,6 +3218,12 @@
       "mutates": false,
       "destructive": false,
       "events": [],
+      "exclusive": [
+        [
+          "pane",
+          "paneID"
+        ]
+      ],
       "errors": {
         "-32600": "invalid request",
         "-32601": "unsupported command",

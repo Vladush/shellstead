@@ -111,7 +111,7 @@ struct MuxState::Impl {
         std::shared_future<Json> future = promise.get_future().share();
     };
     struct Waiter {
-        std::string id = uuid(), session, status;
+        std::string id = uuid(), session, pane_id, status;
         Clock::time_point deadline = Clock::time_point::max();
         std::promise<Json> promise;
         std::shared_future<Json> future = promise.get_future().share();
@@ -285,11 +285,38 @@ struct MuxState::Impl {
             for (auto& ws : w.workspaces) if (!ws.sessions.empty()) { select(w, ws.sessions.front(), false); break; }
         }
         persisted_changed();
+        check_waiters();
     }
     void cancel_waiter(const std::string& id) {
         std::lock_guard lock(mutex);
         auto it = waiters.find(id);
         if (it != waiters.end()) { it->second->promise.set_value(failure("wait cancelled")); waiters.erase(it); }
+    }
+    void check_waiters() {
+        for (auto it = waiters.begin(); it != waiters.end();) {
+            auto waiter = it->second; std::shared_ptr<Session> found;
+            for (const auto& w : windows) for (const auto& ws : w.workspaces) for (const auto& s : ws.sessions)
+                if (s->id == waiter->session) found = s;
+            std::shared_ptr<Pane> found_pane;
+            if (found && !waiter->pane_id.empty()) {
+                for (const auto& candidate : {found->primary, found->split, found->scratch})
+                    if (candidate && candidate->id == waiter->pane_id) found_pane = candidate;
+                if (!found_pane) {
+                    for (const auto& [key, jid] : found->overlays) {
+                        if (auto ji = jobs.find(jid); ji != jobs.end() && ji->second->process && ji->second->process->id == waiter->pane_id)
+                            found_pane = ji->second->process;
+                    }
+                }
+            }
+            const bool closed = !found || (!waiter->pane_id.empty() && !found_pane);
+            const std::string current = !waiter->pane_id.empty() ? (found_pane ? found_pane->status : std::string{})
+                                                                 : (found ? found->status : std::string{});
+            if (closed || current == waiter->status || Clock::now() >= waiter->deadline) {
+                waiter->promise.set_value(closed ? failure(!found ? "session closed" : "pane closed") : current == waiter->status
+                    ? success({{"id", found->id}, {"status", current}}) : failure("session wait timed out"));
+                it = waiters.erase(it);
+            } else ++it;
+        }
     }
     Window& window(const Json& args) {
         auto target = args.value("window", std::string("active"));
@@ -1469,9 +1496,13 @@ struct MuxState::Impl {
         if (cmd == "session.close") { close_session(w, s); return success({{"id", s->id}}); }
         if (cmd == "session.wait") {
             const auto desired = args.at("status").get<std::string>();
-            if (s->status == desired) return success({{"id", s->id}, {"status", desired}});
+            const bool has_pane = args.contains("pane") || args.contains("paneID") || target.find(':') != std::string::npos;
+            auto p = has_pane ? pane(s, args, target) : std::shared_ptr<Pane>{};
+            const auto& current = p ? p->status : s->status;
+            if (current == desired) return success({{"id", s->id}, {"status", desired}});
             if (waiters.size() >= 64) return failure("session waiter limit reached");
             auto waiter = std::make_shared<Waiter>(); waiter->session = s->id; waiter->status = desired;
+            if (p) waiter->pane_id = p->id;
             if (args.contains("timeoutMs")) waiter->deadline = Clock::now() + std::chrono::milliseconds(args.at("timeoutMs").get<int>());
             waiters[waiter->id] = waiter;
             return ControlReply(waiter->future, [this, id = waiter->id] { cancel_waiter(id); });
@@ -1554,9 +1585,10 @@ struct MuxState::Impl {
                 });
             };
             if (!color.empty() && !is_valid_hex(color)) return failure("invalid status color");
-            auto p = (args.contains("pane") || args.contains("paneID")) ? pane(s, args, target) : s->primary;
+            auto p = (args.contains("pane") || args.contains("paneID") || target.find(':') != std::string::npos) ? pane(s, args, target) : s->primary;
             p->status = state; p->color = color;
             refresh_status(s, false); events.publish("status", s->id, {{"name", s->name}, {"status", state}, {"pane", p->role}, {"paneID", p->id}});
+            check_waiters();
             changed(); return success({{"id", s->id}});
         }
         if (cmd == "session.split") {
@@ -1643,7 +1675,7 @@ struct MuxState::Impl {
             });
             if (s->overlays.contains("right")) finish(jobs.at(s->overlays.at("right")), {{"result", "cancelled"}, {"reason", "pane-closed"}});
             if (s->split) inboxes.erase(s->split->id);
-            detaching(s->split); s->split.reset(); s->split_visible = s->split_focused = false; refresh_status(s);
+            detaching(s->split); s->split.reset(); s->split_visible = s->split_focused = false; refresh_status(s); check_waiters();
             events.publish("pane.split", s->id, {{"shown", false}});
             auto focused = pane(s, Json::object()); events.publish("pane.focused", s->id, {{"pane", focused->role}, {"paneID", focused->id}});
             persisted_changed(); return success({{"id", s->id}});
@@ -1701,6 +1733,7 @@ struct MuxState::Impl {
                             dest_s->scratch = p;
                             dest_s->scratch_visible = true;
                             refresh_status(dest_s);
+                            check_waiters();
                             events.publish("pane.scratch", dest_s->id, {{"shown", true}});
                             auto focused = pane(dest_s, Json::object());
                             events.publish("pane.focused", dest_s->id, {{"pane", focused->role}, {"paneID", focused->id}});
@@ -1947,16 +1980,7 @@ struct MuxState::Impl {
                     if (p == s->primary) events.publish("session.closed", s->id, {{"name", s->name}});
                 }
             }
-            for (auto it = waiters.begin(); it != waiters.end();) {
-                auto waiter = it->second; std::shared_ptr<Session> found;
-                for (const auto& w : windows) for (const auto& ws : w.workspaces) for (const auto& s : ws.sessions)
-                    if (s->id == waiter->session) found = s;
-                if (!found || found->status == waiter->status || Clock::now() >= waiter->deadline) {
-                    waiter->promise.set_value(!found ? failure("session closed") : found->status == waiter->status
-                        ? success({{"id", found->id}, {"status", found->status}}) : failure("session wait timed out"));
-                    it = waiters.erase(it);
-                } else ++it;
-            }
+            check_waiters();
             if (tree_dirty) { tree_dirty = false; events.publish("tree.changed", "", {{"revision", revision}}); }
             save_layout();
         }

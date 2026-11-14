@@ -368,7 +368,7 @@ struct ControlServer::Impl {
             {
                 std::unique_lock guard(mutex);
                 if (entries.empty())
-                    deferred_cv.wait_for(guard, std::chrono::milliseconds(20), [this] { return stopping || !incoming_deferred.empty(); });
+                    deferred_cv.wait_for(guard, std::chrono::milliseconds(5), [this] { return stopping || !incoming_deferred.empty(); });
                 while (!incoming_deferred.empty()) {
                     entries.push_back(std::move(incoming_deferred.front()));
                     incoming_deferred.pop_front();
@@ -386,8 +386,8 @@ struct ControlServer::Impl {
             for (const auto& entry : entries)
                 polls.push_back({entry.client, static_cast<short>(POLLIN | (entry.wire.empty() ? 0 : POLLOUT)), 0});
             // Futures have no socket readiness notification. The bounded poll
-            // also detects their completion and new arrivals within 20 ms.
-            if (poll_fds(polls.data(), static_cast<unsigned long>(polls.size()), 20) < 0 && !again(socket_error())) {
+            // also detects their completion and new arrivals within 5 ms.
+            if (poll_fds(polls.data(), static_cast<unsigned long>(polls.size()), 5) < 0 && !again(socket_error())) {
                 for (auto& p : polls) p.revents = POLLERR;
             }
             for (std::size_t i = entries.size(); i-- > 0;) {
