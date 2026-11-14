@@ -331,9 +331,9 @@ sequenceDiagram
     Note over M: Next GUI snapshot changes sidebar glyph
 ```
 
-- The child environment supplies SHELLSTEAD_SESSION_ID, SHELLSTEAD_PANE_ID and the endpoint. emit.py passes explicit session/pane targets to avoid relying on whichever GUI session is selected.
-- The emitter has a two-second subprocess timeout, no stdin consumption and suppressed output/errors. Agent prompts and tool payloads are not retained.
-- The fixture tests exercise this path against the real CLI/daemon. They do not establish behavior for every installed version of all four agent products.
+- The child environment supplies SHELLSTEAD_SESSION_ID, SHELLSTEAD_PANE_ID and the endpoint. emit.py passes explicit session/pane targets to avoid relying on whichever GUI session is selected, and `session.status` immediately wakes any matching session or pane `session.wait` waiters.
+- The emitter has a two-second subprocess timeout and suppressed transport errors. For Claude and Codex it consumes no stdin and emits no stdout; with `--antigravity` it reads the hook event metadata from stdin and prints the required JSON decision object on stdout (auto-allowing `shellstead` MCP calls in `PreToolUse`). Agent prompts and tool payloads are never logged or retained.
+- The fixture tests exercise this path against the real CLI/daemon across Antigravity, Claude, Codex, Pi, and OpenCode.
 
 **Source:** [scripts/install_hooks.py](../../scripts/install_hooks.py), [hooks/emit.py](../../hooks/emit.py), [hooks/reporter.mjs](../../hooks/reporter.mjs), [hooks/pi.ts](../../hooks/pi.ts), [hooks/opencode-v2.js](../../hooks/opencode-v2.js), [tests/hooks_test.py](../../tests/hooks_test.py)
 

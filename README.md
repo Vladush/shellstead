@@ -169,11 +169,11 @@ its owned PTYs; closing a GUI window merely disconnects it.
 ## Agent hooks
 
 ```sh
-python scripts/install_hooks.py --agent all --cli /absolute/path/to/shellsteadctl --dry-run
-python scripts/install_hooks.py --agent all --cli /absolute/path/to/shellsteadctl
+shellsteadctl agent install --agent all --dry-run
+shellsteadctl agent install --agent all
 ```
 
-The installer merges Claude Code and Codex hooks and installs Pi/OpenCode adapters.
+The installer merges Antigravity (`hooks.json` and `mcp_config.json`), Claude Code, and Codex hooks and MCP definitions, copies the packaged `shellstead` skill, and installs Pi/OpenCode status adapters (`scripts/install_hooks.py --agent all --mcp --cli /absolute/path/to/shellsteadctl` is the underlying entry point).
 It preserves unrelated config, backs up changes, and is idempotent. `--root PATH`
 selects an alternate agent home. The current OpenCode TUI adapter is the default;
 `--opencode v1` selects the legacy server plugin. See [hook details](docs/hooks.md)

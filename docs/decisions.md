@@ -235,8 +235,11 @@ Sources: [retirement](../src/retirement.cpp), [POSIX backend](../src/pty_posix.c
 **Status:** installer and fixtures implemented; real agent validation outstanding.
 
 The installer preflights configuration, preserves unrelated settings, creates
-backups and replaces individual files atomically. Agent adapters report only the
-four status values through the CLI. Errors time out and are suppressed.
+backups and replaces individual files atomically across Antigravity, Claude Code,
+Codex CLI, Pi, and OpenCode. Agent adapters report only the four status values
+through the CLI (with `--antigravity` also emitting Antigravity's required stdout
+JSON response and auto-allowing `shellstead` MCP calls). Errors time out and are
+suppressed.
 
 **Alternative:** scrape agent output or inspect process internals. That can avoid
 installation but couples state inference to unstable output and risks collecting
