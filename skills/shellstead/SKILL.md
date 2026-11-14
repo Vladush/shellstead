@@ -17,11 +17,16 @@ Children receive `SHELLSTEAD_SESSION_ID` (owning session UUID), `SHELLSTEAD_PANE
 
 Use your explicit session ID for status updates; an unrelated UI selection can change `active`. Supply `paneID` for the exact surface. `session.type` writes text literally and converts LF to Enter. Include `\n` in JSON text to submit, or use MCP `send_and_read` with `submit: true`. The shell example `"command\\n"` sends a literal backslash; use `printf 'command\n' | shellsteadctl session type --stdin` instead.
 
-Use `session.wait` for a known status change. `send_and_read` can wait for status or for changing output to settle; settled output does not prove a long command has finished. Dialogs and overlays accept `block: true`: one socket request remains open, and disconnect cancels its job.
+Use `session.wait` (with optional `pane` or `paneID`) for a known status change. `send_and_read` can wait for `status` (e.g. `status: "completed"`, which resets the target pane to `idle` before typing and waits on `paneID` via `session.wait`) or for changing output to settle (`settleMs`); prefer `status: "completed"` when the target agent has lifecycle hooks installed so you do not wait on `settleMs` polling, and note that settled output alone does not prove a long command has finished. Dialogs and overlays accept `block: true`: one socket request remains open, and disconnect cancels its job.
 
 ## Status and coordination
 
-Set your pane to `active` while working, `blocked` while awaiting user input, and `completed` when finished. `msg.send/read/ack` provides bounded pane inboxes: acknowledge handled messages so space is available for new work. The inbox is live daemon state.
+Set your pane to `active` while working, `blocked` while awaiting user input, and `completed` when finished. Prefer `shellstead_message` (`msg.send`, `msg.read`, `msg.ack`) over terminal scraping for fast structured coordination between agents: acknowledge handled messages so space is available for new work. The inbox is live daemon state.
+
+Common MCP calls (`operation` uses the wire command name):
+- `shellstead_inspect`: `{"operation": "version"}`, `{"operation": "tree"}`, `{"operation": "session.text", "target": "<session-id>", "pane": "right", "lines": 50}`
+- `shellstead_message`: `{"operation": "msg.send", "target": "<session-id>", "paneID": "<pane-id>", "fromSession": "<session-id>", "fromPane": "left", "text": "..."}`, `{"operation": "msg.read", "target": "<session-id>", "pane": "right"}`, `{"operation": "msg.ack", "target": "<session-id>", "pane": "right", "ids": ["<msg-id>"]}`
+- `send_and_read`: `{"target": "<session-id>", "paneID": "<pane-id>", "text": "...", "submit": true, "status": "completed", "lines": 50}` (or omit `status` and set `settleMs` for plain shells)
 
 Read [cookbook.md](cookbook.md) for companion workers, build watchers, messages, and dialogs. Read [troubleshooting.md](troubleshooting.md) for endpoint and ownership failures.
 

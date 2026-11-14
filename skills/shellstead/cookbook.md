@@ -8,7 +8,7 @@ shellsteadctl session companion new --target "$SHELLSTEAD_SESSION_ID" --name wat
 
 Use `tree` to obtain the companion's primary pane token. Deliver a message with `msg.send`, targeting the recipient session and passing `paneID` and `text`. Include `fromSession` and `fromPane` when the recipient needs to reply. Read the inbox with `msg.read`, process its messages, then pass their IDs to `msg.ack`.
 
-To wait for an agent with lifecycle hooks, call `session.wait` with its session ID, desired `status`, and `timeoutMs`. A disconnect removes only the waiter. Keep the parent and its companions together when moving them to another workspace.
+To wait for an agent with lifecycle hooks, call `session.wait` with its session ID, optional `pane` or `paneID`, desired `status`, and `timeoutMs` (or use MCP `send_and_read` with `status: "completed"` and `paneID`). A disconnect removes only the waiter. Keep the parent and its companions together when moving them to another workspace.
 
 For user choices, call `pick.open` with `items: [{"id":"yes","label":"Continue"},{"id":"no","label":"Cancel"}]` and `block: true`. For text, use `ask.open` with `input: "line"`, a title, buttons, and `block: true`. Both require an attached GUI. Treat cancelled/escaped results as cancellation, and read the returned choice rather than assuming the first button was selected.
 
