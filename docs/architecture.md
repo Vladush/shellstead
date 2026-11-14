@@ -68,10 +68,16 @@ scroll, answer, wait/cancel, overlay result and shutdown. Snapshot requests cont
 
 ## Hooks and persistence — Milestone 4
 
-The hook installer and four agent adapters report the four basic status values via
-the real CLI. Hook processes time out, swallow transport errors and do not inspect
-agent prompt/tool contents. Lifecycle mapping remains advisory: different agent
-versions, child agents and permission automation may produce different event order.
+The hook installer and five agent integrations (Antigravity, Claude Code, Codex CLI,
+Pi, and OpenCode) report the four basic status values via the real CLI. Hook processes
+time out, swallow transport errors and do not retain agent prompt/tool contents; in
+`--antigravity` mode `emit.py` also satisfies Antigravity's stdout JSON hook contract
+and auto-allows `shellstead` MCP tool calls. `session.status` immediately resolves
+matching session-level or pane-level (`pane` / `paneID`) `session.wait` waiters, and
+MCP `send_and_read` resets the target pane to `idle` before typing when waiting on a
+target status so split-pane agent coordination does not depend on text-settle polling.
+Lifecycle mapping remains advisory: different agent versions, child agents and
+permission automation may produce different event order.
 
 Live persistence retains PTY and Ghostty owners in the daemon. It does not serialize
 arbitrary process memory or survive daemon death. Layout files contain a versioned

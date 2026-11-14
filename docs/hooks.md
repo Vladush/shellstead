@@ -10,7 +10,7 @@ modify arbitrary project-local agent configs.
 
 | Agent | Installed location below `--root` | Mapping |
 |---|---|---|
-| Antigravity | `.gemini/config/skills/shellstead/` and `.gemini/antigravity/mcp_config.json` | Packaged skill, pane identity environment and C++ stdio MCP |
+| Antigravity | `.gemini/config/hooks.json`, `.gemini/config/skills/shellstead/`, `.gemini/config/mcp_config.json` and `.gemini/antigravity/mcp_config.json` | SessionStart idle; PreInvocation/PreToolUse/PostToolUse active (auto-allowing Shellstead MCP calls); Stop completed; packaged skill and C++ stdio MCP |
 | Claude Code | `.claude/settings.json` | SessionStart/End idle; prompt/tool activity active; PermissionRequest and permission notifications blocked; Stop completed |
 | Codex CLI | `.codex/config.toml` | Inline lifecycle hooks; features.hooks enabled; start/end idle, prompt/tool active, permission blocked, stop completed |
 | Pi | `.pi/agent/extensions/shellstead-status.ts` | agent_start active; agent_settled completed; ui_prompt_start blocked; ui_prompt_end resumes previous activity; shutdown idle |
@@ -41,6 +41,13 @@ the previous generated adapter/config entry to avoid duplicate reports.
 Claude uses the documented command **exec form** (`command` plus `args`) to preserve
 spaces and Unicode on every OS; this requires a release supporting that form.
 Codex uses shell-quoted command hooks with a PowerShell `commandWindows` override.
+Antigravity uses `.gemini/config/hooks.json` under the `shellstead` key, invoking
+`emit.py --shellstead-hook STATE --antigravity`, which reads the hook event payload
+from stdin, updates the pane status, and prints the required JSON response on stdout
+(returning `{"decision": "allow"}` for `Stop` and for `PreToolUse` calls targeting the
+`shellstead` MCP server so MCP calls do not block on interactive permission prompts,
+`{"decision": "ask"}` for other MCP servers, and `{}` for `SessionStart`,
+`PreInvocation`, and `PostToolUse`).
 Current Pi imports `@earendil-works/pi-coding-agent` and uses `agent_settled`, which
 waits for retries and queued continuations; old Pi releases may lack these events.
 The OpenCode default is a TUI plugin using `data.listen` and `ui.router.current()`;
@@ -49,12 +56,11 @@ It initializes settled state from cached metadata; attaching mid-execution can r
 idle until the next execution/permission event. The optional v1 adapter cannot safely
 associate a remote/shared server with a local pane.
 
-Tests execute generated Claude/Codex hooks through a real CLI/daemon and run Pi and
-OpenCode event fixtures under Node. **The actual four agent applications were not
-installed or run in this environment.** Native Windows shell quoting and live-agent
-version compatibility still need validation. Status reflects hook events; it is not
-a guarantee that a permission prompt is awaiting a human or that an entire parent
-agent tree has finished.
+Tests execute generated Antigravity, Claude, and Codex hooks through a real CLI/daemon
+and run Pi and OpenCode event fixtures under Node. Native Windows shell quoting and
+live-agent version compatibility across releases still need validation. Status reflects
+hook events; it is not a guarantee that a permission prompt is awaiting a human or that
+an entire parent agent tree has finished.
 
 Primary API references checked 2026-11-07:
 
