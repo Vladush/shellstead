@@ -29,12 +29,15 @@ def download(url):
 def fetch_icu_license(version):
     tags = [f"release-{version.replace('.', '-')}", f"release-{version}"]
     for tag in dict.fromkeys(tags):
-        for rel in ("icu4c/LICENSE", "LICENSE"):
+        for rel in ("LICENSE", "icu4c/LICENSE"):
             url = f"https://raw.githubusercontent.com/unicode-org/icu/{tag}/{rel}"
             try:
-                return url, download(url)
+                data = download(url)
             except urllib.error.URLError:
                 continue
+            # icu4c/LICENSE is a symlink stub ("../LICENSE") in modern ICU tags.
+            if len(data.strip()) >= 100 and not data.strip().startswith(b"../"):
+                return url, data
     raise RuntimeError(f"Could not download ICU {version} license from upstream tags")
 
 
