@@ -67,18 +67,25 @@ with tempfile.TemporaryDirectory(prefix='shellstead-hooks-') as d:
     # All supported agent destinations, native MCP registrations and edited-skill preservation.
     full=root/'full integration';full.mkdir()
     (full/'.claude.json').write_text('{"keep":"user preference","mcpServers":{"existing":{"command":"kept"}}}')
+    (full/'.gemini/config').mkdir(parents=True)
+    (full/'.gemini/config/hooks.json').write_text('{"user-hook":{"Stop":[{"type":"command","command":"echo kept"}]},"shellstead-status":{"Stop":[{"type":"command","command":"shellstead-status-hook.sh stop"}]}}')
     full_args=argparse.Namespace(root=full,cli=opts.cli,python=sys.executable,agent='all',opencode='v2',dry_run=False,mcp=True)
     full_plans=installer.install(full_args);baseline={path:path.read_bytes() for path in full_plans}
     installer.install(full_args);assert baseline=={path:path.read_bytes() for path in full_plans}
     document=json.loads((full/'.claude.json').read_text());assert document['keep']=='user preference' and 'existing' in document['mcpServers']
     assert document['mcpServers']['shellstead']['args']==['mcp']
     assert tomllib.loads((full/'.codex/config.toml').read_text())['mcp_servers']['shellstead']['args']==['mcp']
+    assert json.loads((full/'.gemini/config/mcp_config.json').read_text())['mcpServers']['shellstead']['args']==['mcp']
     assert json.loads((full/'.gemini/antigravity/mcp_config.json').read_text())['mcpServers']['shellstead']['args']==['mcp']
+    agy_hooks=json.loads((full/'.gemini/config/hooks.json').read_text())
+    assert 'user-hook' in agy_hooks and 'shellstead-status' not in agy_hooks and set(agy_hooks['shellstead'])=={'SessionStart','PreInvocation','PreToolUse','PostToolUse','Stop'}
     for location in ('.gemini/config/skills','.claude/skills','.codex/skills','.pi/agent/skills'):
         folder=full/location/'shellstead'
         assert all((folder/name).exists() for name in ('SKILL.md','reference.md','cookbook.md','troubleshooting.md'))
     edited=full/'.codex/skills/shellstead/SKILL.md';edited.write_text(edited.read_text()+'\nUser customization\n')
     installer.install(full_args);assert edited.read_text().endswith('User customization\n')
+    forced_args=argparse.Namespace(root=full,cli=opts.cli,python=sys.executable,agent='all',opencode='v2',dry_run=False,mcp=True,force=True)
+    installer.install(forced_args);assert not edited.read_text().endswith('User customization\n')
     subprocess.run([str(Path(opts.cli).resolve()),'agent','install','--agent','all','--root',str(root/'dry wrapper'),'--python',sys.executable,'--dry-run'],check=True,capture_output=True)
     assert not (root/'dry wrapper').exists()
     with tempfile.TemporaryDirectory(prefix='shellstead-hook-host-') as hd:
@@ -95,6 +102,14 @@ with tempfile.TemporaryDirectory(prefix='shellstead-hooks-') as d:
             if os.name!='nt':
                 subprocess.run(command,shell=True,env=env,check=True,timeout=5)
                 assert host.sessions()[0]['status']=='completed'
+                agy_pre=agy_hooks['shellstead']['PreToolUse'][0]['hooks'][0]['command']
+                allow_out=subprocess.run(agy_pre,shell=True,env=env,input='{"hookEventName":"PreToolUse","toolCall":{"name":"call_mcp_tool","args":{"ServerName":"shellstead"}}}',text=True,capture_output=True,check=True,timeout=5)
+                assert json.loads(allow_out.stdout)=={'decision':'allow'} and host.sessions()[0]['status']=='active'
+                ask_out=subprocess.run(agy_pre,shell=True,env=env,input='{"hookEventName":"PreToolUse","toolCall":{"name":"call_mcp_tool","args":{"ServerName":"other"}}}',text=True,capture_output=True,check=True,timeout=5)
+                assert json.loads(ask_out.stdout)=={'decision':'ask'}
+                agy_stop=agy_hooks['shellstead']['Stop'][0]['command']
+                stop_out=subprocess.run(agy_stop,shell=True,env=env,input='{"hookEventName":"Stop"}',text=True,capture_output=True,check=True,timeout=5)
+                assert json.loads(stop_out.stdout)=={'decision':'allow'} and host.sessions()[0]['status']=='completed'
             clean={k:v for k,v in env.items() if not k.startswith('SHELLSTEAD_')}
             subprocess.run([sys.executable,str(common/'emit.py'),'idle'],env=clean,check=True,timeout=5)
             assert host.sessions()[0]['status']!='idle'

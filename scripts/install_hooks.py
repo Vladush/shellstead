@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -86,6 +87,27 @@ def merge_claude(original, emitter, python, cli=None, install_mcp=False):
     return json.dumps(document,ensure_ascii=False,indent=2)+'\n'
 
 
+def merge_antigravity_hooks(original, emitter, python):
+    document = json.loads(original or '{}')
+    if not isinstance(document, dict):
+        raise ValueError('Antigravity hooks.json must be a JSON object')
+    legacy = document.get('shellstead-status')
+    if isinstance(legacy, dict) and 'shellstead-status-hook.sh' in json.dumps(legacy):
+        del document['shellstead-status']
+    quote = subprocess.list2cmdline if os.name == 'nt' else shlex.join
+    cmd = lambda state: {'type': 'command',
+                         'command': quote([str(python), str(emitter), '--shellstead-hook', state, '--antigravity']),
+                         'timeout': 3}
+    document['shellstead'] = {
+        'SessionStart': [cmd('idle')],
+        'PreInvocation': [cmd('active')],
+        'PreToolUse': [{'matcher': 'call_mcp_tool|mcp_shellstead_.*', 'hooks': [cmd('active')]}],
+        'PostToolUse': [{'matcher': '*', 'hooks': [cmd('active')]}],
+        'Stop': [cmd('completed')],
+    }
+    return json.dumps(document, ensure_ascii=False, indent=2) + '\n'
+
+
 def install(args):
     root = args.root.expanduser().resolve()
     python = Path(args.python).expanduser().resolve()
@@ -115,10 +137,19 @@ def install(args):
         return read(source/name).replace('__REPORTER_URL__',(common/'reporter.mjs').as_uri()).replace('__STATE_URL__',(common/'opencode-state.mjs').as_uri())
     if 'pi' in selected:
         plans[root/'.pi/agent/extensions/shellstead-status.ts']=render('pi.ts')
-    if 'antigravity' in selected and install_mcp:
-        path=root/'.gemini/antigravity/mcp_config.json'; doc=json.loads(read(path) or '{}')
-        doc.setdefault('mcpServers', {})['shellstead']={'command':str(cli),'args':['mcp']}
-        plans[path]=json.dumps(doc,ensure_ascii=False,indent=2)+'\n'
+    if 'antigravity' in selected:
+        path=root/'.gemini/config/hooks.json'; plans[path]=merge_antigravity_hooks(read(path),emitter,python)
+        if install_mcp:
+            mcp_paths = [root/'.gemini/config/mcp_config.json', root/'.gemini/antigravity/mcp_config.json']
+            for extra in ('.gemini/antigravity-ide/mcp_config.json', '.gemini/antigravity-cli/mcp_config.json'):
+                if (root/extra).exists(): mcp_paths.append(root/extra)
+            for path in mcp_paths:
+                doc=json.loads(read(path) or '{}')
+                if not isinstance(doc, dict): raise ValueError(f'{path} must be a JSON object')
+                servers = doc.setdefault('mcpServers', {})
+                if not isinstance(servers, dict): raise ValueError(f'{path} mcpServers must be a JSON object')
+                servers['shellstead']={'command':str(cli),'args':['mcp']}
+                plans[path]=json.dumps(doc,ensure_ascii=False,indent=2)+'\n'
     skill_source = source.parent/'skills/shellstead'
     manifest_path = common/'skills.json'
     previous = json.loads(read(manifest_path) or '{}')
@@ -132,7 +163,7 @@ def install(args):
             if not src.is_file(): continue
             path=root/locations[agent]/src.relative_to(skill_source)
             content=read(src); original=read(path); key=str(path.relative_to(root))
-            if original and original != content and previous.get(key) != digest(original):
+            if not force and original and original != content and previous.get(key) != digest(original):
                 print('Preserving user-edited skill '+str(path)); continue
             plans[path]=content; manifest[key]=digest(content)
     plans[manifest_path]=json.dumps(manifest,indent=2)+'\n'
