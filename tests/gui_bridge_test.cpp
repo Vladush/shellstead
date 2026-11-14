@@ -1,5 +1,6 @@
 // Real Bridge worker and Qt event queue against a strict older/newer wire peer.
 #include "bridge.hpp"
+#include "window_activation.hpp"
 #include "shellstead/ipc.hpp"
 #include <QAction>
 #include <QApplication>
@@ -256,9 +257,46 @@ void run(bool capable) {
     }
     std::cout << "PASS: real GUI bridge " << (capable ? "new-to-old" : "old-to-new") << " negotiation, unchanged metadata, frames and reconnect\n";
 }
+void test_window_activation() {
+    activate_window_preserving_state(nullptr);
+
+    QWindow maximized_window;
+    maximized_window.setGeometry(140, 95, 920, 560);
+    maximized_window.setWindowStates(Qt::WindowMaximized);
+    activate_window_preserving_state(&maximized_window);
+    QCoreApplication::processEvents();
+    require(maximized_window.isVisible(), "hidden maximized window was not shown on activation");
+    require(maximized_window.windowStates().testFlag(Qt::WindowMaximized), "showing maximized window lost Qt::WindowMaximized");
+    require(!maximized_window.windowStates().testFlag(Qt::WindowMinimized), "activated window remained minimized");
+
+    maximized_window.setWindowStates(Qt::WindowMinimized | Qt::WindowMaximized);
+    activate_window_preserving_state(&maximized_window);
+    QCoreApplication::processEvents();
+    require(maximized_window.windowStates().testFlag(Qt::WindowMaximized), "restoring minimized maximized window lost Qt::WindowMaximized");
+    require(!maximized_window.windowStates().testFlag(Qt::WindowMinimized), "minimized window was not unminimized on activation");
+
+    QWindow fullscreen_window;
+    fullscreen_window.setGeometry(120, 80, 800, 600);
+    fullscreen_window.setWindowStates(Qt::WindowFullScreen);
+    activate_window_preserving_state(&fullscreen_window);
+    QCoreApplication::processEvents();
+    require(fullscreen_window.isVisible(), "hidden fullscreen window was not shown on activation");
+    require(fullscreen_window.windowStates().testFlag(Qt::WindowFullScreen), "activating fullscreen window lost Qt::WindowFullScreen");
+
+    QWindow normal_window;
+    normal_window.setGeometry(180, 125, 860, 540);
+    normal_window.setVisible(true);
+    QCoreApplication::processEvents();
+    const QRect before = normal_window.geometry();
+    activate_window_preserving_state(&normal_window);
+    QCoreApplication::processEvents();
+    require(normal_window.size() == QSize(860, 540), "activating window altered manually sized dimensions");
+    require(normal_window.geometry() == before, "activating window changed manually set geometry");
+    std::cout << "PASS: window activation preserves window states and geometry\n";
+}
 }
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    try { run(false); run(true); }
+    try { run(false); run(true); test_window_activation(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

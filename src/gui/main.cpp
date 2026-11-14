@@ -1,6 +1,7 @@
 #include "bridge.hpp"
 #include "hotkey.hpp"
 #include "terminal_item.hpp"
+#include "window_activation.hpp"
 #include "shellstead/ipc.hpp"
 #include <QApplication>
 #ifdef SHELLSTEAD_WEBENGINE
@@ -145,11 +146,7 @@ int main(int argc, char** argv) {
         if (engine.rootObjects().isEmpty()) return 1;
         auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().front());
         QObject::connect(&bridge, &Bridge::windowActivationRequested, &app, [mainWindow] {
-            if (!mainWindow) return;
-            mainWindow->show();
-            if ((mainWindow->windowState() & Qt::WindowMinimized) != 0) mainWindow->showNormal();
-            mainWindow->raise();
-            mainWindow->requestActivate();
+            shellstead::activate_window_preserving_state(mainWindow);
         });
         QString activationToken;
         QTimer activationExpiry; activationExpiry.setSingleShot(true); activationExpiry.setInterval(5000);
