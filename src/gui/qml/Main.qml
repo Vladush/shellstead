@@ -83,7 +83,7 @@ ApplicationWindow {
                                                 x: 17; width: parent.width - 17; highlighted: modelData.active
                                                 text: app.statusGlyph(modelData) + "   " + modelData.name
                                                 palette.text: app.statusColor(modelData)
-                                                onClicked: controller.command("session.select", {}, modelData.id)
+                                                onClicked: { app.dashboardVisible = false; controller.command("session.select", {}, modelData.id) }
                                             }
                                         }
                                     }
