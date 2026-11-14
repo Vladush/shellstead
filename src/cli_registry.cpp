@@ -126,11 +126,19 @@ std::optional<int> registry_cli(int argc, char** argv) {
                     auto candidate = shellstead::fs_path(paths.substr(pos, end - pos)) / executable;
                     if (std::filesystem::is_regular_file(candidate)) { executable = candidate; break; } pos = end + 1; }
             }
-            executable = std::filesystem::absolute(executable);
+            executable = std::filesystem::absolute(executable).lexically_normal();
             auto script = executable.parent_path().parent_path() / "share/shellstead/scripts/install_hooks.py";
             if (!std::filesystem::exists(script)) script = shellstead::fs_path(SHELLSTEAD_SOURCE_DIR) / "scripts/install_hooks.py";
             if (!std::filesystem::exists(script)) throw std::runtime_error("packaged agent installer is missing");
-            std::vector<std::string> values{python, shellstead::fs_string(script), "--agent", agent, "--mcp", "--cli", cli.empty() ? shellstead::fs_string(executable) : cli};
+            auto public_cli = executable;
+            const auto bin_dir = executable.parent_path();
+            const auto app_dir = bin_dir.parent_path();
+            const auto lib_dir = app_dir.parent_path();
+            if (bin_dir.filename() == "bin" && app_dir.filename() == "shellstead" && lib_dir.filename() == "lib") {
+                const auto wrapper = lib_dir.parent_path() / "bin" / executable.filename();
+                if (std::filesystem::is_regular_file(wrapper)) public_cli = wrapper;
+            }
+            std::vector<std::string> values{python, shellstead::fs_string(script), "--agent", agent, "--mcp", "--cli", cli.empty() ? shellstead::fs_string(public_cli) : cli};
             if (!root.empty()) { values.push_back("--root"); values.push_back(root); }
             if (force) values.push_back("--force");
             if (dry_run) values.push_back("--dry-run");
