@@ -340,7 +340,7 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         selected_.clear(); dashboard_.clear();
         for (auto& space : workspaces_) for (auto& session : space.toMap().value("sessions").toList()) {
             auto node = session.toMap();
-            if (dashboard_.size() < 9) dashboard_.push_back(node);
+            if (dashboard_.size() < 16) dashboard_.push_back(node);
             if (node.value("active").toBool()) selected_ = node;
             for (auto& companion : node.value("companions").toList()) if (companion.toMap().value("active").toBool()) selected_ = companion.toMap();
         }

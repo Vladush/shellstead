@@ -313,6 +313,10 @@ int main(int argc,char**argv) {
             wait([&]{return rpc("session.text", {{"pane", "right"}}).at("text").get<std::string>().find("\nsb_hidden") != std::string::npos;},"terminal lost keyboard focus when hiding sidebar");
             QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
             wait([&]{return window->property("sidebarVisible").toBool() && sidebar->isVisible();},"Ctrl+Shift+B did not restore sidebar");
+            click("brandButton");
+            wait([&]{return find("aboutDialog") && find("aboutDialog")->property("visible").toBool();},"about dialog did not open");
+            QTest::keyClick(window, Qt::Key_Escape);
+            wait([&]{return find("aboutDialog") && !find("aboutDialog")->property("visible").toBool();},"Escape did not close about dialog");
 
             const std::string originalSid = bridge.selectedSession().value(QStringLiteral("id")).toString().toStdString();
             const auto initialSessions = rpc("session.list").at("sessions");
@@ -404,6 +408,163 @@ int main(int argc,char**argv) {
             const std::string createdWindow = windows.back().at("id");
             rpc("window.close", {}, createdWindow);
             wait([&]{return rpc("window.list").at("windows").size() == beforeWindows;},"created window close failed");
+
+            rpc("dashboard.control", {{"mode", "on"}});
+            wait([&]{return window->property("dashboardVisible").toBool();},"dashboard.control on failed");
+            rpc("dashboard.control", {{"mode", "off"}});
+            wait([&]{return !window->property("dashboardVisible").toBool();},"dashboard.control off failed");
+
+            const int origW = window->width();
+            const int origH = window->height();
+            const int targetW = (origW == 1180) ? 1140 : 1180;
+            const int targetH = (origH == 760) ? 740 : 760;
+            rpc("window.resize", {{"width", targetW}, {"height", targetH}});
+            wait([&]{return window->width() == targetW && window->height() == targetH;},"window.resize did not resize window");
+            const int restoreW = std::max(760, origW);
+            const int restoreH = std::max(460, origH);
+            rpc("window.resize", {{"width", restoreW}, {"height", restoreH}});
+            wait([&]{return window->width() == restoreW && window->height() == restoreH;},"window.resize restore failed");
+
+            rpc("theme.set", {{"name", "light"}});
+            wait([&]{return window->property("isLight").toBool();},"theme.set light failed");
+            rpc("theme.set", {{"name", "dark"}});
+            wait([&]{return !window->property("isLight").toBool();},"theme.set dark failed");
+
+            std::string defaultWsId;
+            std::string watcherId;
+            for (const auto& wsVar : bridge.workspaces()) {
+                const auto wsMap = wsVar.toMap();
+                const auto sessionsList = wsMap.value(QStringLiteral("sessions")).toList();
+                bool hasOriginal = false;
+                for (const auto& sVar : sessionsList) {
+                    const auto sMap = sVar.toMap();
+                    const auto sid = sMap.value(QStringLiteral("id")).toString().toStdString();
+                    if (sid == originalSid) hasOriginal = true;
+                    if (sMap.value(QStringLiteral("parent")).toString().toStdString() == originalSid ||
+                        sMap.value(QStringLiteral("name")).toString() == QStringLiteral("watcher")) {
+                        watcherId = sid;
+                    }
+                    for (const auto& cVar : sMap.value(QStringLiteral("companions")).toList()) {
+                        const auto cMap = cVar.toMap();
+                        if (cMap.value(QStringLiteral("parent")).toString().toStdString() == originalSid ||
+                            cMap.value(QStringLiteral("name")).toString() == QStringLiteral("watcher")) {
+                            watcherId = cMap.value(QStringLiteral("id")).toString().toStdString();
+                        }
+                    }
+                }
+                if (hasOriginal) defaultWsId = wsMap.value(QStringLiteral("id")).toString().toStdString();
+            }
+            if (watcherId.empty()) {
+                for (const auto& entry : rpc("session.list").at("sessions")) {
+                    if (entry.value("parent", "") == originalSid || entry.value("name", "") == "watcher") {
+                        watcherId = entry.at("id").get<std::string>();
+                        break;
+                    }
+                }
+            }
+            require(!defaultWsId.empty(), "default workspace id missing");
+            require(!watcherId.empty(), "watcher companion id missing");
+
+            rpc("workspace.filter", {{"query", "renamed-agent"}}, defaultWsId);
+            const std::string clearFilterName = "workspaceClearFilter-" + defaultWsId;
+            wait([&]{
+                auto* clearBtn = qobject_cast<QQuickItem*>(find(clearFilterName.c_str()));
+                auto* origSidebarItem = qobject_cast<QQuickItem*>(find(origEntry.c_str()));
+                auto* pickSidebarItem = qobject_cast<QQuickItem*>(find(pickEntry.c_str()));
+                return clearBtn && clearBtn->isVisible() &&
+                       pickSidebarItem && pickSidebarItem->isVisible() &&
+                       (!origSidebarItem || !origSidebarItem->isVisible());
+            },"workspace.filter did not filter sidebar entries");
+            click(clearFilterName.c_str());
+            wait([&]{
+                auto* clearBtn = qobject_cast<QQuickItem*>(find(clearFilterName.c_str()));
+                auto* origSidebarItem = qobject_cast<QQuickItem*>(find(origEntry.c_str()));
+                return (!clearBtn || !clearBtn->isVisible()) &&
+                       origSidebarItem && origSidebarItem->isVisible();
+            },"workspaceClearFilter did not restore sidebar entries");
+
+            auto tileId = [](const QVariant& entry) {
+                if (entry.typeId() == QMetaType::QString) return entry.toString().toStdString();
+                return entry.toMap().value(QStringLiteral("id")).toString().toStdString();
+            };
+            auto swarmTilesSettled = [&]() {
+                const auto tiles = window->property("currentSwarmTiles").toList();
+                if (tiles.isEmpty()) return false;
+                std::vector<QRectF> rects;
+                rects.reserve(static_cast<std::size_t>(tiles.size()));
+                for (const auto& entry : tiles) {
+                    const std::string tid = "swarmTile-" + tileId(entry);
+                    auto* item = qobject_cast<QQuickItem*>(find(tid.c_str()));
+                    if (!item || !item->isVisible() || item->width() < 40.0 || item->height() < 40.0) {
+                        return false;
+                    }
+                    const QPointF topLeft = item->mapToScene(QPointF(0.0, 0.0));
+                    const QRectF rect(topLeft, QSizeF(item->width(), item->height()));
+                    for (const auto& prev : rects) {
+                        if (prev.intersects(rect.adjusted(2.0, 2.0, -2.0, -2.0))) {
+                            return false;
+                        }
+                    }
+                    rects.push_back(rect);
+                }
+                return true;
+            };
+            auto buttonSettled = [&](const std::string& name) {
+                if (!swarmTilesSettled()) return false;
+                auto* b = qobject_cast<QQuickItem*>(find(name.c_str()));
+                return b && b->isVisible() && b->width() >= 10.0 && b->height() >= 10.0;
+            };
+            click("addPanelButton");
+            wait([&]{
+                const auto tiles = window->property("currentSwarmTiles").toList();
+                std::vector<TerminalItem*> terms;
+                collectTerminals(window->contentItem(), terms);
+                return window->property("swarmActive").toBool() &&
+                       window->property("currentSwarmMode").toString() == QStringLiteral("main-stack") &&
+                       tiles.size() == 3 &&
+                       terms.size() >= 3 &&
+                       swarmTilesSettled();
+            },"addPanelButton did not open 3-tile main-stack swarm");
+
+            std::string newPanelId;
+            for (const auto& entry : window->property("currentSwarmTiles").toList()) {
+                const auto tid = tileId(entry);
+                if (tid != originalSid && tid != watcherId) newPanelId = tid;
+            }
+            require(!newPanelId.empty(), "new companion panel id missing from swarm tiles");
+
+            const std::string promoteWatcher = "swarmPromote-" + watcherId;
+            wait([&]{return buttonSettled(promoteWatcher);},"swarmPromote button missing");
+            click(promoteWatcher.c_str());
+            wait([&]{
+                const auto tiles = window->property("currentSwarmTiles").toList();
+                return !tiles.isEmpty() && tileId(tiles.front()) == watcherId && swarmTilesSettled();
+            },"swarmPromote did not move watcher to lead position");
+
+            click("swarmLayoutButton");
+            wait([&]{return find("swarmLayoutMenu") && find("swarmLayoutMenu")->property("visible").toBool();},"swarmLayoutMenu did not open");
+            click("layoutMenuGrid");
+            wait([&]{return window->property("currentSwarmMode").toString() == QStringLiteral("grid") && swarmTilesSettled();},"layoutMenuGrid did not switch swarm to grid");
+
+            const std::string closeNewPanel = "swarmClose-" + newPanelId;
+            wait([&]{return buttonSettled(closeNewPanel);},"swarmClose button missing");
+            click(closeNewPanel.c_str());
+            wait([&]{
+                const auto tiles = window->property("currentSwarmTiles").toList();
+                return tiles.size() == 2 && std::none_of(tiles.begin(), tiles.end(), [&](const auto& entry) {
+                    return tileId(entry) == newPanelId;
+                }) && swarmTilesSettled();
+            },"swarmClose did not remove newly added companion panel");
+
+            const std::string soloOrig = "swarmSolo-" + originalSid;
+            wait([&]{return buttonSettled(soloOrig);},"swarmSolo button missing");
+            click(soloOrig.c_str());
+            wait([&]{
+                auto* primary = qobject_cast<TerminalItem*>(find("primaryTerminal"));
+                return !window->property("swarmActive").toBool() &&
+                       bridge.selectedSession().value(QStringLiteral("id")).toString().toStdString() == originalSid &&
+                       primary && primary->isVisible() && !primary->frame().isEmpty();
+            },"swarmSolo did not restore original solo session");
 #ifndef Q_OS_WIN
             // Keep the GUI event loop busy while two different rows change.
             // The next capture must include every row newer than the applied cursor.
