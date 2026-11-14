@@ -1555,7 +1555,12 @@ struct MuxState::Impl {
             }
             if (cmd == "msg.read") { Json messages = Json::array(); const int limit = args.value("limit", 100);
                 for (const auto& message : inbox) { messages.push_back(message); if (messages.size() >= static_cast<std::size_t>(limit)) break; }
-                return success({{"messages", messages}, {"paneID", p->id}}); }
+                Json reply = {{"messages", messages}, {"paneID", p->id}};
+                if (args.value("ack", false)) {
+                    if (!messages.empty()) inbox.erase(inbox.begin(), inbox.begin() + static_cast<std::ptrdiff_t>(messages.size()));
+                    reply["acknowledged"] = messages.size();
+                }
+                return success(reply); }
             const auto ids = args.at("ids"); const auto before = inbox.size();
             std::erase_if(inbox, [&](const auto& message) { return std::find(ids.begin(), ids.end(), message.at("id")) != ids.end(); });
             return success({{"acknowledged", before - inbox.size()}});

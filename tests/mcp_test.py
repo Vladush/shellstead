@@ -47,6 +47,14 @@ async def sdk(opts,host):
                 cmd=f'printf "SEND_READ_%s\\n" "OK" && sleep 0.05 && {shlex.quote(opts.cli)} session status completed --target "$SHELLSTEAD_SESSION_ID" --pane-id "$SHELLSTEAD_PANE_ID"'
                 response=await client.call_tool('send_and_read',{'target':sid,'pane':'right','text':cmd,'submit':True,'status':'completed','lines':20,'timeoutMs':5000})
                 assert not response.is_error and 'SEND_READ_OK' in response.structured_content['result']['text'],response
+            response=await client.call_tool('shellstead_message',{'operation':'msg.send','target':sid,'pane':'right','fromSession':sid,'fromPane':'left','text':'mcp-ack-test'})
+            assert not response.is_error
+            sent_id=response.structured_content['result']['id']
+            response=await client.call_tool('shellstead_message',{'operation':'msg.read','target':sid,'pane':'right','ack':True})
+            assert not response.is_error and [m['id'] for m in response.structured_content['result']['messages']]==[sent_id]
+            assert response.structured_content['result']['acknowledged']==1
+            response=await client.call_tool('shellstead_message',{'operation':'msg.read','target':sid,'pane':'right','ack':True})
+            assert not response.is_error and response.structured_content['result']['messages']==[] and response.structured_content['result']['acknowledged']==0
             response=await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'status':'completed'})
             assert not response.is_error
             response=await client.call_tool('raw_rpc',{'cmd':'session.close','target':sid})

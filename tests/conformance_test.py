@@ -75,6 +75,14 @@ def run(opts):
             inbox=call('msg.read',{'paneID':right},sid)['messages'];assert inbox[0]['id']==message['id']
             call('msg.ack',{'paneID':right,'ids':[message['id']]},sid)
             assert not call('msg.read',{'paneID':right},sid)['messages']
+            message2=call('msg.send',{'text':'hello-ack-1','paneID':right,'fromSession':sid,'fromPane':pane_id},sid)
+            message3=call('msg.send',{'text':'hello-ack-2','paneID':right,'fromSession':sid,'fromPane':pane_id},sid)
+            popped=call('msg.read',{'paneID':right,'limit':1,'ack':True},sid)
+            assert [m['id'] for m in popped['messages']]==[message2['id']] and popped['acknowledged']==1
+            popped2=call('msg.read',{'paneID':right,'ack':True},sid)
+            assert [m['id'] for m in popped2['messages']]==[message3['id']] and popped2['acknowledged']==1
+            empty_ack=call('msg.read',{'paneID':right,'ack':True},sid)
+            assert empty_ack['messages']==[] and empty_ack['acknowledged']==0
             ws=call('workspace.new',{'name':'work'})['id']
             call('workspace.rename',{'name':'renamed-space'},ws)
             call('workspace.select',{},ws)
