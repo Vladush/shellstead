@@ -39,10 +39,59 @@ def elf(path):
         return stream.read(4) == b"\x7fELF"
 
 
+def resolve_qt_paths(qt_arg):
+    candidates = []
+    if str(qt_arg) == "system":
+        for name in ("qmake6", "qmake"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(Path(found))
+        candidates.append(Path("/usr/lib/qt6/bin/qmake"))
+    else:
+        qt = Path(qt_arg).resolve()
+        if qt == Path("/usr"):
+            for name in ("qmake6",):
+                found = shutil.which(name)
+                if found:
+                    candidates.append(Path(found))
+            candidates.append(Path("/usr/lib/qt6/bin/qmake"))
+        candidates.extend([
+            qt / "bin/qmake6",
+            qt / "lib/qt6/bin/qmake6",
+            qt / "lib/qt6/bin/qmake",
+            qt / "bin/qmake",
+        ])
+    qmake = None
+    props = {}
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        parsed = {}
+        for line in run(candidate, "-query").splitlines():
+            if ":" in line:
+                key, value = line.split(":", 1)
+                parsed[key.strip()] = value.strip()
+        if parsed.get("QT_VERSION", "").startswith("6."):
+            qmake = candidate
+            props = parsed
+            break
+    if not qmake:
+        raise RuntimeError(f"Could not locate Qt 6 qmake for --qt {qt_arg}")
+    return {
+        "version": props["QT_VERSION"],
+        "libs": Path(props["QT_INSTALL_LIBS"]).resolve(),
+        "plugins": Path(props["QT_INSTALL_PLUGINS"]).resolve(),
+        "qml": Path(props["QT_INSTALL_QML"]).resolve(),
+        "libexecs": Path(props["QT_INSTALL_LIBEXECS"]).resolve(),
+        "data": Path(props["QT_INSTALL_DATA"]).resolve(),
+        "translations": Path(props["QT_INSTALL_TRANSLATIONS"]).resolve(),
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build", type=Path, required=True)
-    p.add_argument("--qt", type=Path, required=True)
+    p.add_argument("--qt", required=True, help="Qt SDK prefix, /usr, or 'system'")
     p.add_argument("--notices", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--revision", default="1")
@@ -50,25 +99,37 @@ def main():
     a = p.parse_args()
     if platform.machine() != "x86_64":
         p.error("This package recipe currently targets amd64 only")
-    build, qt, notices = a.build.resolve(), a.qt.resolve(), a.notices.resolve()
+    build, notices = a.build.resolve(), a.notices.resolve()
+    qt_info = resolve_qt_paths(a.qt)
+    qt_version = qt_info["version"]
+    qt_libs = qt_info["libs"]
+    qt_plugins = qt_info["plugins"]
+    qt_qml = qt_info["qml"]
+    qt_libexecs = qt_info["libexecs"]
+    qt_data = qt_info["data"]
+    qt_translations = qt_info["translations"]
     for tool in ("dpkg-deb", "readelf", "strip", "desktop-file-validate", a.patchelf):
         if not shutil.which(tool):
             p.error(f"Missing packaging tool: {tool}")
-    for name in ("libqxcb.so", "libqwayland-egl.so", "libqwayland-generic.so"):
-        if not (qt / "plugins/platforms" / name).is_file():
-            p.error(f"Matching Qt platform plugin is required: {name}")
+    if not (qt_plugins / "platforms/libqxcb.so").is_file():
+        p.error("Matching Qt platform plugin is required: libqxcb.so")
+    has_unified_wayland = (qt_plugins / "platforms/libqwayland.so").is_file()
+    has_split_wayland = (qt_plugins / "platforms/libqwayland-egl.so").is_file() and (
+        qt_plugins / "platforms/libqwayland-generic.so"
+    ).is_file()
+    if not (has_unified_wayland or has_split_wayland):
+        p.error("Matching Qt Wayland platform plugin is required")
     if not (notices / "sources.json").is_file():
         p.error("Run collect_package_notices.py before packaging")
     version = run(build / "shellstead", "--version")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9]+", a.revision):
         p.error("Invalid package version/revision")
-    qt_version = run(qt / "bin/qmake", "-query", "QT_VERSION")
     manifest = json.loads((notices / "sources.json").read_text())
     if any(x["version"] != qt_version for x in manifest if x["name"].startswith("qt")):
         p.error("Qt notices and SDK versions differ")
     cache = (build / "CMakeCache.txt").read_text()
     qt_dir = re.search(r"^Qt6_DIR:PATH=(.+)$", cache, re.M)
-    if not qt_dir or Path(qt_dir[1]).resolve() != (qt / "lib/cmake/Qt6").resolve():
+    if not qt_dir or Path(qt_dir[1]).resolve() != (qt_libs / "cmake/Qt6").resolve():
         p.error("Build and package must use the same Qt SDK")
     output = a.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -94,34 +155,54 @@ def main():
                     copy_file(source, runtime / "share/shellstead" / source.relative_to(REPO))
         copy_file(REPO / "scripts/install_hooks.py", runtime / "share/shellstead/scripts/install_hooks.py")
 
-        # Include the actual QML import closure, preserving module-relative paths.
-        modules = json.loads(run(qt / "libexec/qmlimportscanner", "-rootPath",
-                                 REPO / "src/gui/qml", "-importPath", qt / "qml"))
+        # Include the actual QML import closure for compiled QML files only.
+        webengine_enabled = "SHELLSTEAD_WEBENGINE:BOOL=ON" in cache
+        qml_files = [REPO / "src/gui/qml/Main.qml", REPO / "src/gui/qml/SessionView.qml"]
+        if webengine_enabled:
+            qml_files.append(REPO / "src/gui/qml/WebOverlay.qml")
+        modules = json.loads(run(qt_libexecs / "qmlimportscanner", "-qmlFiles", *qml_files, "-importPath", qt_qml))
         roots = {Path(x["path"]).resolve() for x in modules if x.get("path")}
         for source in sorted(roots):
-            source.relative_to(qt / "qml")  # Reject modules outside this SDK.
+            source.relative_to(qt_qml)  # Reject modules outside this SDK.
             for directory, dirs, files in os.walk(source):
                 folder = Path(directory)
                 dirs[:] = [d for d in dirs if not (folder / d / "qmldir").exists()]
                 for name in files:
                     if name.endswith((".qmltypes", ".a", ".prl", ".debug")):
                         continue
-                    copy_file(folder / name, runtime / "qml" / (folder / name).relative_to(qt / "qml"))
+                    copy_file(folder / name, runtime / "qml" / (folder / name).relative_to(qt_qml))
+        allowed_platforms = {"libqxcb.so", "libqwayland.so", "libqwayland-egl.so", "libqwayland-generic.so"}
+        allowed_imageformats = {"libqgif.so", "libqico.so", "libqjpeg.so", "libqsvg.so"}
         for group in ("platforms", "xcbglintegrations", "platforminputcontexts", "iconengines",
                       "imageformats", "wayland-decoration-client", "wayland-graphics-integration-client",
                       "wayland-shell-integration"):
-            for source in (qt / "plugins" / group).glob("*.so"):
-                if group == "platforms" and source.name not in ("libqxcb.so", "libqwayland-egl.so", "libqwayland-generic.so"):
+            group_dir = qt_plugins / group
+            if not group_dir.is_dir():
+                continue
+            for source in group_dir.glob("*.so"):
+                if group == "platforms" and source.name not in allowed_platforms:
+                    continue
+                if group == "imageformats" and source.name not in allowed_imageformats:
+                    continue
+                if group == "platforminputcontexts" and source.name == "libqtvirtualkeyboardplugin.so":
+                    continue
+                if group == "wayland-decoration-client" and source.name != "libbradient.so":
+                    continue
+                if group == "wayland-shell-integration" and source.name == "liblayer-shell.so":
                     continue
                 copy_file(source, runtime / "plugins" / group / source.name)
 
         # WebEngine requires a helper process, data packs and locales beside its libraries.
         if "SHELLSTEAD_WEBENGINE:BOOL=ON" in (build / "CMakeCache.txt").read_text():
-            copy_file(qt / "libexec/QtWebEngineProcess", runtime / "libexec/QtWebEngineProcess")
+            copy_file(qt_libexecs / "QtWebEngineProcess", runtime / "libexec/QtWebEngineProcess")
             (runtime / "libexec/QtWebEngineProcess").chmod(0o755)
-            for directory in ("resources", "translations/qtwebengine_locales"):
-                for source in (qt / directory).rglob("*"):
-                    if source.is_file(): copy_file(source, runtime / directory / source.relative_to(qt / directory))
+            for source_dir, dest_rel in (
+                (qt_data / "resources", "resources"),
+                (qt_translations / "qtwebengine_locales", "translations/qtwebengine_locales"),
+            ):
+                for source in source_dir.rglob("*"):
+                    if source.is_file():
+                        copy_file(source, runtime / dest_rel / source.relative_to(source_dir))
 
         # Copy only libraries supplied by this exact SDK. Everything else remains
         # a distribution-managed dependency (including libc and graphics drivers).
@@ -130,19 +211,20 @@ def main():
         libs.mkdir()
         seen = set()
         external = set()
+        is_system_libdir = qt_libs in {Path("/usr/lib"), Path("/usr/lib/x86_64-linux-gnu"), Path("/lib"), Path("/lib/x86_64-linux-gnu")}
         while pending:
             binary = pending.pop()
             for needed in run(a.patchelf, "--print-needed", binary).splitlines():
                 if needed in seen:
                     continue
-                candidate = qt / "lib" / needed
-                if candidate.is_file():
-                    if not needed.startswith(("libQt6", "libicu")):
-                        raise RuntimeError(f"Review unexpected bundled library: {needed}")
+                candidate = qt_libs / needed
+                if needed.startswith(("libQt6", "libicu")) and candidate.is_file():
                     seen.add(needed)
                     target = libs / needed
                     copy_file(candidate.resolve(), target)
                     pending.append(target)
+                elif not is_system_libdir and candidate.is_file():
+                    raise RuntimeError(f"Review unexpected bundled library: {needed}")
                 else:
                     external.add(needed)
         binaries = [x for x in runtime.rglob("*") if x.is_file() and elf(x)]
@@ -181,6 +263,7 @@ def main():
         # Ship optional hook tools, but never edit agent configuration on install.
         share = root / "usr/share/shellstead"
         shutil.copytree(REPO / "hooks", share / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(REPO / "skills", share / "skills", ignore=shutil.ignore_patterns("__pycache__"))
         copy_file(REPO / "scripts/install_hooks.py", share / "scripts/install_hooks.py")
 
         # Some build containers have no dpkg package database. Use an explicit
@@ -198,8 +281,9 @@ def main():
         packages = {mapping[name] for name in external} - {"libc6"}
         deps = ", ".join(sorted(packages))
         for binary in binaries:
-            if "/workspace/" in run(a.patchelf, "--print-rpath", binary):
-                raise RuntimeError("Build path leaked into runtime search path")
+            rpath = run(a.patchelf, "--print-rpath", binary)
+            if not rpath or any(entry != "$ORIGIN" and not entry.startswith("$ORIGIN/") for entry in rpath.split(":")):
+                raise RuntimeError(f"Non-relocatable runtime search path in {binary}: {rpath}")
         record = {"version": version + "-" + a.revision, "architecture": "amd64", "qt": qt_version,
                   "source_commit": run("git", "-C", REPO, "rev-parse", "HEAD"),
                   "source_dirty": bool(run("git", "-C", REPO, "status", "--porcelain")),
