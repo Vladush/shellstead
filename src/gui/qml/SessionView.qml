@@ -8,16 +8,17 @@ Item {
     property var session: ({})
     property bool viewOnly: false
     property string focusKey: ""
+    function focusTerminal() {
+        if (root.viewOnly || !root.visible || controller.dialogs.length || (root.session.overlays || []).length) return
+        if (root.session.split && root.session.splitFocused && !root.session.scratch) secondary.forceActiveFocus()
+        else primary.forceActiveFocus()
+    }
     onSessionChanged: {
         const key = [session.id, session.scratch, session.split, session.splitFocused,
                      (session.overlays || []).map(o => o.id).join(",")].join(":")
         if (key !== focusKey) {
             focusKey = key
-            Qt.callLater(function() {
-                if (root.viewOnly || !root.visible || controller.dialogs.length || (root.session.overlays || []).length) return
-                if (root.session.split && root.session.splitFocused && !root.session.scratch) secondary.forceActiveFocus()
-                else primary.forceActiveFocus()
-            })
+            Qt.callLater(root.focusTerminal)
         }
     }
     function surface(role) {
