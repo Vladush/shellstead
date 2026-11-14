@@ -9,7 +9,7 @@ description: Control Shellstead terminal sessions, panes, workspaces, dialogs, a
 
 The daemon owns windows → workspaces → sessions → panes. Companion sessions share a parent session's workspace. Each session has a primary (`left`) pane, an optional split (`right`), and retained scratch pane. Overlays keep the underlying process alive.
 
-Call `version` to discover the protocol and capabilities, then inspect `tree` before targeting another session. Prefer the grouped MCP tools; use `shellsteadctl rpc COMMAND --target ID --args '{...}' --json` for the same registry commands. `shellsteadctl commands --json` and [reference.md](reference.md) give every command and argument. MCP families use an `operation` field containing the full wire name.
+Call `version` to discover the protocol and capabilities, then inspect `tree` before targeting another session. Prefer the grouped MCP tools—especially inside sandboxed shells where `run_command` cannot connect to `SHELLSTEAD_SOCKET`; use `shellsteadctl rpc COMMAND --target ID --args '{...}' --json` for the same registry commands when running unsandboxed. `shellsteadctl commands --json` and [reference.md](reference.md) give every command and argument. MCP families use an `operation` field containing the full wire name.
 
 ## Identity and input
 
@@ -21,11 +21,13 @@ Use `session.wait` (with optional `pane` or `paneID`) for a known status change.
 
 ## Status and coordination
 
-Set your pane to `active` while working, `blocked` while awaiting user input, and `completed` when finished. Prefer `shellstead_message` (`msg.send`, `msg.read`, `msg.ack`) over terminal scraping for fast structured coordination between agents: acknowledge handled messages so space is available for new work. The inbox is live daemon state.
+Set your pane to `active` while working, `blocked` while awaiting user input, and `completed` when finished. Choose the coordination path by use case:
+- **Synchronous 1:1 Q&A with a pane that has lifecycle hooks:** use `send_and_read` with `status: "completed"` (~1 round-trip, fastest).
+- **Async/queued coordination, multiple senders, or explicit message IDs:** use `shellstead_message` (`msg.send`, `msg.read`, `msg.ack`). Pass `"ack": true` to `msg.read` to read and acknowledge in a single call, or call `msg.ack` separately so space stays available in the live daemon inbox.
 
 Common MCP calls (`operation` uses the wire command name):
 - `shellstead_inspect`: `{"operation": "version"}`, `{"operation": "tree"}`, `{"operation": "session.text", "target": "<session-id>", "pane": "right", "lines": 50}`
-- `shellstead_message`: `{"operation": "msg.send", "target": "<session-id>", "paneID": "<pane-id>", "fromSession": "<session-id>", "fromPane": "left", "text": "..."}`, `{"operation": "msg.read", "target": "<session-id>", "pane": "right"}`, `{"operation": "msg.ack", "target": "<session-id>", "pane": "right", "ids": ["<msg-id>"]}`
+- `shellstead_message`: `{"operation": "msg.send", "target": "<session-id>", "paneID": "<pane-id>", "fromSession": "<session-id>", "fromPane": "left", "text": "..."}`, `{"operation": "msg.read", "target": "<session-id>", "pane": "right", "ack": true}`, `{"operation": "msg.ack", "target": "<session-id>", "pane": "right", "ids": ["<msg-id>"]}`
 - `send_and_read`: `{"target": "<session-id>", "paneID": "<pane-id>", "text": "...", "submit": true, "status": "completed", "lines": 50}` (or omit `status` and set `settleMs` for plain shells)
 
 Read [cookbook.md](cookbook.md) for companion workers, build watchers, messages, and dialogs. Read [troubleshooting.md](troubleshooting.md) for endpoint and ownership failures.
