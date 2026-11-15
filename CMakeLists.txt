@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.28)
 project(shellstead VERSION 0.5.0 LANGUAGES C CXX)
+set(SHELLSTEAD_PACKAGE_REVISION "6" CACHE STRING "Package revision suffix shown in the GUI About dialog")
+if(SHELLSTEAD_PACKAGE_REVISION)
+    set(SHELLSTEAD_FULL_VERSION "${PROJECT_VERSION}-${SHELLSTEAD_PACKAGE_REVISION}")
+else()
+    set(SHELLSTEAD_FULL_VERSION "${PROJECT_VERSION}")
+endif()
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -112,7 +118,9 @@ if(SHELLSTEAD_BUILD_GUI)
     qt_add_executable(shellstead src/gui/main.cpp src/gui/bridge.cpp src/gui/bridge.hpp src/gui/window_activation.hpp
         src/gui/terminal_item.cpp src/gui/terminal_item.hpp src/gui/terminal_renderer.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp src/gui/frame_runs.hpp)
     set_target_properties(shellstead PROPERTIES AUTOMOC ON)
-    target_compile_definitions(shellstead PRIVATE SHELLSTEAD_VERSION="${PROJECT_VERSION}")
+    target_compile_definitions(shellstead PRIVATE
+        SHELLSTEAD_VERSION="${PROJECT_VERSION}"
+        SHELLSTEAD_FULL_VERSION="${SHELLSTEAD_FULL_VERSION}")
     # Use the SDK's native private-header target on every platform. A split
     # local SDK can explicitly supply headers without hard-coded user paths.
     set(SHELLSTEAD_QT_GUI_PRIVATE_INCLUDE_DIR "" CACHE PATH "Optional matching QtGui private-header directory containing rhi/qrhi.h")
@@ -183,6 +191,9 @@ if(SHELLSTEAD_BUILD_GUI)
             src/gui/terminal_item.cpp src/gui/terminal_item.hpp src/gui/terminal_renderer.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp src/gui/frame_runs.hpp)
         set_target_properties(gui-driver PROPERTIES AUTOMOC ON)
         target_include_directories(gui-driver PRIVATE src/gui)
+        target_compile_definitions(gui-driver PRIVATE
+            SHELLSTEAD_VERSION="${PROJECT_VERSION}"
+            SHELLSTEAD_FULL_VERSION="${SHELLSTEAD_FULL_VERSION}")
         target_link_libraries(gui-driver PRIVATE shellstead_control Qt6::Core Qt6::Gui
             Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Test shellstead_gui_private)
         shellstead_configure_target(gui-driver)

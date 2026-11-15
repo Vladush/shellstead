@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
 #endif
     QApplication app(qt_argc, qt_argv.data()); app.setApplicationName("shellstead"); app.setOrganizationName("shellstead");
     app.setApplicationDisplayName("Shellstead");
-    app.setApplicationVersion(SHELLSTEAD_VERSION);
+    app.setApplicationVersion(SHELLSTEAD_FULL_VERSION);
     app.setDesktopFileName("local.shellstead.Shellstead");
     app.setWindowIcon(QIcon(":/packaging/linux/local.shellstead.Shellstead.svg"));
     QQuickStyle::setStyle("Fusion");

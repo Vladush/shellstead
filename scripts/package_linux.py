@@ -94,7 +94,7 @@ def main():
     p.add_argument("--qt", required=True, help="Qt SDK prefix, /usr, or 'system'")
     p.add_argument("--notices", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--revision", default="1")
+    p.add_argument("--revision", default=None)
     p.add_argument("--patchelf", default="patchelf")
     a = p.parse_args()
     if platform.machine() != "x86_64":
@@ -122,12 +122,18 @@ def main():
     if not (notices / "sources.json").is_file():
         p.error("Run collect_package_notices.py before packaging")
     version = run(build / "shellstead", "--version")
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9]+", a.revision):
+    cache = (build / "CMakeCache.txt").read_text()
+    cmake_rev_match = re.search(r"^SHELLSTEAD_PACKAGE_REVISION:STRING=(.*)$", cache, re.M)
+    cmake_rev = cmake_rev_match[1].strip() if cmake_rev_match else ""
+    revision = a.revision if a.revision is not None else (cmake_rev or "1")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9]+", revision):
         p.error("Invalid package version/revision")
+    if cmake_rev and revision != cmake_rev:
+        p.error(f"--revision {revision} disagrees with build SHELLSTEAD_PACKAGE_REVISION={cmake_rev}")
+    a.revision = revision
     manifest = json.loads((notices / "sources.json").read_text())
     if any(x["version"] != qt_version for x in manifest if x["name"].startswith("qt")):
         p.error("Qt notices and SDK versions differ")
-    cache = (build / "CMakeCache.txt").read_text()
     qt_dir = re.search(r"^Qt6_DIR:PATH=(.+)$", cache, re.M)
     if not qt_dir or Path(qt_dir[1]).resolve() != (qt_libs / "cmake/Qt6").resolve():
         p.error("Build and package must use the same Qt SDK")
