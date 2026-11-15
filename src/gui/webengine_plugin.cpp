@@ -310,8 +310,14 @@ WebEnginePluginStatus load_webengine_plugin_before_application(
         candidateDirs << QDir::cleanPath(QDir(exeDir).filePath(QStringLiteral("../lib/shellstead/webengine")));
     }
 #if defined(__linux__)
-    candidateDirs << QStringLiteral("/usr/lib/shellstead/webengine")
-                  << QStringLiteral("/usr/local/lib/shellstead/webengine");
+    const QString cleanExeDir = QDir::cleanPath(exeDir);
+    const bool bundledLayout = cleanExeDir.endsWith(QStringLiteral("/lib/shellstead/bin")) ||
+                               cleanExeDir.endsWith(QStringLiteral("/lib64/shellstead/bin"));
+    // Bundled/extracted package trees resolve only their own ../webengine directory so host packages do not leak across prefixes.
+    if (!bundledLayout) {
+        candidateDirs << QStringLiteral("/usr/lib/shellstead/webengine")
+                      << QStringLiteral("/usr/local/lib/shellstead/webengine");
+    }
 #endif
     candidateDirs.removeDuplicates();
 

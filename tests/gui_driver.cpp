@@ -300,7 +300,15 @@ int main(int argc,char**argv) {
             rpc("session.scratch",{{"mode","off"}});
             rpc("quick",{{"mode","on"}});
             wait([&]{auto q=qobject_cast<QQuickWindow*>(find("quickWindow"));return q&&q->isVisible();},"quick window missing");
-            rpc("quick",{{"mode","off"}});window->requestActivate();
+            rpc("quick",{{"mode","off"}});
+            wait([&]{auto q=qobject_cast<QQuickWindow*>(find("quickWindow"));return !q||!q->isVisible();},"quick window did not hide");
+            auto ensureWindowActive=[&]{
+                if(window->isActive())return;
+                window->requestActivate();
+                if(!QTest::qWaitFor([&]{return window->isActive();},2000))
+                    throw std::runtime_error("main window did not activate");
+            };
+            ensureWindowActive();
             // QML fuzzy picker: type filter and click the surviving choice.
             auto pick=rpc("pick.open",{{"items",Json::array({{{"id","alpha"},{"label","Alpha"}},{{"id","beta"},{"label","Beta"}}})}}).at("id").get<std::string>();
             wait([&]{return find("remotePrompt")->property("visible").toBool();},"picker not visible");
@@ -336,22 +344,52 @@ int main(int argc,char**argv) {
                        splitItem->width() > 150.0 &&
                        std::abs(primaryItem->width() - splitItem->width()) < 16.0;
             },"split layout did not settle after closing dashboard");
+            auto* mainSplit = qobject_cast<QQuickItem*>(find("mainSplit"));
+            auto* splitHandle = qobject_cast<QQuickItem*>(find("sidebarSplitHandle"));
+            auto* mainStage = qobject_cast<QQuickItem*>(find("mainStage"));
             const double sidebarWidth = sidebar->width();
             const double terminalWidthWithSidebar = primaryItem->width();
             const double splitWidthWithSidebar = splitItem->width();
             click("sidebarButton");
             wait([&]{return !window->property("sidebarVisible").toBool() && !sidebar->isVisible();},"sidebar did not hide");
-            wait([&]{
+            if (!QTest::qWaitFor([&]{
                 return primaryItem->width() > terminalWidthWithSidebar + 60.0 &&
                        splitItem->width() > splitWidthWithSidebar + 60.0 &&
                        (primaryItem->width() + splitItem->width()) >
                            (terminalWidthWithSidebar + splitWidthWithSidebar + sidebarWidth - 20.0);
-            },"terminal did not reclaim hidden sidebar width");
+            }, 8000)) {
+                auto* sv = primaryItem->parentItem();
+                auto* sess = sv ? sv->parentItem() : nullptr;
+                auto* ldr = sess ? sess->parentItem() : nullptr;
+                throw std::runtime_error(
+                    "terminal did not reclaim hidden sidebar width (win=" + std::to_string(window->width()) +
+                    " splitW=" + std::to_string(mainSplit ? mainSplit->width() : -1.0) +
+                    " sbVis=" + std::to_string(sidebar->isVisible() ? 1 : 0) +
+                    " hVis=" + std::to_string(splitHandle && splitHandle->isVisible() ? 1 : 0) +
+                    " stageX=" + std::to_string(mainStage ? mainStage->x() : -1.0) +
+                    " stageW=" + std::to_string(mainStage ? mainStage->width() : -1.0) +
+                    " ldrW=" + std::to_string(ldr ? ldr->width() : -1.0) +
+                    " sessW=" + std::to_string(sess ? sess->width() : -1.0) +
+                    " svW=" + std::to_string(sv ? sv->width() : -1.0) +
+                    " pVis=" + std::to_string(primaryItem->isVisible() ? 1 : 0) +
+                    " sb=" + std::to_string(sidebarWidth) +
+                    " prev=" + std::to_string(terminalWidthWithSidebar) + "+" + std::to_string(splitWidthWithSidebar) +
+                    " cur=" + std::to_string(primaryItem->width()) + "+" + std::to_string(splitItem->width()) + ")");
+            }
             for (char c : std::string("echo sb_hidden")) QTest::keyClick(window, c);
             QTest::keyClick(window, Qt::Key_Return);
             wait([&]{return rpc("session.text", {{"pane", "right"}}).at("text").get<std::string>().find("\nsb_hidden") != std::string::npos;},"terminal lost keyboard focus when hiding sidebar");
+            ensureWindowActive();
             QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
-            wait([&]{return window->property("sidebarVisible").toBool() && sidebar->isVisible() && sidebar->width() >= 180.0;},"Ctrl+Shift+B did not restore sidebar");
+            if (!QTest::qWaitFor([&]{return window->property("sidebarVisible").toBool() && sidebar->isVisible() && sidebar->width() >= 180.0;}, 8000)) {
+                auto* focusObj = window->activeFocusItem();
+                throw std::runtime_error(
+                    "Ctrl+Shift+B did not restore sidebar (winAct=" + std::to_string(window->isActive() ? 1 : 0) +
+                    " focus=" + std::string(focusObj ? focusObj->metaObject()->className() : "none") +
+                    " sbProp=" + std::to_string(window->property("sidebarVisible").toBool() ? 1 : 0) +
+                    " sbVis=" + std::to_string(sidebar->isVisible() ? 1 : 0) +
+                    " sbW=" + std::to_string(sidebar->width()) + ")");
+            }
             const double initialSidebarWidth = sidebar->width();
             drag("sidebarSplitHandle", 80, 0);
             wait([&]{
@@ -361,11 +399,21 @@ int main(int argc,char**argv) {
             const double resizedSidebarWidth = sidebar->width();
             click("sidebarButton");
             wait([&]{return !window->property("sidebarVisible").toBool() && !sidebar->isVisible();},"sidebar did not hide after resize");
+            ensureWindowActive();
             QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
-            wait([&]{
+            if (!QTest::qWaitFor([&]{
                 return window->property("sidebarVisible").toBool() && sidebar->isVisible() &&
                        std::abs(sidebar->width() - resizedSidebarWidth) < 4.0;
-            },"restored sidebar lost resized width");
+            }, 8000)) {
+                auto* focusObj = window->activeFocusItem();
+                throw std::runtime_error(
+                    "restored sidebar lost resized width (winAct=" + std::to_string(window->isActive() ? 1 : 0) +
+                    " focus=" + std::string(focusObj ? focusObj->metaObject()->className() : "none") +
+                    " sbProp=" + std::to_string(window->property("sidebarVisible").toBool() ? 1 : 0) +
+                    " sbVis=" + std::to_string(sidebar->isVisible() ? 1 : 0) +
+                    " sbW=" + std::to_string(sidebar->width()) +
+                    " expected=" + std::to_string(resizedSidebarWidth) + ")");
+            }
             drag("sidebarSplitHandle", -80, 0);
             wait([&]{return std::abs(sidebar->width() - initialSidebarWidth) < 12.0;},"dragging sidebarSplitHandle back did not shrink sidebar");
 

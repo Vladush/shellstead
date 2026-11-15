@@ -26,7 +26,8 @@ def main():
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
-    for name in ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QML_IMPORT_PATH", "QML2_IMPORT_PATH", "SHELLSTEAD_SOCKET", "SHELLSTEAD_STATE_DIR"):
+    for name in ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QML_IMPORT_PATH", "QML2_IMPORT_PATH",
+                 "SHELLSTEAD_SOCKET", "SHELLSTEAD_STATE_DIR", "SHELLSTEAD_WEBENGINE_PLUGIN"):
         env.pop(name, None)
     env["PATH"] = str(root / "usr/bin") + os.pathsep + env["PATH"]
     evidence = {}
@@ -59,12 +60,40 @@ def main():
                 endpoint = json.loads(ready.read_text())["socket"]
                 evidence["state_directory"] = "XDG_STATE_HOME/shellstead"
                 evidence["session_id"] = cli("tree")["tree"]["workspaces"][0]["sessions"][0]["id"]
-                maps = eventually(lambda: Path(f"/proc/{process.pid}/maps").read_text())
+                def read_quick_maps(pid):
+                    text = Path(f"/proc/{pid}/maps").read_text()
+                    return text if "libQt6Quick" in text else None
+
+                def assert_no_webengine_loaded(pid):
+                    text = eventually(lambda: read_quick_maps(pid))
+                    assert not any(
+                        "shellstead-webengine" in line or "libQt6WebEngine" in line
+                        for line in text.splitlines()
+                    ), text
+                    assert "html-overlay" not in cli("version")["capabilities"]
+                    assert cli("session", "overlay", "open", "--html", "<p>no-plugin</p>", expect_ok=False).returncode != 0
+                    return text
+
+                def check_window_properties():
+                    if env.get("QT_QPA_PLATFORM") == "xcb" and shutil.which("xprop"):
+                        def window_properties():
+                            result = subprocess.run(["xprop", "-name", "Shellstead", "WM_CLASS", "_NET_WM_ICON"],
+                                                    env=env, capture_output=True, text=True)
+                            return result.stdout if result.returncode == 0 else ""
+                        props = eventually(window_properties)
+                        wm_class = props.splitlines()[0]
+                        assert '"shellstead"' in wm_class, wm_class
+                        icon_present = "_NET_WM_ICON(CARDINAL)" in props
+                        assert icon_present, props[:200]
+                        return wm_class, icon_present
+                    return None, None
+
+                maps = eventually(lambda: read_quick_maps(process.pid))
                 qt_maps = sorted({line.split()[-1] for line in maps.splitlines()
                                   if "libQt6" in line or "libicu" in line})
                 webengine_qt = ("libQt6WebEngine", "libQt6WebChannel", "libQt6Positioning")
-                core_qt_maps = [x for x in qt_maps if not any(w in Path(x).name for w in webengine_qt)]
-                assert core_qt_maps and all(Path(x).is_relative_to(root / "usr/lib/shellstead") for x in core_qt_maps), qt_maps
+                check_qt_maps = [x for x in qt_maps if not a.webengine or not any(w in Path(x).name for w in webengine_qt)]
+                assert check_qt_maps and all(Path(x).is_relative_to(root / "usr/lib/shellstead") for x in check_qt_maps), qt_maps
                 evidence["qt_loaded_only_from_package"] = True
                 evidence["qt_libraries_loaded"] = [Path(x).name for x in qt_maps]
                 if a.webengine:
@@ -79,23 +108,17 @@ def main():
                     cli("session", "overlay", "close")
                     evidence["webengine_plugin_loaded"] = True
                 else:
-                    assert "html-overlay" not in cli("version")["capabilities"]
-                    assert cli("session", "overlay", "open", "--html", "<p>no-plugin</p>", expect_ok=False).returncode != 0
+                    assert_no_webengine_loaded(process.pid)
                     evidence["webengine_plugin_loaded"] = False
-                if env.get("QT_QPA_PLATFORM") == "xcb" and shutil.which("xprop"):
-                    def window_properties():
-                        result = subprocess.run(["xprop", "-name", "Shellstead", "WM_CLASS", "_NET_WM_ICON"],
-                                                env=env, capture_output=True, text=True)
-                        return result.stdout if result.returncode == 0 else ""
-                    props = eventually(window_properties)
-                    wm_class = props.splitlines()[0]
+                wm_class, icon_present = check_window_properties()
+                if wm_class is not None:
                     evidence["wm_class"] = wm_class
-                    assert '"shellstead"' in wm_class, wm_class
-                    evidence["window_icon_present"] = "_NET_WM_ICON(CARDINAL)" in props
-                    assert evidence["window_icon_present"], props[:200]
+                    evidence["window_icon_present"] = icon_present
                 cli("session", "type", "DEB_SESSION=alive; printf 'DEB_PID=%s LD=%s QT=%s QML=%s\\n' \"$$\" \"$LD_LIBRARY_PATH\" \"$QT_PLUGIN_PATH\" \"$QML_IMPORT_PATH\"\n")
                 match = eventually(lambda: re.search(r"(?m)^DEB_PID=(\d+) LD= QT= QML=\s*$", cli("session", "text")["text"]))
                 shell_pid = match.group(1)
+                if not a.webengine:
+                    assert_no_webengine_loaded(process.pid)
                 evidence["child_shell_runtime_environment_clean"] = True
                 assert process.wait(timeout=15) == 0
                 assert (out / "package.png").stat().st_size > 1000
@@ -115,11 +138,8 @@ def main():
                     if a.tcp_only:
                         args += ["--tcp-only"]
                     process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
-                    maps_no_we = eventually(lambda: (lambda m: m if "libQt6Quick" in m else None)(Path(f"/proc/{process.pid}/maps").read_text()))
-                    assert str(root / "usr/lib/shellstead/webengine/shellstead-webengine.so") not in maps_no_we, maps_no_we
-                    assert not any("libQt6WebEngine" in line for line in maps_no_we.splitlines()), maps_no_we
-                    assert "html-overlay" not in eventually(lambda: cli("version")["capabilities"])
-                    assert cli("session", "overlay", "open", "--html", "<p>cli-off</p>", expect_ok=False).returncode != 0
+                    check_window_properties()
+                    assert_no_webengine_loaded(process.pid)
                     assert process.wait(timeout=15) == 0
                     evidence["cli_no_webengine_override_verified"] = True
             (out / "package-test.json").write_text(json.dumps(evidence, indent=2) + "\n")

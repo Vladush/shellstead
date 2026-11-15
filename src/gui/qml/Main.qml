@@ -913,17 +913,18 @@ ApplicationWindow {
             ToolButton { objectName: "quitButton"; text: "Quit"; onClicked: controller.quit() }
         }
     }
-    RowLayout {
+    Item {
         id: mainSplit
         objectName: "mainSplit"
         anchors.fill: parent
-        spacing: 0
         Rectangle {
             id: sidebarPanel
             objectName: "sidebarPanel"
             visible: app.sidebarVisible
-            Layout.preferredWidth: app.sidebarPreferredWidth
-            Layout.fillHeight: true
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            width: app.sidebarPreferredWidth
             color: app.sidebarColor
             ColumnLayout {
                 anchors.fill: parent; anchors.margins: 12; spacing: 10
@@ -1093,8 +1094,10 @@ ApplicationWindow {
             id: sidebarSplitHandle
             objectName: "sidebarSplitHandle"
             visible: app.sidebarVisible
-            Layout.preferredWidth: 5
-            Layout.fillHeight: true
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.left: sidebarPanel.right
+            width: 5
             z: 5
             hoverEnabled: true
             preventStealing: true
@@ -1128,8 +1131,10 @@ ApplicationWindow {
         Item {
             id: mainStage
             objectName: "mainStage"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.left: app.sidebarVisible ? sidebarSplitHandle.right : mainSplit.left
+            anchors.right: parent.right
             Component {
                 id: swarmTileComponent
                 Rectangle {
