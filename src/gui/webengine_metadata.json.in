@@ -1,0 +1,5 @@
+{
+    "name": "shellstead-webengine",
+    "shellsteadVersion": "@SHELLSTEAD_FULL_VERSION@",
+    "qtVersion": "@Qt6Core_VERSION@"
+}

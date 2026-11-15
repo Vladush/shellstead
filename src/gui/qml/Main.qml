@@ -2050,7 +2050,7 @@ ApplicationWindow {
         id: aboutDialog
         objectName: "aboutDialog"
         anchors.centerIn: parent
-        width: Math.min(440, app.width - 60)
+        width: Math.min(480, app.width - 60)
         title: "About Shellstead"
         modal: true
         focus: true
@@ -2116,6 +2116,17 @@ ApplicationWindow {
                     Label { text: Qt.platform.pluginName || Qt.platform.os; color: app.textColor; font.pixelSize: 12; Layout.fillWidth: true }
                     Label { text: "Renderer"; color: app.mutedColor; font.pixelSize: 12 }
                     Label { text: "Ghostty VT · Qt Quick QRhi"; color: app.textColor; font.pixelSize: 12; Layout.fillWidth: true }
+                    Label { text: "WebEngine"; color: app.mutedColor; font.pixelSize: 12 }
+                    Label {
+                        objectName: "aboutWebEngineLabel"
+                        text: controller.webengineStatus
+                        color: controller.webengineAvailable
+                            ? (controller.webengineVersionMismatch ? (app.isLight ? "#b45309" : "#f5b861") : app.textColor)
+                            : (controller.webengineFailed ? (app.isLight ? "#b45309" : "#f5b861") : app.mutedColor)
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
                 }
             }
         }

@@ -106,9 +106,14 @@ prints a single note that `local.shellstead.Shellstead.desktop` is not installed
 so the global hotkey is inactive while in-window Ctrl+backtick continues to work;
 installing the `.deb` package or copying the desktop entry enables the global hotkey.
 The daemon's layout, readiness and diagnostic files sit beside the socket.
-`--no-start` attaches without launching a daemon. `--graphics` selects `auto`,
-`vulkan`, `opengl`, `metal`, `d3d11`, or `d3d12`; availability depends on Qt and the
-host driver. The Qt **software scenegraph** cannot draw `QQuickRhiItem` surfaces.
+`--no-start` attaches without launching a daemon. `--no-webengine` (or `--webengine off`)
+disables loading the optional `shellstead-webengine` plugin, while `--webengine auto`
+or `--webengine PATH` forces discovery or an explicit plugin path, overriding
+`SHELLSTEAD_WEBENGINE_PLUGIN`; **About Shellstead** reports the loaded Qt WebEngine and
+Chromium versions, allowed same-minor patch mismatches, or why WebEngine is inactive.
+`--graphics` selects `auto`, `vulkan`, `opengl`, `metal`, `d3d11`, or `d3d12`; availability
+depends on Qt and the host driver. The Qt **software scenegraph** cannot draw `QQuickRhiItem`
+surfaces.
 
 On Windows, run from PowerShell after building:
 

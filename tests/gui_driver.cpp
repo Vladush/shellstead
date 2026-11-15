@@ -90,7 +90,9 @@ int main(int argc,char**argv) {
     int count=1; std::array<char*, 2> qt_argv{args[0], nullptr}; QApplication app(count,qt_argv.data());QApplication::setApplicationVersion(SHELLSTEAD_FULL_VERSION);QQuickStyle::setStyle("Fusion");
     qmlRegisterType<TerminalItem>("Shellstead",1,0,"TerminalSurface");
     qmlRegisterUncreatableType<Bridge>("Shellstead",1,0,"Bridge","Provided by application");
-    Bridge bridge(endpoint,token,"",webenginePlugin.available,webenginePlugin.overlayUrl);QQmlApplicationEngine engine;
+    Bridge bridge(endpoint,token,"",webenginePlugin.available,webenginePlugin.overlayUrl,
+                  webenginePlugin.summary,webenginePlugin.webEngineVersion,
+                  webenginePlugin.versionMismatch,webenginePlugin.failed);QQmlApplicationEngine engine;
     shellstead::configure_webengine_qml_engine(engine, webenginePlugin);
     engine.rootContext()->setContextProperty("controller",&bridge);
     engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));if(engine.rootObjects().isEmpty())return 3;
@@ -329,18 +331,21 @@ int main(int argc,char**argv) {
             auto* splitItem = qobject_cast<QQuickItem*>(find("splitTerminal"));
             require(sidebar && sidebar->isVisible() && primaryItem && splitItem, "sidebar or split terminals missing");
             wait([&]{
-                return sidebar->width() >= 180.0 &&
+                return sidebar->width() >= 200.0 &&
                        primaryItem->width() > 150.0 &&
                        splitItem->width() > 150.0 &&
-                       std::abs(primaryItem->width() - splitItem->width()) < 40.0;
+                       std::abs(primaryItem->width() - splitItem->width()) < 16.0;
             },"split layout did not settle after closing dashboard");
+            const double sidebarWidth = sidebar->width();
             const double terminalWidthWithSidebar = primaryItem->width();
             const double splitWidthWithSidebar = splitItem->width();
             click("sidebarButton");
             wait([&]{return !window->property("sidebarVisible").toBool() && !sidebar->isVisible();},"sidebar did not hide");
             wait([&]{
-                return primaryItem->width() > terminalWidthWithSidebar + 100 &&
-                       splitItem->width() > splitWidthWithSidebar + 100;
+                return primaryItem->width() > terminalWidthWithSidebar + 60.0 &&
+                       splitItem->width() > splitWidthWithSidebar + 60.0 &&
+                       (primaryItem->width() + splitItem->width()) >
+                           (terminalWidthWithSidebar + splitWidthWithSidebar + sidebarWidth - 20.0);
             },"terminal did not reclaim hidden sidebar width");
             for (char c : std::string("echo sb_hidden")) QTest::keyClick(window, c);
             QTest::keyClick(window, Qt::Key_Return);
@@ -441,6 +446,17 @@ int main(int argc,char**argv) {
                     find("aboutVersionLabel")->property("text").toString() ==
                         QStringLiteral("v") + QStringLiteral(SHELLSTEAD_FULL_VERSION),
                     "about dialog missing complete application version");
+            require(find("aboutWebEngineLabel") &&
+                    find("aboutWebEngineLabel")->property("text").toString() == webenginePlugin.summary,
+                    "about dialog missing expected WebEngine status");
+            if (webenginePlugin.available) {
+                const QString webText = find("aboutWebEngineLabel")->property("text").toString();
+                require(webText.startsWith(QStringLiteral("Loaded · Qt WebEngine ")) &&
+                        webText.contains(QStringLiteral("Chromium ")) &&
+                        !webenginePlugin.webEngineVersion.isEmpty() &&
+                        !webenginePlugin.chromiumVersion.isEmpty(),
+                        "about dialog missing Qt WebEngine and Chromium version details");
+            }
             QTest::keyClick(window, Qt::Key_Escape);
             wait([&]{return find("aboutDialog") && !find("aboutDialog")->property("visible").toBool();},"Escape did not close about dialog");
 
@@ -613,25 +629,31 @@ int main(int argc,char**argv) {
                 if (entry.typeId() == QMetaType::QString) return entry.toString().toStdString();
                 return entry.toMap().value(QStringLiteral("id")).toString().toStdString();
             };
+            std::string lastSwarmIssue;
             auto swarmTilesSettled = [&]() {
                 const auto tiles = window->property("currentSwarmTiles").toList();
-                if (tiles.isEmpty()) return false;
+                if (tiles.isEmpty()) { lastSwarmIssue = "currentSwarmTiles empty"; return false; }
                 std::vector<QRectF> rects;
                 rects.reserve(static_cast<std::size_t>(tiles.size()));
                 for (const auto& entry : tiles) {
                     const std::string tid = "swarmTile-" + tileId(entry);
                     auto* item = qobject_cast<QQuickItem*>(find(tid.c_str()));
                     if (!item || !item->isVisible() || item->width() < 40.0 || item->height() < 40.0) {
+                        lastSwarmIssue = "tile missing/tiny: " + tid;
                         return false;
                     }
                     const QPointF topLeft = item->mapToScene(QPointF(0.0, 0.0));
                     const QRectF rect(topLeft, QSizeF(item->width(), item->height()));
                     if (rect.left() < -0.5 || rect.top() < -0.5 ||
                         rect.right() > window->width() + 0.5 || rect.bottom() > window->height() + 0.5) {
+                        lastSwarmIssue = "tile out of bounds: " + tid + " w=" + std::to_string(rect.right()) +
+                                         "/" + std::to_string(window->width()) +
+                                         " h=" + std::to_string(rect.bottom()) + "/" + std::to_string(window->height());
                         return false;
                     }
                     for (const auto& prev : rects) {
                         if (prev.intersects(rect.adjusted(2.0, 2.0, -2.0, -2.0))) {
+                            lastSwarmIssue = "tiles overlap: " + tid;
                             return false;
                         }
                     }
@@ -654,15 +676,25 @@ int main(int argc,char**argv) {
                 if (!swarmTilesSettled()) return false;
                 std::vector<TerminalItem*> terms;
                 collectTerminals(window->contentItem(), terms);
-                if (std::cmp_less(terms.size(), expected)) return false;
+                if (std::cmp_less(terms.size(), expected)) {
+                    lastSwarmIssue = "too few visible terms: " + std::to_string(terms.size());
+                    return false;
+                }
                 for (const auto* term : terms) {
                     if (term->width() < 65.0 || term->height() < 40.0 ||
                         term->frame().isEmpty() ||
                         term->frame().value("cols").toInt() < 8 ||
                         term->frame().value("rows").toInt() < 3) {
+                        lastSwarmIssue = "term unsettled pane=" + term->paneId().toStdString() +
+                                         " w=" + std::to_string(term->width()) +
+                                         " h=" + std::to_string(term->height()) +
+                                         " empty=" + std::to_string(term->frame().isEmpty()) +
+                                         " cols=" + std::to_string(term->frame().value("cols").toInt()) +
+                                         " rows=" + std::to_string(term->frame().value("rows").toInt());
                         return false;
                     }
                 }
+                lastSwarmIssue.clear();
                 return true;
             };
             click("addPanelButton");
@@ -767,7 +799,9 @@ int main(int argc,char**argv) {
                        extraKind && extraKind->property("text").toString() == QStringLiteral("SHELL");
             },"dashboard omitted or failed workspace/shell/panel distinction");
             click("dashboardButton");
-            wait([&]{return !window->property("dashboardVisible").toBool() && window->property("swarmActive").toBool() && swarmTermsSettled(4);},"dashboard close did not restore 1+3 swarm");
+            if (!QTest::qWaitFor([&]{return !window->property("dashboardVisible").toBool() && window->property("swarmActive").toBool() && swarmTermsSettled(4);}, 8000)) {
+                throw std::runtime_error("dashboard close did not restore 1+3 swarm (" + lastSwarmIssue + ")");
+            }
             rpc("workspace.close", {}, extraWsId);
             wait([&]{
                 for (const auto& wsVar : bridge.workspaces()) {

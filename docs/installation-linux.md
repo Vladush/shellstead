@@ -90,9 +90,17 @@ exit ends live processes; saved layouts can start fresh shells on a later launch
 
 ## Troubleshooting
 
-- Set `SHELLSTEAD_WEBENGINE_PLUGIN=0` (or `off`) to disable WebEngine startup plugin
-  loading even when `shellstead-webengine` is installed, or set it to an explicit
-  plugin path when testing an alternate build.
+- Pass `shellstead --no-webengine` or `shellstead --webengine off` to skip loading the
+  optional WebEngine plugin on launch, or `--webengine PATH` (or `--webengine auto`) to
+  load an alternate plugin build or override `SHELLSTEAD_WEBENGINE_PLUGIN=0`. Command-line
+  options take precedence over `SHELLSTEAD_WEBENGINE_PLUGIN` and propagate to secondary
+  windows opened with **Window +**. Set `SHELLSTEAD_WEBENGINE_PLUGIN=0` (or `off`) to
+  disable startup loading via environment variable instead.
+- Open **About Shellstead** (or check `"capabilities"` in `shellsteadctl version`) to see
+  the active WebEngine state, Qt WebEngine and Chromium versions, any allowed same-minor
+  Qt patch mismatch, whether WebEngine was disabled or not installed, or any load failure
+  (Qt major/minor mismatches are rejected by `QPluginLoader` because `QtWebEngineCore` links
+  minor-coupled `Qt_6_PRIVATE_API` symbols; same-minor patch updates remain compatible).
 - Launch from a terminal to see errors; inspect `shellstead.sock.log` in the state
   directory for daemon errors.
 - The normal GPU backend is selected by Qt. `shellstead --graphics opengl` selects

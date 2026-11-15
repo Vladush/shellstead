@@ -62,11 +62,13 @@ cancellation is attached after the wait request arrives. An intentionally nonblo
 job is controlled through explicit result/cancel calls instead.
 
 Internal `shellstead.*` commands are versioned by the viewer attach result's
-`protocol: 1`. When the GUI loads the optional `shellstead-webengine` startup plugin
-before `QApplication` initialization, `shellstead.attach` advertises `webengine: true`,
-which enables the `html-overlay` capability (`html` and `url` overlays) in
-`shellstead-muxd` without linking Chromium or Qt WebEngine into the base `shellstead`
-binary. They include attach/detach, snapshot, raw input, key, paste, resize,
+`protocol: 1`. Unless overridden with `--no-webengine`, `--webengine off|auto|PATH`, or
+`SHELLSTEAD_WEBENGINE_PLUGIN`, `shellstead` loads the optional `shellstead-webengine` startup
+plugin when present before `QApplication` initialization, queries the live Qt WebEngine
+and Chromium versions (displaying status, versions, and any allowed same-minor Qt patch
+mismatch in **About Shellstead**), and advertises `webengine: true` in `shellstead.attach`,
+which enables the `html-overlay` capability (`html` and `url` overlays) in `shellstead-muxd`
+without linking Chromium or Qt WebEngine into the base `shellstead` binary. They include attach/detach, snapshot, raw input, key, paste, resize,
 scroll, answer, wait/cancel, overlay result and shutdown. Snapshot requests contain up to
 32 `{id,since}` entries and return model metadata, active dialogs and changed frames.
 
