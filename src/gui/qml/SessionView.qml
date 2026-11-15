@@ -9,8 +9,55 @@ Item {
     property bool viewOnly: false
     property bool isActiveTile: true
     property string focusKey: ""
+    property var overlayOwner: null
+    property var localOverlayRects: ({})
+    property int localOverlayVersion: 0
+    readonly property int overlayRectRev: root.overlayOwner ? root.overlayOwner.overlayRectVersion : root.localOverlayVersion
     readonly property bool isLightTheme: !!(typeof controller !== "undefined" && controller && controller.ui && controller.ui.theme === "light")
     readonly property int uiFontSize: (typeof controller !== "undefined" && controller && controller.ui && controller.ui.fontSize) ? controller.ui.fontSize : 14
+    function overlayKey(data) {
+        if (!data) return ""
+        return String(root.session.id || "") + ":" + String(data.id || data.pane || "session")
+    }
+    function defaultOverlayRect(data) {
+        const rawPct = data && data.sizePercent !== undefined ? Number(data.sizePercent) : 70
+        const frac = Math.max(0.2, Math.min(0.98, (isNaN(rawPct) || rawPct <= 0 ? 70 : rawPct) / 100.0))
+        const margin = (1.0 - frac) * 0.5
+        return { x: margin, y: margin, w: frac, h: frac }
+    }
+    function readOverlayRect(data) {
+        const rev = root.overlayRectRev
+        const key = overlayKey(data)
+        if (rev >= 0 && key) {
+            const stored = root.overlayOwner ? root.overlayOwner.getOverlayRect(key) : root.localOverlayRects[key]
+            if (stored && stored.w > 0 && stored.h > 0) return stored
+        }
+        return defaultOverlayRect(data)
+    }
+    function saveOverlayRect(data, rect) {
+        const key = overlayKey(data)
+        if (!key) return
+        if (root.overlayOwner) {
+            root.overlayOwner.setOverlayRect(key, rect)
+            return
+        }
+        const next = Object.assign({}, root.localOverlayRects)
+        next[key] = rect
+        root.localOverlayRects = next
+        root.localOverlayVersion += 1
+    }
+    function resetOverlayRect(data) {
+        const key = overlayKey(data)
+        if (!key) return
+        if (root.overlayOwner) {
+            root.overlayOwner.setOverlayRect(key, null)
+            return
+        }
+        const next = Object.assign({}, root.localOverlayRects)
+        delete next[key]
+        root.localOverlayRects = next
+        root.localOverlayVersion += 1
+    }
     function focusTerminal() {
         if (root.viewOnly || !root.isActiveTile || !root.visible || controller.dialogs.length || (root.session.overlays || []).length) return
         if (root.session.split && root.session.splitFocused && !root.session.scratch) secondary.forceActiveFocus()
@@ -37,7 +84,10 @@ Item {
         orientation: root.session.splitAxis === "horizontal" ? Qt.Vertical : Qt.Horizontal
         handle: Rectangle {
             implicitWidth: 5; implicitHeight: 5
-            color: SplitHandle.pressed ? "#69d5ad" : ((parent && parent.lightTheme) ? "#c8d2e0" : "#303a49")
+            color: SplitHandle.pressed ? "#69d5ad" : SplitHandle.hovered ? "#8fe2c4" : ((parent && parent.lightTheme) ? "#c8d2e0" : "#303a49")
+            HoverHandler {
+                cursorShape: root.session.splitAxis === "horizontal" ? Qt.SplitVCursor : Qt.SplitHCursor
+            }
         }
         TerminalSurface {
             id: primary; objectName: root.viewOnly ? "previewTerminal" : (root.isActiveTile ? "primaryTerminal" : "swarmTerminal-" + (root.session.id || ""))
@@ -87,51 +137,167 @@ Item {
     Repeater {
         model: root.session.overlays || []
         delegate: Item {
+            id: overlayHost
             required property var modelData
-            property bool leftPane: modelData.pane === "left"
-            property bool rightPane: modelData.pane === "right"
+            readonly property var overlayData: modelData
+            property bool leftPane: overlayData.pane === "left"
+            property bool rightPane: overlayData.pane === "right"
             property bool vertical: root.session.splitAxis !== "horizontal"
+            readonly property int minOverlayW: Math.min(Math.max(1, overlayHost.width), 140)
+            readonly property int minOverlayH: Math.min(Math.max(1, overlayHost.height), 90)
+            readonly property var rectFrac: root.readOverlayRect(overlayData)
+            function beginResize(edges, handleItem, mouse) {
+                if (root.viewOnly || overlayHost.width <= 0 || overlayHost.height <= 0) return null
+                const pt = handleItem.mapToItem(overlayHost, mouse.x, mouse.y)
+                const r = root.readOverlayRect(overlayData)
+                overlayCard.resizing = true
+                return {
+                    sx: pt.x, sy: pt.y,
+                    x: r.x * overlayHost.width,
+                    y: r.y * overlayHost.height,
+                    w: r.w * overlayHost.width,
+                    h: r.h * overlayHost.height,
+                    edges: edges
+                }
+            }
+            function updateResize(state, handleItem, mouse) {
+                if (!state || overlayHost.width <= 0 || overlayHost.height <= 0) return
+                const pt = handleItem.mapToItem(overlayHost, mouse.x, mouse.y)
+                const dx = pt.x - state.sx
+                const dy = pt.y - state.sy
+                const hostW = overlayHost.width
+                const hostH = overlayHost.height
+                const minW = overlayHost.minOverlayW
+                const minH = overlayHost.minOverlayH
+                let left = state.x
+                let right = state.x + state.w
+                let top = state.y
+                let bottom = state.y + state.h
+                if (state.edges.l) left = Math.max(0, Math.min(right - minW, state.x + dx))
+                if (state.edges.r) right = Math.min(hostW, Math.max(left + minW, state.x + state.w + dx))
+                if (state.edges.t) top = Math.max(0, Math.min(bottom - minH, state.y + dy))
+                if (state.edges.b) bottom = Math.min(hostH, Math.max(top + minH, state.y + state.h + dy))
+                root.saveOverlayRect(overlayData, {
+                    x: left / hostW,
+                    y: top / hostH,
+                    w: (right - left) / hostW,
+                    h: (bottom - top) / hostH
+                })
+            }
             x: rightPane && vertical ? secondary.x : 0
             y: rightPane && !vertical ? secondary.y : 0
             width: leftPane ? primary.width : rightPane ? secondary.width : root.width
             height: leftPane ? primary.height : rightPane ? secondary.height : root.height
             Rectangle {
-                anchors.centerIn: parent
-                width: parent.width * modelData.sizePercent / 100
-                height: parent.height * modelData.sizePercent / 100
-                color: root.isLightTheme ? "#ffffff" : "#151c27"; border.color: "#6ed6b0"; border.width: 1; radius: 4
+                id: overlayCard
+                objectName: root.viewOnly ? "" : "overlayCard"
+                property bool resizing: false
+                readonly property int closeButtonSize: 28
+                readonly property int cornerSize: 14
+                readonly property int edgePad: 7
+                readonly property int cardW: overlayHost.width <= 0 ? 0 : Math.min(overlayHost.width, Math.max(overlayHost.minOverlayW, Math.round(overlayHost.rectFrac.w * overlayHost.width)))
+                readonly property int cardH: overlayHost.height <= 0 ? 0 : Math.min(overlayHost.height, Math.max(overlayHost.minOverlayH, Math.round(overlayHost.rectFrac.h * overlayHost.height)))
+                x: overlayHost.width <= 0 ? 0 : Math.max(0, Math.min(overlayHost.width - cardW, Math.round(overlayHost.rectFrac.x * overlayHost.width)))
+                y: overlayHost.height <= 0 ? 0 : Math.max(0, Math.min(overlayHost.height - cardH, Math.round(overlayHost.rectFrac.y * overlayHost.height)))
+                width: cardW
+                height: cardH
+                color: root.isLightTheme ? "#ffffff" : "#151c27"
+                border.color: resizing ? "#9bf0d1" : "#6ed6b0"
+                border.width: resizing ? 2 : 1
+                radius: 4
                 TerminalSurface {
-                    visible: !modelData.format || modelData.format === "command"
+                    visible: !overlayHost.overlayData.format || overlayHost.overlayData.format === "command"
                     anchors.fill: parent; anchors.margins: 5
                     fontSize: root.uiFontSize
-                    bridge: controller; paneId: modelData.paneID; viewOnly: root.viewOnly
+                    bridge: controller; paneId: overlayHost.overlayData.paneID; viewOnly: root.viewOnly
                     Component.onCompleted: if (!viewOnly && root.isActiveTile && visible) forceActiveFocus()
                 }
                 ScrollView {
                     anchors.fill: parent; anchors.margins: 10
-                    visible: ["text", "markdown"].indexOf(modelData.format) >= 0
+                    visible: ["text", "markdown"].indexOf(overlayHost.overlayData.format) >= 0
                     TextArea {
                         objectName: root.viewOnly ? "previewOverlayText" : "overlayText"
                         readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
-                        textFormat: modelData.format === "markdown" ? TextEdit.MarkdownText : TextEdit.PlainText
-                        text: modelData.content || ""; color: root.isLightTheme ? "#1b2430" : "#e4e9f2"; font.pixelSize: root.uiFontSize
+                        textFormat: overlayHost.overlayData.format === "markdown" ? TextEdit.MarkdownText : TextEdit.PlainText
+                        text: overlayHost.overlayData.content || ""; color: root.isLightTheme ? "#1b2430" : "#e4e9f2"; font.pixelSize: root.uiFontSize
                     }
                 }
                 Image {
                     objectName: root.viewOnly ? "previewOverlayImage" : "overlayImage"
-                    anchors.fill: parent; anchors.margins: 10; visible: modelData.format === "image"
-                    source: visible ? controller.fileUrl(modelData.content) : ""
+                    anchors.fill: parent; anchors.margins: 10; visible: overlayHost.overlayData.format === "image"
+                    source: visible ? controller.fileUrl(overlayHost.overlayData.content) : ""
                     fillMode: Image.PreserveAspectFit; asynchronous: true
                 }
                 Loader {
                     anchors.fill: parent; anchors.margins: 6
-                    active: modelData.format === "html" || modelData.format === "url"
+                    active: overlayHost.overlayData.format === "html" || overlayHost.overlayData.format === "url"
                     source: active ? "qrc:/src/gui/qml/WebOverlay.qml" : ""
-                    onLoaded: { item.format = modelData.format; item.content = modelData.content }
+                    onLoaded: { item.format = overlayHost.overlayData.format; item.content = overlayHost.overlayData.content }
                 }
                 ToolButton {
-                    anchors.right: parent.right; text: "×"; visible: !root.viewOnly
-                    onClicked: controller.command("session.overlay.close", {pane: modelData.pane}, root.session.id)
+                    id: overlayCloseButton
+                    objectName: root.viewOnly ? "" : "overlayCloseButton"
+                    anchors.top: parent.top; anchors.right: parent.right
+                    width: overlayCard.closeButtonSize; height: overlayCard.closeButtonSize; padding: 0; z: 6
+                    focusPolicy: Qt.NoFocus
+                    text: "×"; visible: !root.viewOnly
+                    onClicked: {
+                        const pane = overlayHost.overlayData.pane
+                        root.resetOverlayRect(overlayHost.overlayData)
+                        controller.command("session.overlay.close", pane ? {pane: pane} : ({}), root.session.id)
+                        Qt.callLater(root.focusTerminal)
+                    }
+                }
+                Item {
+                    visible: !root.viewOnly
+                    anchors.right: parent.right; anchors.bottom: parent.bottom
+                    anchors.margins: 3; width: 10; height: 10; z: 3
+                    Rectangle { width: 9; height: 1.5; x: 1; y: 5; rotation: -45; color: overlayCard.resizing ? "#9bf0d1" : "#6ed6b0"; opacity: 0.75 }
+                    Rectangle { width: 5; height: 1.5; x: 5; y: 7; rotation: -45; color: overlayCard.resizing ? "#9bf0d1" : "#6ed6b0"; opacity: 0.75 }
+                }
+                Repeater {
+                    model: root.viewOnly ? [] : [
+                        { key: "Right", l: false, r: true, t: false, b: false, cur: Qt.SizeHorCursor },
+                        { key: "Left", l: true, r: false, t: false, b: false, cur: Qt.SizeHorCursor },
+                        { key: "Bottom", l: false, r: false, t: false, b: true, cur: Qt.SizeVerCursor },
+                        { key: "Top", l: false, r: false, t: true, b: false, cur: Qt.SizeVerCursor },
+                        { key: "BottomRight", l: false, r: true, t: false, b: true, cur: Qt.SizeFDiagCursor },
+                        { key: "BottomLeft", l: true, r: false, t: false, b: true, cur: Qt.SizeBDiagCursor },
+                        { key: "TopLeft", l: true, r: false, t: true, b: false, cur: Qt.SizeFDiagCursor }
+                    ]
+                    delegate: MouseArea {
+                        id: edgeHandle
+                        required property var modelData
+                        readonly property bool isCorner: (modelData.l || modelData.r) && (modelData.t || modelData.b)
+                        property var dragState: null
+                        objectName: "overlayResize" + modelData.key
+                        z: isCorner ? 5 : 4
+                        hoverEnabled: true
+                        preventStealing: true
+                        acceptedButtons: Qt.LeftButton
+                        cursorShape: modelData.cur
+                        x: isCorner ? (modelData.r ? overlayCard.width - overlayCard.cornerSize : 0)
+                           : (modelData.r ? overlayCard.width - overlayCard.edgePad : (modelData.l ? 0 : overlayCard.cornerSize))
+                        y: isCorner ? (modelData.b ? overlayCard.height - overlayCard.cornerSize : 0)
+                           : (modelData.b ? overlayCard.height - overlayCard.edgePad
+                              : (modelData.t ? 0 : (modelData.r ? overlayCard.closeButtonSize : overlayCard.cornerSize)))
+                        width: isCorner ? overlayCard.cornerSize
+                               : ((modelData.l || modelData.r) ? overlayCard.edgePad
+                                  : Math.max(0, overlayCard.width - overlayCard.cornerSize - (modelData.t ? overlayCard.closeButtonSize : overlayCard.cornerSize)))
+                        height: isCorner ? overlayCard.cornerSize
+                                : ((modelData.t || modelData.b) ? overlayCard.edgePad
+                                   : Math.max(0, overlayCard.height - overlayCard.cornerSize - (modelData.r ? overlayCard.closeButtonSize : overlayCard.cornerSize)))
+                        onPressed: mouse => {
+                            dragState = overlayHost.beginResize(modelData, edgeHandle, mouse)
+                            mouse.accepted = true
+                        }
+                        onPositionChanged: mouse => {
+                            if (pressed && dragState) overlayHost.updateResize(dragState, edgeHandle, mouse)
+                        }
+                        onReleased: { dragState = null; overlayCard.resizing = false }
+                        onCanceled: { dragState = null; overlayCard.resizing = false }
+                        onDoubleClicked: root.resetOverlayRect(overlayHost.overlayData)
+                    }
                 }
             }
         }

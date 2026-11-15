@@ -17,6 +17,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <mutex>
@@ -107,6 +108,18 @@ int main(int argc,char**argv) {
     auto rightClick=[&](const char* name) {
         auto item=qobject_cast<QQuickItem*>(find(name));require(item&&item->isVisible(),name);
         QTest::mouseClick(window,Qt::RightButton,Qt::NoModifier,item->mapToScene(QPointF(item->width()/2,item->height()/2)).toPoint());
+    };
+    auto drag=[&](const char* name,int dx,int dy) {
+        auto item=qobject_cast<QQuickItem*>(find(name));
+        require(item&&item->isVisible()&&item->width()>=1.0&&item->height()>=1.0,name);
+        const QPoint start=item->mapToScene(QPointF(item->width()*0.5,item->height()*0.5)).toPoint();
+        QTest::mousePress(window,Qt::LeftButton,Qt::NoModifier,start);
+        for(int step=1;step<=4;++step) {
+            const QPoint pt(start.x()+(dx*step)/4,start.y()+(dy*step)/4);
+            QTest::mouseMove(window,pt,10);
+        }
+        const QPoint end(start.x()+dx,start.y()+dy);
+        QTest::mouseRelease(window,Qt::LeftButton,Qt::NoModifier,end,10);
     };
     try {
         wait([&]{return bridge.connected()&&!bridge.selectedSession().isEmpty();},"GUI did not attach");
@@ -313,6 +326,51 @@ int main(int argc,char**argv) {
             wait([&]{return rpc("session.text", {{"pane", "right"}}).at("text").get<std::string>().find("\nsb_hidden") != std::string::npos;},"terminal lost keyboard focus when hiding sidebar");
             QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
             wait([&]{return window->property("sidebarVisible").toBool() && sidebar->isVisible();},"Ctrl+Shift+B did not restore sidebar");
+            const double initialSidebarWidth = sidebar->width();
+            drag("sidebarSplitHandle", 80, 0);
+            wait([&]{
+                return sidebar->width() >= initialSidebarWidth + 60.0 &&
+                       primaryItem->width() <= terminalWidthWithSidebar - 30.0;
+            },"dragging sidebarSplitHandle did not widen sidebar");
+            const double resizedSidebarWidth = sidebar->width();
+            click("sidebarButton");
+            wait([&]{return !window->property("sidebarVisible").toBool() && !sidebar->isVisible();},"sidebar did not hide after resize");
+            QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
+            wait([&]{
+                return window->property("sidebarVisible").toBool() && sidebar->isVisible() &&
+                       std::abs(sidebar->width() - resizedSidebarWidth) < 4.0;
+            },"restored sidebar lost resized width");
+            drag("sidebarSplitHandle", -80, 0);
+            wait([&]{return std::abs(sidebar->width() - initialSidebarWidth) < 12.0;},"dragging sidebarSplitHandle back did not shrink sidebar");
+
+            rpc("session.overlay.open", {{"text", "resizable overlay"}, {"sizePercent", 55}});
+            wait([&]{
+                auto* card = qobject_cast<QQuickItem*>(find("overlayCard"));
+                auto* rh = qobject_cast<QQuickItem*>(find("overlayResizeRight"));
+                return card && card->isVisible() && rh && rh->isVisible() && card->width() > 60.0 && card->height() > 60.0;
+            },"resizable text overlay did not appear");
+            auto* overlayCard = qobject_cast<QQuickItem*>(find("overlayCard"));
+            const double baseOverlayW = overlayCard->width();
+            const double baseOverlayH = overlayCard->height();
+            drag("overlayResizeRight", 40, 0);
+            wait([&]{return overlayCard->width() >= baseOverlayW + 25.0;},"dragging overlay right handle did not widen overlay");
+            drag("overlayResizeBottomRight", 0, 40);
+            wait([&]{return overlayCard->height() >= baseOverlayH + 25.0;},"dragging overlay corner handle did not heighten overlay");
+            const double widenedOverlayW = overlayCard->width();
+            const double heightenedOverlayH = overlayCard->height();
+            rpc("session.status", {{"status", "active"}});
+            QTest::qWait(80);
+            require(std::abs(overlayCard->width() - widenedOverlayW) < 4.0 &&
+                    std::abs(overlayCard->height() - heightenedOverlayH) < 4.0,
+                    "snapshot reset resized overlay geometry");
+            {
+                auto* rh = qobject_cast<QQuickItem*>(find("overlayResizeRight"));
+                require(rh && rh->isVisible(), "overlayResizeRight missing for double-click reset");
+                QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, rh->mapToScene(QPointF(rh->width() * 0.5, rh->height() * 0.5)).toPoint());
+            }
+            wait([&]{return std::abs(overlayCard->width() - baseOverlayW) < 8.0 && std::abs(overlayCard->height() - baseOverlayH) < 8.0;},"double-clicking overlay handle did not reset overlay size");
+            click("overlayCloseButton");
+            wait([&]{return !find("overlayCard");},"overlay close button did not close overlay");
             click("brandButton");
             wait([&]{return find("aboutDialog") && find("aboutDialog")->property("visible").toBool();},"about dialog did not open");
             require(find("aboutVersionLabel") &&
@@ -504,6 +562,10 @@ int main(int argc,char**argv) {
                     }
                     const QPointF topLeft = item->mapToScene(QPointF(0.0, 0.0));
                     const QRectF rect(topLeft, QSizeF(item->width(), item->height()));
+                    if (rect.left() < -0.5 || rect.top() < -0.5 ||
+                        rect.right() > window->width() + 0.5 || rect.bottom() > window->height() + 0.5) {
+                        return false;
+                    }
                     for (const auto& prev : rects) {
                         if (prev.intersects(rect.adjusted(2.0, 2.0, -2.0, -2.0))) {
                             return false;
@@ -516,7 +578,13 @@ int main(int argc,char**argv) {
             auto buttonSettled = [&](const std::string& name) {
                 if (!swarmTilesSettled()) return false;
                 auto* b = qobject_cast<QQuickItem*>(find(name.c_str()));
-                return b && b->isVisible() && b->width() >= 10.0 && b->height() >= 10.0;
+                if (!b || !b->isVisible() || b->width() < 10.0 || b->height() < 10.0) return false;
+                if (auto* p = b->parentItem(); p && (b->x() < -1.0 || b->x() + b->width() > p->width() + 1.0)) {
+                    return false;
+                }
+                const QPointF center = b->mapToScene(QPointF(b->width() * 0.5, b->height() * 0.5));
+                return center.x() >= 0.0 && center.x() < window->width() &&
+                       center.y() >= 0.0 && center.y() < window->height();
             };
             auto swarmTermsSettled = [&](int expected) {
                 if (!swarmTilesSettled()) return false;
@@ -568,13 +636,43 @@ int main(int argc,char**argv) {
             };
             switchLayout("layoutMenuGrid", "grid", 3);
 
-            // 1 shell + 3 companion panels must all appear as live tiles in Dashboard.
+            // 1 shell + 3 companion panels must all appear as live tiles in Dashboard, grouped by workspace with shell/panel badges.
             click("addPanelButton");
             wait([&]{return window->property("currentSwarmTiles").toList().size() == 4 && swarmTermsSettled(4);},"addPanelButton did not reach 1+3 panels");
             std::vector<std::string> fourPanelIds;
             for (const auto& entry : window->property("currentSwarmTiles").toList()) {
                 fourPanelIds.push_back(tileId(entry));
             }
+            rpc("workspace.new", {{"name", "extra-ws"}});
+            std::string extraWsId;
+            wait([&]{
+                for (const auto& wsVar : bridge.workspaces()) {
+                    const auto m = wsVar.toMap();
+                    if (m.value(QStringLiteral("name")) == QStringLiteral("extra-ws")) {
+                        extraWsId = m.value(QStringLiteral("id")).toString().toStdString();
+                        return !extraWsId.empty();
+                    }
+                }
+                return false;
+            },"extra workspace missing from bridge");
+            rpc("session.new", {{"workspace", extraWsId}, {"name", "extra-shell"}});
+            std::string extraSessId;
+            wait([&]{
+                for (const auto& wsVar : bridge.workspaces()) {
+                    const auto m = wsVar.toMap();
+                    if (m.value(QStringLiteral("id")).toString().toStdString() != extraWsId) continue;
+                    for (const auto& sVar : m.value(QStringLiteral("sessions")).toList()) {
+                        const auto sm = sVar.toMap();
+                        if (sm.value(QStringLiteral("name")) == QStringLiteral("extra-shell")) {
+                            extraSessId = sm.value(QStringLiteral("id")).toString().toStdString();
+                            return !extraSessId.empty();
+                        }
+                    }
+                }
+                return false;
+            },"extra session missing from bridge");
+            rpc("session.select", {}, watcherId);
+            wait([&]{return bridge.selectedSession().value(QStringLiteral("id")).toString().toStdString() == watcherId && swarmTermsSettled(4);},"failed to keep swarm selected before dashboard check");
             click("dashboardButton");
             wait([&]{return window->property("dashboardVisible").toBool();},"dashboard did not open for 1+3 swarm");
             wait([&]{
@@ -593,10 +691,26 @@ int main(int argc,char**argv) {
                         return false;
                     }
                 }
-                return true;
-            },"dashboard omitted or unpolished 1+3 shell/panel tiles");
+                auto* wsDefaultHdr = qobject_cast<QQuickItem*>(find(("dashboardWorkspace-" + defaultWsId).c_str()));
+                auto* wsExtraHdr = qobject_cast<QQuickItem*>(find(("dashboardWorkspace-" + extraWsId).c_str()));
+                auto* rootKind = find(("dashboardKindText-" + originalSid).c_str());
+                auto* panelKind = find(("dashboardKindText-" + watcherId).c_str());
+                auto* extraKind = find(("dashboardKindText-" + extraSessId).c_str());
+                return wsDefaultHdr && wsDefaultHdr->isVisible() &&
+                       wsExtraHdr && wsExtraHdr->isVisible() &&
+                       rootKind && rootKind->property("text").toString() == QStringLiteral("SHELL") &&
+                       panelKind && panelKind->property("text").toString().startsWith(QStringLiteral("PANEL")) &&
+                       extraKind && extraKind->property("text").toString() == QStringLiteral("SHELL");
+            },"dashboard omitted or failed workspace/shell/panel distinction");
             click("dashboardButton");
             wait([&]{return !window->property("dashboardVisible").toBool() && window->property("swarmActive").toBool() && swarmTermsSettled(4);},"dashboard close did not restore 1+3 swarm");
+            rpc("workspace.close", {}, extraWsId);
+            wait([&]{
+                for (const auto& wsVar : bridge.workspaces()) {
+                    if (wsVar.toMap().value(QStringLiteral("id")).toString().toStdString() == extraWsId) return false;
+                }
+                return swarmTermsSettled(4);
+            },"closing extra workspace failed");
 
             // 1 shell + 5 companion panels -> close 2 must keep 4 rendered panels (not solo shell).
             auto closeExtraPanel = [&](int expectedAfter) {
@@ -624,6 +738,14 @@ int main(int argc,char**argv) {
             closeExtraPanel(5);
             closeExtraPanel(4);
             wait([&]{return window->property("swarmActive").toBool() && window->property("currentSwarmMode").toString() == QStringLiteral("columns") && swarmTermsSettled(4);},"closing 2 of 1+5 panels in columns did not preserve 4 live tiles");
+            {
+                const auto tiles = window->property("currentSwarmTiles").toList();
+                auto* col0 = qobject_cast<QQuickItem*>(find(("swarmTile-" + tileId(tiles[0])).c_str()));
+                require(col0, "columns tile 0 missing before resize");
+                const double baseColW = col0->width();
+                drag("swarmColHandle-0", 60, 0);
+                wait([&]{return col0->width() >= baseColW + 40.0 && swarmTermsSettled(4);},"dragging swarmColHandle-0 did not resize column");
+            }
 
             for (int i = 0; i < 2; ++i) {
                 click("addPanelButton");
@@ -633,9 +755,54 @@ int main(int argc,char**argv) {
             closeExtraPanel(5);
             closeExtraPanel(4);
             wait([&]{return window->property("swarmActive").toBool() && window->property("currentSwarmMode").toString() == QStringLiteral("main-stack") && swarmTermsSettled(4);},"closing 2 of 1+5 panels in main-stack did not preserve 4 live tiles");
+            {
+                const auto tiles = window->property("currentSwarmTiles").toList();
+                auto* leadTile = qobject_cast<QQuickItem*>(find(("swarmTile-" + tileId(tiles[0])).c_str()));
+                auto* stack0Tile = qobject_cast<QQuickItem*>(find(("swarmTile-" + tileId(tiles[1])).c_str()));
+                require(leadTile && stack0Tile, "main-stack tiles missing before resize");
+                const double baseLeadW = leadTile->width();
+                const double baseStackH = stack0Tile->height();
+                drag("swarmMainHandle", -70, 0);
+                wait([&]{return leadTile->width() <= baseLeadW - 45.0 && swarmTermsSettled(4);},"dragging swarmMainHandle did not narrow lead tile");
+                drag("swarmStackHandle-0", 0, 50);
+                wait([&]{return stack0Tile->height() >= baseStackH + 30.0 && swarmTermsSettled(4);},"dragging swarmStackHandle-0 did not heighten stack tile");
+                click("swarmLayoutButton");
+                wait([&]{return find("swarmLayoutMenu") && find("swarmLayoutMenu")->property("visible").toBool();},"swarmLayoutMenu did not open for reset");
+                click("layoutMenuResetSizes");
+                wait([&]{
+                    return std::abs(leadTile->width() - baseLeadW) < 8.0 &&
+                           std::abs(stack0Tile->height() - baseStackH) < 8.0 &&
+                           swarmTermsSettled(4);
+                },"layoutMenuResetSizes did not restore default main-stack sizes");
+            }
 
             closeExtraPanel(3);
+            switchLayout("layoutMenuRows", "rows", 3);
+            {
+                const auto tiles = window->property("currentSwarmTiles").toList();
+                auto* row0Tile = qobject_cast<QQuickItem*>(find(("swarmTile-" + tileId(tiles[0])).c_str()));
+                require(row0Tile, "rows tile 0 missing before resize");
+                const double baseRowH = row0Tile->height();
+                drag("swarmRowHandle-0", 0, 50);
+                wait([&]{return row0Tile->height() >= baseRowH + 30.0 && swarmTermsSettled(3);},"dragging swarmRowHandle-0 did not heighten row");
+            }
             switchLayout("layoutMenuGrid", "grid", 3);
+            {
+                const auto tiles = window->property("currentSwarmTiles").toList();
+                auto* grid0 = qobject_cast<QQuickItem*>(find(("swarmTile-" + tileId(tiles[0])).c_str()));
+                auto* grid1 = qobject_cast<QQuickItem*>(find(("swarmTile-" + tileId(tiles[1])).c_str()));
+                require(grid0 && grid1, "grid tiles missing before resize");
+                const double baseGrid0W = grid0->width();
+                const double baseGrid1H = grid1->height();
+                drag("swarmColHandle-0", -50, 0);
+                wait([&]{return grid0->width() <= baseGrid0W - 30.0 && swarmTermsSettled(3);},"dragging grid swarmColHandle-0 did not resize column");
+                drag("swarmRowHandle-0", 0, 50);
+                wait([&]{return grid1->height() >= baseGrid1H + 30.0 && swarmTermsSettled(3);},"dragging grid swarmRowHandle-0 did not resize row");
+                click("swarmLayoutButton");
+                wait([&]{return find("swarmLayoutMenu") && find("swarmLayoutMenu")->property("visible").toBool();},"swarmLayoutMenu did not open for grid reset");
+                click("layoutMenuResetSizes");
+                wait([&]{return swarmTermsSettled(3);},"grid layoutMenuResetSizes failed");
+            }
 
             const std::string closeNewPanel = "swarmClose-" + newPanelId;
             wait([&]{return buttonSettled(closeNewPanel);},"swarmClose button missing");
