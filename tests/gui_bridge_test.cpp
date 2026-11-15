@@ -294,9 +294,52 @@ void test_window_activation() {
     require(normal_window.geometry() == before, "activating window changed manually set geometry");
     std::cout << "PASS: window activation preserves window states and geometry\n";
 }
+void test_dashboard_companions() {
+    QTemporaryDir directory; require(directory.isValid(), "companion fixture directory");
+    Peer peer; peer.capable = true;
+    ServerOptions options;
+    options.socket_path = (directory.path() + "/unused.sock").toStdString();
+    options.token_path = (directory.path() + "/token").toStdString();
+    options.unix_enabled = false;
+    options.tcp_port = 0;
+    ControlServer server(options, [&](const Json& request) {
+        if (request.at("cmd") != "shellstead.snapshot") return peer.respond(request);
+        const auto args = request.value("args", Json::object());
+        const bool opt_in = args.contains("sinceRevision");
+        const bool metadata = !opt_in || args.at("sinceRevision") != peer.revision;
+        Json data = {{"revision", peer.revision}, {"window", "window"}, {"frames", Json::array()}};
+        if (opt_in) data["metadataIncluded"] = metadata;
+        if (metadata) {
+            const Json companions = Json::array({
+                {{"id", "p2"}, {"name", "panel 2"}, {"parentID", "session"}, {"active", false}, {"companions", Json::array()}, {"surfaces", Json::array({{{"paneID", "pane-2"}}})}},
+                {{"id", "p3"}, {"name", "panel 3"}, {"parentID", "session"}, {"active", false}, {"companions", Json::array()}, {"surfaces", Json::array({{{"paneID", "pane-3"}}})}},
+                {{"id", "p4"}, {"name", "panel 4"}, {"parentID", "session"}, {"active", true},  {"companions", Json::array()}, {"surfaces", Json::array({{{"paneID", "pane-4"}}})}}
+            });
+            const Json session = {{"id", "session"}, {"name", "shell"}, {"active", false}, {"companions", companions}, {"surfaces", Json::array({{{"paneID", "pane"}}})}};
+            const Json workspace = {{"id", "workspace"}, {"sessions", Json::array({session})}};
+            data.update({{"activation", 0}, {"ui", {{"fontSize", 14}}}, {"geometry", Json::object()}, {"windowName", "fixture"},
+                {"tree", {{"workspaces", Json::array({workspace})}}},
+                {"dialogs", Json::array()}, {"quickPane", "quick"}, {"quickVisible", false}, {"notifications", Json::array()}});
+        }
+        return success(std::move(data));
+    });
+    server.start();
+    Bridge bridge("tcp://127.0.0.1:" + std::to_string(server.tcp_port()), read_token(options.token_path), "window");
+    auto wait = [](auto check, const char* message) { require(QTest::qWaitFor(check, 5000), message); };
+    wait([&] { return bridge.connected() && !bridge.selectedSession().isEmpty(); }, "companion dashboard bootstrap");
+    const auto dash = bridge.dashboard();
+    require(dash.size() == 4, "dashboard must include root session and its 3 companions");
+    require(dash[0].toMap().value(QStringLiteral("id")) == QStringLiteral("session") &&
+            dash[1].toMap().value(QStringLiteral("id")) == QStringLiteral("p2") &&
+            dash[2].toMap().value(QStringLiteral("id")) == QStringLiteral("p3") &&
+            dash[3].toMap().value(QStringLiteral("id")) == QStringLiteral("p4"),
+        "dashboard entry ordering mismatch");
+    require(bridge.selectedSession().value(QStringLiteral("id")) == QStringLiteral("p4"), "active companion selected");
+    std::cout << "PASS: dashboard includes root sessions and companion panels\n";
+}
 }
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    try { run(false); run(true); test_window_activation(); }
+    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

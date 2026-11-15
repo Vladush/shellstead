@@ -46,8 +46,10 @@ Item {
             paneId: root.session.scratch ? root.surface("scratch") : root.surface("primary")
             viewOnly: root.viewOnly
             SplitView.minimumWidth: 60; SplitView.minimumHeight: 40
-            SplitView.preferredWidth: split.width * (root.session.splitRatio || 0.5)
-            SplitView.preferredHeight: split.height * (root.session.splitRatio || 0.5)
+            SplitView.fillWidth: !(root.session.split && !root.session.scratch)
+            SplitView.fillHeight: !(root.session.split && !root.session.scratch)
+            SplitView.preferredWidth: root.session.split && !root.session.scratch ? split.width * (root.session.splitRatio || 0.5) : split.width
+            SplitView.preferredHeight: root.session.split && !root.session.scratch ? split.height * (root.session.splitRatio || 0.5) : split.height
             onActivated: {
                 if (!root.session.active && root.session.id) controller.command("session.select", {}, root.session.id)
                 if (!root.session.scratch && root.session.id) controller.command("session.focus", {pane: "left"}, root.session.id)
