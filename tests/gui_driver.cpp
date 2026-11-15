@@ -1,6 +1,7 @@
 // Native Qt integration driver: real QML controls, input events and QRhi rendering.
 #include "bridge.hpp"
 #include "terminal_item.hpp"
+#include "webengine_plugin.hpp"
 #include "shellstead/ipc.hpp"
 #include <QApplication>
 #include <QQmlApplicationEngine>
@@ -79,10 +80,19 @@ int main(int argc,char**argv) {
     if (argc != 5) return 2;
     const std::span<char*> args(argv, static_cast<std::size_t>(argc));
     const std::string endpoint=args[1],token=shellstead::read_token(args[2]), screenshot=args[3], mode=args[4];
+    const auto webenginePlugin = shellstead::load_webengine_plugin_before_application(args[0]);
+    if (qEnvironmentVariableIsSet("SHELLSTEAD_REQUIRE_WEBENGINE") &&
+        qEnvironmentVariableIntValue("SHELLSTEAD_REQUIRE_WEBENGINE") != 0 &&
+        !webenginePlugin.available) {
+        std::cerr << "Required WebEngine plugin failed to load: " << webenginePlugin.diagnostic.toStdString() << '\n';
+        return 4;
+    }
     int count=1; std::array<char*, 2> qt_argv{args[0], nullptr}; QApplication app(count,qt_argv.data());QApplication::setApplicationVersion(SHELLSTEAD_FULL_VERSION);QQuickStyle::setStyle("Fusion");
     qmlRegisterType<TerminalItem>("Shellstead",1,0,"TerminalSurface");
     qmlRegisterUncreatableType<Bridge>("Shellstead",1,0,"Bridge","Provided by application");
-    Bridge bridge(endpoint,token,"");QQmlApplicationEngine engine;engine.rootContext()->setContextProperty("controller",&bridge);
+    Bridge bridge(endpoint,token,"",webenginePlugin.available,webenginePlugin.overlayUrl);QQmlApplicationEngine engine;
+    shellstead::configure_webengine_qml_engine(engine, webenginePlugin);
+    engine.rootContext()->setContextProperty("controller",&bridge);
     engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));if(engine.rootObjects().isEmpty())return 3;
     auto window=qobject_cast<QQuickWindow*>(engine.rootObjects().front());
     auto require=[](bool condition,const char* message){if(!condition)throw std::runtime_error(message);};
@@ -318,6 +328,12 @@ int main(int argc,char**argv) {
             auto* primaryItem = qobject_cast<QQuickItem*>(find("primaryTerminal"));
             auto* splitItem = qobject_cast<QQuickItem*>(find("splitTerminal"));
             require(sidebar && sidebar->isVisible() && primaryItem && splitItem, "sidebar or split terminals missing");
+            wait([&]{
+                return sidebar->width() >= 180.0 &&
+                       primaryItem->width() > 150.0 &&
+                       splitItem->width() > 150.0 &&
+                       std::abs(primaryItem->width() - splitItem->width()) < 40.0;
+            },"split layout did not settle after closing dashboard");
             const double terminalWidthWithSidebar = primaryItem->width();
             const double splitWidthWithSidebar = splitItem->width();
             click("sidebarButton");
@@ -330,7 +346,7 @@ int main(int argc,char**argv) {
             QTest::keyClick(window, Qt::Key_Return);
             wait([&]{return rpc("session.text", {{"pane", "right"}}).at("text").get<std::string>().find("\nsb_hidden") != std::string::npos;},"terminal lost keyboard focus when hiding sidebar");
             QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier | Qt::ShiftModifier);
-            wait([&]{return window->property("sidebarVisible").toBool() && sidebar->isVisible();},"Ctrl+Shift+B did not restore sidebar");
+            wait([&]{return window->property("sidebarVisible").toBool() && sidebar->isVisible() && sidebar->width() >= 180.0;},"Ctrl+Shift+B did not restore sidebar");
             const double initialSidebarWidth = sidebar->width();
             drag("sidebarSplitHandle", 80, 0);
             wait([&]{
@@ -376,6 +392,49 @@ int main(int argc,char**argv) {
             wait([&]{return std::abs(overlayCard->width() - baseOverlayW) < 8.0 && std::abs(overlayCard->height() - baseOverlayH) < 8.0;},"double-clicking overlay handle did not reset overlay size");
             click("overlayCloseButton");
             wait([&]{return !find("overlayCard");},"overlay close button did not close overlay");
+            if (!webenginePlugin.available) {
+                const auto versionResult = rpc("version");
+                const auto& caps = versionResult.at("capabilities");
+                require(std::find(caps.begin(), caps.end(), "html-overlay") == caps.end(),
+                        "html-overlay should be absent without the WebEngine plugin");
+                const auto rejected = Json::parse(shellstead::rpc(endpoint, {
+                    {"cmd", "session.overlay.open"},
+                    {"target", "active"},
+                    {"args", {{"html", "<p>no-plugin</p>"}}},
+                    {"token", token}
+                }));
+                require(!rejected.value("ok", true), "html overlay should fail without the WebEngine plugin");
+            } else {
+                const auto versionResult = rpc("version");
+                const auto& caps = versionResult.at("capabilities");
+                require(std::find(caps.begin(), caps.end(), "html-overlay") != caps.end(),
+                        "html-overlay capability missing when WebEngine plugin is loaded");
+                rpc("session.overlay.open",
+                    {{"html", "<html><head><title>Shellstead HTML</title></head><body><p>WebOverlay ok</p></body></html>"},
+                     {"sizePercent", 65}});
+                wait([&] {
+                    auto* card = qobject_cast<QQuickItem*>(find("overlayCard"));
+                    auto* web = qobject_cast<QQuickItem*>(find("webOverlay"));
+                    return card && card->isVisible() && web && web->isVisible() &&
+                           web->width() > 60.0 && web->height() > 60.0 &&
+                           !web->property("loading").toBool() &&
+                           web->property("title").toString() == QStringLiteral("Shellstead HTML");
+                }, "html WebOverlay did not finish loading");
+                click("overlayCloseButton");
+                wait([&] { return !find("overlayCard"); }, "html WebOverlay close button failed");
+                const QByteArray testUrlEnv = qgetenv("SHELLSTEAD_TEST_URL");
+                if (!testUrlEnv.isEmpty()) {
+                    rpc("session.overlay.open", {{"url", testUrlEnv.toStdString()}, {"sizePercent", 65}});
+                    wait([&] {
+                        auto* web = qobject_cast<QQuickItem*>(find("webOverlay"));
+                        return web && web->isVisible() &&
+                               !web->property("loading").toBool() &&
+                               web->property("title").toString() == QStringLiteral("Shellstead URL");
+                    }, "URL WebOverlay did not finish loading SHELLSTEAD_TEST_URL");
+                    click("overlayCloseButton");
+                    wait([&] { return !find("overlayCard"); }, "URL WebOverlay close button failed");
+                }
+            }
             click("brandButton");
             wait([&]{return find("aboutDialog") && find("aboutDialog")->property("visible").toBool();},"about dialog did not open");
             require(find("aboutVersionLabel") &&

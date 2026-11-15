@@ -27,8 +27,10 @@ class Bridge : public QObject {
     Q_PROPERTY(bool quickVisible READ quickVisible NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY connectionChanged)
     Q_PROPERTY(QString error READ error NOTIFY connectionChanged)
+    Q_PROPERTY(QString webOverlayUrl READ webOverlayUrl CONSTANT)
 public:
-    Bridge(std::string endpoint, std::string token, std::string window, QObject* parent = nullptr);
+    Bridge(std::string endpoint, std::string token, std::string window,
+           bool webengineEnabled = false, QString webOverlayUrl = {}, QObject* parent = nullptr);
     ~Bridge() override;
     Bridge(const Bridge&) = delete;
     Bridge& operator=(const Bridge&) = delete;
@@ -45,6 +47,7 @@ public:
     bool quickVisible() const { return quickVisible_; }
     bool connected() const { return connected_; }
     QString error() const { return error_; }
+    QString webOverlayUrl() const { return webOverlayUrl_; }
     Q_INVOKABLE void command(const QString& name, const QVariantMap& args = {}, const QString& target = "active");
     Q_INVOKABLE void answer(const QString& id, const QString& choice, const QString& text, bool cancel = false);
     Q_INVOKABLE void toggleQuick();
@@ -97,7 +100,8 @@ private:
     qsizetype cacheBytes_ = 0;
     std::uint64_t nextGeneration_ = 0, cacheClock_ = 0; // GUI thread only
     static constexpr qsizetype cacheEntryLimit_ = 32, cacheByteLimit_ = static_cast<qsizetype>(16) * 1024 * 1024;
-    QString quickPane_, error_;
+    QString quickPane_, error_, webOverlayUrl_;
+    bool webengineEnabled_ = false;
     bool quickVisible_ = false, connected_ = false, shuttingDown_ = false;
     std::uint64_t stateRevision_ = 0, activation_ = 0;
 };

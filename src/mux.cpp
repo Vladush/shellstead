@@ -131,6 +131,7 @@ struct MuxState::Impl {
     bool tree_dirty = false;
     struct Client {
         std::string window, platform;
+        bool webengine = false;
         Clock::time_point seen = Clock::now();
         std::uint64_t metadata_revision = 0; // last full snapshot offered to this lease
     };
@@ -773,6 +774,16 @@ struct MuxState::Impl {
         for (const auto& [id, c] : clients) if (c.window == window_id && Clock::now() - c.seen < std::chrono::seconds(10)) return true;
         return false;
     }
+    bool webengine_available(const std::string& window_id = {}) const {
+        const auto now = Clock::now();
+        for (const auto& [id, c] : clients) {
+            if (now - c.seen < std::chrono::seconds(10) && c.webengine &&
+                (window_id.empty() || c.window == window_id)) {
+                return true;
+            }
+        }
+        return false;
+    }
     bool refresh_file(const std::shared_ptr<Job>& job) {
         if (stopping || job->read_ticket) return false;
         std::optional<int> tail;
@@ -1097,9 +1108,7 @@ struct MuxState::Impl {
         if (cmd == "version") {
             auto creation_status = creation_queue.status(); creation_status["pendingRequests"] = pending_requests.size();
             auto capabilities = command_registry().at("capabilities");
-#ifdef SHELLSTEAD_WEBENGINE
-            capabilities.push_back("html-overlay");
-#endif
+            if (webengine_available()) capabilities.push_back("html-overlay");
 #ifdef SHELLSTEAD_GUI_CONTROL
             capabilities.push_back("window-resize"); capabilities.push_back("window-fullscreen");
             if (window_move_available()) capabilities.push_back("window-move");
@@ -1201,7 +1210,8 @@ struct MuxState::Impl {
         if (!prep.complete && (cmd == "config.reload" || (cmd == "session.overlay.open" && args.contains("image"))))
             return preprocess_file(w, cmd, request, args, target);
         if (cmd == "shellstead.attach") {
-            const auto id = uuid(); clients[id] = {w.id, args.value("platform", "")};
+            const auto id = uuid();
+            clients[id] = {w.id, args.value("platform", ""), args.value("webengine", false)};
             return success({{"client", id}, {"window", w.id}, {"protocol", 1}});
         }
         if (cmd == "shellstead.detach") { clients.erase(target); return success(); }
@@ -1910,11 +1920,10 @@ struct MuxState::Impl {
                     j->content = prep.verified_image_path;
                 }
                 if (j->format == "html" || j->format == "url") {
-#ifndef SHELLSTEAD_WEBENGINE
-                    return failure("HTML overlays are unavailable; enable SHELLSTEAD_WEBENGINE");
-#else
+                    if (!webengine_available(w.id)) {
+                        return failure("HTML overlays are unavailable; install the shellstead-webengine plugin or attach a WebEngine-enabled GUI window");
+                    }
                     if (j->format == "url" && !j->content.starts_with("https://") && !j->content.starts_with("http://")) return failure("URL overlay requires HTTP or HTTPS");
-#endif
                 }
                 jobs[j->id] = j; s->overlays[key] = j->id; changed();
                 if (j->opening_file)

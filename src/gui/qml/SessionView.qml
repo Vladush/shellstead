@@ -239,10 +239,20 @@ Item {
                     fillMode: Image.PreserveAspectFit; asynchronous: true
                 }
                 Loader {
+                    id: webOverlayLoader
                     anchors.fill: parent; anchors.margins: 6
-                    active: overlayHost.overlayData.format === "html" || overlayHost.overlayData.format === "url"
-                    source: active ? "qrc:/src/gui/qml/WebOverlay.qml" : ""
+                    active: !!controller.webOverlayUrl && (overlayHost.overlayData.format === "html" || overlayHost.overlayData.format === "url")
+                    source: active ? controller.webOverlayUrl : ""
                     onLoaded: { item.format = overlayHost.overlayData.format; item.content = overlayHost.overlayData.content }
+                }
+                Connections {
+                    target: overlayHost
+                    function onOverlayDataChanged() {
+                        if (webOverlayLoader.item) {
+                            webOverlayLoader.item.format = overlayHost.overlayData.format
+                            webOverlayLoader.item.content = overlayHost.overlayData.content
+                        }
+                    }
                 }
                 ToolButton {
                     id: overlayCloseButton

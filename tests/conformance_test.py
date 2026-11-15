@@ -135,6 +135,16 @@ def run(opts):
             call('session.overlay.close',{},sid)
             if 'html-overlay' not in version['capabilities']:
                 call('session.overlay.open',{'html':'<p>hello</p>'},sid,ok=False)
+            we_viewer=call('shellstead.attach',{'platform':'xcb','webengine':True})['client']
+            assert 'html-overlay' in call('version')['capabilities']
+            call('session.overlay.open',{'html':'<p>hello</p>'},sid)
+            call('session.overlay.close',{},sid)
+            call('session.overlay.open',{'url':'file:///etc/passwd'},sid,ok=False)
+            call('session.overlay.open',{'url':'http://127.0.0.1/'},sid)
+            call('session.overlay.close',{},sid)
+            call('shellstead.detach',{},we_viewer)
+            assert 'html-overlay' not in call('version')['capabilities']
+            call('session.overlay.open',{'html':'<p>gone</p>'},sid,ok=False)
             opened=call('session.overlay.open',{'command':'exit 0'},sid)
             waited=complete(host.connect('shellstead.wait',target=opened['jobID']));covered.add('shellstead.wait')
             call('shellstead.overlay.result',{},opened['jobID'])

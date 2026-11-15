@@ -161,9 +161,11 @@ qsizetype jsonEncodedBytes(const Json& value) noexcept {
     }
 }
 }
-Bridge::Bridge(std::string endpoint, std::string token, std::string window, QObject* parent)
+Bridge::Bridge(std::string endpoint, std::string token, std::string window,
+               bool webengineEnabled, QString webOverlayUrl, QObject* parent)
     : QObject(parent), endpoint_(std::move(endpoint)), token_(std::move(token)), window_(std::move(window)),
-      platform_(QGuiApplication::platformName().toStdString()) {
+      platform_(QGuiApplication::platformName().toStdString()),
+      webOverlayUrl_(std::move(webOverlayUrl)), webengineEnabled_(webengineEnabled) {
     trayMenu_ = std::make_unique<QMenu>();
     auto* showAction = trayMenu_->addAction(QStringLiteral("Show Window"));
     auto* quickAction = trayMenu_->addAction(QStringLiteral("Toggle Quick Terminal"));
@@ -302,7 +304,8 @@ void Bridge::loop(std::stop_token stop) {
                 const auto capabilities = send({{"cmd", "version"}}).at("result").value("capabilities", Json::array());
                 metadataCursor = std::find(capabilities.begin(), capabilities.end(), "snapshot-metadata-cursor") != capabilities.end();
                 frameRuns = std::find(capabilities.begin(), capabilities.end(), "snapshot-frame-runs") != capabilities.end();
-                auto attached = send({{"cmd", "shellstead.attach"}, {"args", {{"platform", platform_}}}}).at("result");
+                auto attached = send({{"cmd", "shellstead.attach"},
+                                      {"args", {{"platform", platform_}, {"webengine", webengineEnabled_}}}}).at("result");
                 client = attached.at("client"); window_ = attached.at("window"); metadataRevision = 0;
                 const auto epoch = ++epoch_;
                 if (!deliver(stop, [this, epoch] { beginEpoch(epoch); })) break;
