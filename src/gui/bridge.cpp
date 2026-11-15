@@ -162,10 +162,19 @@ qsizetype jsonEncodedBytes(const Json& value) noexcept {
 }
 }
 Bridge::Bridge(std::string endpoint, std::string token, std::string window,
-               bool webengineEnabled, QString webOverlayUrl, QObject* parent)
+               bool webengineEnabled, QString webOverlayUrl,
+               QString webengineStatus, QString webengineVersion,
+               bool webengineVersionMismatch, bool webengineFailed, QObject* parent)
     : QObject(parent), endpoint_(std::move(endpoint)), token_(std::move(token)), window_(std::move(window)),
       platform_(QGuiApplication::platformName().toStdString()),
-      webOverlayUrl_(std::move(webOverlayUrl)), webengineEnabled_(webengineEnabled) {
+      webOverlayUrl_(std::move(webOverlayUrl)),
+      webengineStatus_(webengineStatus.isEmpty()
+                           ? (webengineEnabled ? QStringLiteral("Loaded") : QStringLiteral("Unavailable"))
+                           : std::move(webengineStatus)),
+      webengineVersion_(std::move(webengineVersion)),
+      webengineEnabled_(webengineEnabled),
+      webengineVersionMismatch_(webengineVersionMismatch),
+      webengineFailed_(webengineFailed) {
     trayMenu_ = std::make_unique<QMenu>();
     auto* showAction = trayMenu_->addAction(QStringLiteral("Show Window"));
     auto* quickAction = trayMenu_->addAction(QStringLiteral("Toggle Quick Terminal"));

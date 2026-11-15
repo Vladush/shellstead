@@ -64,10 +64,13 @@ struct ScopedQtMessageFilter {
 int main(int argc, char** argv) {
     CLI::App cli{"shellstead native terminal"}; argv = cli.ensure_utf8(argv);
     cli.set_version_flag("--version", SHELLSTEAD_VERSION);
-    std::string endpoint, token_file, window, screenshot, graphics = "auto";
-    bool no_start = false, tcp_only = false; int quit_after = 0;
+    std::string endpoint, token_file, window, screenshot, graphics = "auto", webengine_override;
+    bool no_start = false, tcp_only = false, no_webengine = false; int quit_after = 0;
     cli.add_option("--socket", endpoint); cli.add_option("--token-file", token_file); cli.add_option("--window", window);
     cli.add_flag("--no-start", no_start); cli.add_flag("--tcp-only", tcp_only);
+    auto* no_webengine_flag = cli.add_flag("--no-webengine", no_webengine, "Disable loading the optional Qt WebEngine plugin");
+    cli.add_option("--webengine", webengine_override, "Override WebEngine plugin loading (auto, off, or plugin path)")
+        ->excludes(no_webengine_flag);
     cli.add_option("--quit-after", quit_after)->check(CLI::NonNegativeNumber);
     cli.add_option("--screenshot", screenshot);
     cli.add_option("--graphics", graphics)->check(CLI::IsMember({"auto", "vulkan", "opengl", "d3d11", "d3d12", "metal"}));
@@ -76,7 +79,14 @@ int main(int argc, char** argv) {
     const std::span<char*> cli_args(argv, static_cast<std::size_t>(argc));
     int qt_argc = 1; std::array<char*, 2> qt_argv{cli_args[0], nullptr};
     const ScopedQtMessageFilter qtMessageFilter;
-    const auto webenginePlugin = shellstead::load_webengine_plugin_before_application(cli_args[0]);
+    const QString cliWebengineOverride = no_webengine
+        ? QStringLiteral("off")
+        : QString::fromStdString(webengine_override);
+    const QString cliWebengineFlag = no_webengine
+        ? QStringLiteral("--no-webengine")
+        : (!webengine_override.empty() ? QStringLiteral("--webengine") : QString{});
+    const auto webenginePlugin = shellstead::load_webengine_plugin_before_application(
+        cli_args[0], cliWebengineOverride, cliWebengineFlag);
     QApplication app(qt_argc, qt_argv.data()); app.setApplicationName("shellstead"); app.setOrganizationName("shellstead");
     app.setApplicationDisplayName("Shellstead");
     app.setApplicationVersion(SHELLSTEAD_FULL_VERSION);
@@ -125,7 +135,9 @@ int main(int argc, char** argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         }
-        Bridge bridge(endpoint, token, window, webenginePlugin.available, webenginePlugin.overlayUrl);
+        Bridge bridge(endpoint, token, window, webenginePlugin.available, webenginePlugin.overlayUrl,
+                      webenginePlugin.summary, webenginePlugin.webEngineVersion,
+                      webenginePlugin.versionMismatch, webenginePlugin.failed);
         QObject::connect(&bridge, &Bridge::windowClosedRequested, &app, &QCoreApplication::quit);
         QObject::connect(&bridge, &Bridge::commandFinished, &app, [&](const QString& command, const QVariantMap& response) {
             if (command != "window.new") return;
@@ -134,6 +146,8 @@ int main(int argc, char** argv) {
             QStringList arguments{"--socket", QString::fromStdString(endpoint), "--window", id, "--no-start"};
             if (!token_file.empty()) arguments << "--token-file" << QString::fromStdString(token_file);
             if (graphics != "auto") arguments << "--graphics" << QString::fromStdString(graphics);
+            if (no_webengine) arguments << "--no-webengine";
+            else if (!webengine_override.empty()) arguments << "--webengine" << QString::fromStdString(webengine_override);
             if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), arguments))
                 std::cerr << "Could not open the new window; attach with --window " << id.toStdString() << '\n';
         });

@@ -125,7 +125,7 @@ bool ensure_chromium_runtime_paths(const QString& pluginDir, QString* diagnostic
 class ShellsteadWebEnginePlugin final : public QObject, public shellstead::WebEnginePluginInterface {
     Q_OBJECT
     Q_INTERFACES(shellstead::WebEnginePluginInterface)
-    Q_PLUGIN_METADATA(IID "local.shellstead.WebEnginePluginInterface/1.0")
+    Q_PLUGIN_METADATA(IID "local.shellstead.WebEnginePluginInterface/1.0" FILE "webengine_metadata.json")
 
 public:
     ShellsteadWebEnginePlugin() = default;

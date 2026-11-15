@@ -27,10 +27,18 @@ class Bridge : public QObject {
     Q_PROPERTY(bool quickVisible READ quickVisible NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY connectionChanged)
     Q_PROPERTY(QString error READ error NOTIFY connectionChanged)
+    Q_PROPERTY(bool webengineAvailable READ webengineAvailable CONSTANT)
+    Q_PROPERTY(bool webengineVersionMismatch READ webengineVersionMismatch CONSTANT)
+    Q_PROPERTY(bool webengineFailed READ webengineFailed CONSTANT)
+    Q_PROPERTY(QString webengineStatus READ webengineStatus CONSTANT)
+    Q_PROPERTY(QString webengineVersion READ webengineVersion CONSTANT)
     Q_PROPERTY(QString webOverlayUrl READ webOverlayUrl CONSTANT)
 public:
     Bridge(std::string endpoint, std::string token, std::string window,
-           bool webengineEnabled = false, QString webOverlayUrl = {}, QObject* parent = nullptr);
+           bool webengineEnabled = false, QString webOverlayUrl = {},
+           QString webengineStatus = {}, QString webengineVersion = {},
+           bool webengineVersionMismatch = false, bool webengineFailed = false,
+           QObject* parent = nullptr);
     ~Bridge() override;
     Bridge(const Bridge&) = delete;
     Bridge& operator=(const Bridge&) = delete;
@@ -47,6 +55,11 @@ public:
     bool quickVisible() const { return quickVisible_; }
     bool connected() const { return connected_; }
     QString error() const { return error_; }
+    bool webengineAvailable() const { return webengineEnabled_; }
+    bool webengineVersionMismatch() const { return webengineVersionMismatch_; }
+    bool webengineFailed() const { return webengineFailed_; }
+    QString webengineStatus() const { return webengineStatus_; }
+    QString webengineVersion() const { return webengineVersion_; }
     QString webOverlayUrl() const { return webOverlayUrl_; }
     Q_INVOKABLE void command(const QString& name, const QVariantMap& args = {}, const QString& target = "active");
     Q_INVOKABLE void answer(const QString& id, const QString& choice, const QString& text, bool cancel = false);
@@ -100,8 +113,8 @@ private:
     qsizetype cacheBytes_ = 0;
     std::uint64_t nextGeneration_ = 0, cacheClock_ = 0; // GUI thread only
     static constexpr qsizetype cacheEntryLimit_ = 32, cacheByteLimit_ = static_cast<qsizetype>(16) * 1024 * 1024;
-    QString quickPane_, error_, webOverlayUrl_;
-    bool webengineEnabled_ = false;
+    QString quickPane_, error_, webOverlayUrl_, webengineStatus_, webengineVersion_;
+    bool webengineEnabled_ = false, webengineVersionMismatch_ = false, webengineFailed_ = false;
     bool quickVisible_ = false, connected_ = false, shuttingDown_ = false;
     std::uint64_t stateRevision_ = 0, activation_ = 0;
 };

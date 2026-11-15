@@ -1,5 +1,6 @@
 // Real Bridge worker and Qt event queue against a strict older/newer wire peer.
 #include "bridge.hpp"
+#include "webengine_plugin.hpp"
 #include "window_activation.hpp"
 #include "shellstead/ipc.hpp"
 #include <QAction>
@@ -359,9 +360,94 @@ void test_dashboard_companions() {
     require(bridge.selectedSession().value(QStringLiteral("id")) == QStringLiteral("p4"), "active companion selected");
     std::cout << "PASS: dashboard includes root sessions and companion panels\n";
 }
+void test_webengine_status_and_overrides() {
+    WebEnginePluginStatus matched;
+    matched.available = true;
+    matched.qtRuntimeVersion = QStringLiteral("6.10.2");
+    matched.webEngineVersion = QStringLiteral("6.10.2");
+    matched.chromiumVersion = QStringLiteral("134.0.6998.208");
+    matched.pluginQtVersion = QStringLiteral("6.10.2");
+    matched.pluginAppVersion = QStringLiteral(SHELLSTEAD_FULL_VERSION);
+    require(format_webengine_summary(matched) ==
+                QStringLiteral("Loaded · Qt WebEngine 6.10.2 (Chromium 134.0.6998.208)"),
+            "matching WebEngine summary mismatch");
+
+    WebEnginePluginStatus patchMismatch = matched;
+    patchMismatch.versionMismatch = true;
+    patchMismatch.webEngineVersion = QStringLiteral("6.10.3");
+    require(format_webengine_summary(patchMismatch) ==
+                QStringLiteral("Loaded · Qt WebEngine 6.10.3 (Chromium 134.0.6998.208; host Qt 6.10.2)"),
+            "patch-mismatched WebEngine summary mismatch");
+
+    WebEnginePluginStatus pluginMismatch = matched;
+    pluginMismatch.versionMismatch = true;
+    pluginMismatch.pluginAppVersion = QStringLiteral("0.4.9");
+    require(format_webengine_summary(pluginMismatch) ==
+                QStringLiteral("Loaded · Qt WebEngine 6.10.2 (Chromium 134.0.6998.208; plugin v0.4.9)"),
+            "plugin-version-mismatched WebEngine summary mismatch");
+
+    WebEnginePluginStatus failed;
+    failed.failed = true;
+    failed.diagnostic = QStringLiteral("Incompatible Qt library (6.11.0)");
+    require(format_webengine_summary(failed) ==
+                QStringLiteral("Unavailable — Incompatible Qt library (6.11.0)"),
+            "failed WebEngine summary mismatch");
+
+    WebEnginePluginStatus notInstalled;
+    require(format_webengine_summary(notInstalled) == QStringLiteral("Not installed"),
+            "not-installed WebEngine summary mismatch");
+
+    const QByteArray previousEnv = qgetenv("SHELLSTEAD_WEBENGINE_PLUGIN");
+    const bool hadEnv = qEnvironmentVariableIsSet("SHELLSTEAD_WEBENGINE_PLUGIN");
+    auto restoreEnv = [&] {
+        if (hadEnv) qputenv("SHELLSTEAD_WEBENGINE_PLUGIN", previousEnv);
+        else qunsetenv("SHELLSTEAD_WEBENGINE_PLUGIN");
+    };
+    try {
+        qputenv("SHELLSTEAD_WEBENGINE_PLUGIN", QByteArray("/tmp/should-be-overridden"));
+        const auto cliNo = load_webengine_plugin_before_application(
+            "shellstead", QStringLiteral("off"), QStringLiteral("--no-webengine"));
+        require(!cliNo.available && cliNo.disabled && !cliNo.failed &&
+                    cliNo.summary == QStringLiteral("Disabled (--no-webengine)"),
+                "--no-webengine override did not win over SHELLSTEAD_WEBENGINE_PLUGIN");
+
+        const auto cliOff = load_webengine_plugin_before_application(
+            "shellstead", QStringLiteral("off"), QStringLiteral("--webengine"));
+        require(!cliOff.available && cliOff.disabled &&
+                    cliOff.summary == QStringLiteral("Disabled (--webengine off)"),
+                "--webengine off override mismatch");
+
+        const auto cliBadPath = load_webengine_plugin_before_application(
+            "shellstead", QStringLiteral("/nonexistent/shellstead-webengine"), QStringLiteral("--webengine"));
+        require(!cliBadPath.available && !cliBadPath.disabled && cliBadPath.failed &&
+                    cliBadPath.summary.startsWith(QStringLiteral("Unavailable — --webengine path not found:")),
+                "--webengine missing path failure summary mismatch");
+
+        qputenv("SHELLSTEAD_WEBENGINE_PLUGIN", QByteArray("0"));
+        const auto envDisabled = load_webengine_plugin_before_application("shellstead");
+        require(!envDisabled.available && envDisabled.disabled &&
+                    envDisabled.summary == QStringLiteral("Disabled (SHELLSTEAD_WEBENGINE_PLUGIN)"),
+                "SHELLSTEAD_WEBENGINE_PLUGIN disable summary mismatch");
+        restoreEnv();
+    } catch (...) {
+        restoreEnv();
+        throw;
+    }
+
+    Bridge webBridge("unix:///nonexistent-shellstead-bridge-test.sock", "", "window",
+                     true, QStringLiteral("file:///tmp/WebOverlay.qml"),
+                     format_webengine_summary(patchMismatch), patchMismatch.webEngineVersion, true, false);
+    require(webBridge.webengineAvailable() &&
+                webBridge.webengineVersion() == QStringLiteral("6.10.3") &&
+                webBridge.webengineStatus() ==
+                    QStringLiteral("Loaded · Qt WebEngine 6.10.3 (Chromium 134.0.6998.208; host Qt 6.10.2)") &&
+                webBridge.webengineVersionMismatch() && !webBridge.webengineFailed(),
+            "Bridge WebEngine Q_PROPERTY accessors mismatch");
+    std::cout << "PASS: WebEngine status formatting, CLI override precedence, and Bridge properties verified\n";
+}
 }
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); }
+    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); test_webengine_status_and_overrides(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

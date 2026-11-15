@@ -109,6 +109,19 @@ def main():
                 assert process.wait(timeout=15) == 0
                 assert cli("tree")["tree"]["workspaces"][0]["sessions"][0]["id"] == evidence["session_id"]
                 evidence["gui_restart_preserves_shell"] = True
+            if a.webengine:
+                with (out / "package-no-webengine.log").open("w") as log:
+                    args = [str(root / "usr/bin/shellstead"), "--no-webengine", "--quit-after", "2000"]
+                    if a.tcp_only:
+                        args += ["--tcp-only"]
+                    process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
+                    maps_no_we = eventually(lambda: (lambda m: m if "libQt6Quick" in m else None)(Path(f"/proc/{process.pid}/maps").read_text()))
+                    assert str(root / "usr/lib/shellstead/webengine/shellstead-webengine.so") not in maps_no_we, maps_no_we
+                    assert not any("libQt6WebEngine" in line for line in maps_no_we.splitlines()), maps_no_we
+                    assert "html-overlay" not in eventually(lambda: cli("version")["capabilities"])
+                    assert cli("session", "overlay", "open", "--html", "<p>cli-off</p>", expect_ok=False).returncode != 0
+                    assert process.wait(timeout=15) == 0
+                    evidence["cli_no_webengine_override_verified"] = True
             (out / "package-test.json").write_text(json.dumps(evidence, indent=2) + "\n")
             print("PASS: extracted package, private Qt, window identity/icon, clean shell environment, live reconnect")
         finally:

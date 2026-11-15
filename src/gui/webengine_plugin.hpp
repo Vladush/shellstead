@@ -10,8 +10,18 @@ namespace shellstead {
 
 struct WebEnginePluginStatus {
     bool available = false;
+    bool disabled = false;
+    bool failed = false;
+    bool versionMismatch = false;
+    QString pluginPath;
     QString overlayUrl;
     QString qmlImportPath;
+    QString qtRuntimeVersion;
+    QString webEngineVersion;
+    QString chromiumVersion;
+    QString pluginQtVersion;
+    QString pluginAppVersion;
+    QString summary;
     QString diagnostic;
     std::shared_ptr<QPluginLoader> loader;
 };
@@ -29,7 +39,9 @@ public:
         const QString& pluginDir, QString* qmlImportPath, QString* diagnostic) = 0;
 };
 
-[[nodiscard]] WebEnginePluginStatus load_webengine_plugin_before_application(const char* argv0);
+[[nodiscard]] QString format_webengine_summary(const WebEnginePluginStatus& status);
+[[nodiscard]] WebEnginePluginStatus load_webengine_plugin_before_application(
+    const char* argv0, const QString& cliOverride = {}, const QString& cliFlag = {});
 void configure_webengine_qml_engine(QQmlEngine& engine, const WebEnginePluginStatus& status);
 
 } // namespace shellstead

@@ -267,7 +267,13 @@ optional `shellstead-webengine` add-on `.deb` that depends on the distribution's
 Qt WebEngine runtime packages. Packaging supports both system distro Qt (`--qt /usr`,
 where runtime packages match the build Qt minor version) and private bundled Qt
 (`--qt /path/to/Qt/...`, when the host distribution ships a different Qt minor
-version for QRhi private headers).
+version for QRhi private headers). Same-minor Qt WebEngine patch differences (for example,
+a distro `6.10.3` Qt WebEngine update on a `6.10.2` runtime) are permitted by `QPluginLoader`
+and the Debian package bounds (`>= <qt>~, << <next-minor>~`) and surfaced with both version
+numbers in **About Shellstead**, whereas cross-minor mismatches remain disallowed because
+`libQt6WebEngineCore` imports minor-coupled `Qt_6_PRIVATE_API` symbols. Startup plugin
+auto-loading can be overridden on the command line (`--no-webengine` or `--webengine
+auto|off|PATH`) or via `SHELLSTEAD_WEBENGINE_PLUGIN`.
 
 **Consequences:** Linux package files include relative runtime search paths,
 Wayland/X11 plugins, desktop/icon/AppStream integration and dependency notices.
