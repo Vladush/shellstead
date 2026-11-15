@@ -1,17 +1,35 @@
 # Install Shellstead on Kubuntu
 
-The local package is `shellstead_0.5.0-1_amd64.deb`, for Intel/AMD 64-bit Linux.
-It includes the binaries and a private matching Qt 6.8.3 runtime, with Wayland and
-X11 plugins. Kubuntu's system Qt and graphics drivers remain distribution-managed.
+The local amd64 packages are:
+
+- `shellstead_0.5.0-10_amd64.deb`: base terminal GUI, daemon, CLI, desktop integration
+  and Wayland/X11 platform support, with **no Chromium or Qt WebEngine dependency**
+  (`Suggests: shellstead-webengine (= 0.5.0-10)`).
+- `shellstead-webengine_0.5.0-10_amd64.deb`: optional add-on package providing the
+  startup-loaded `shellstead-webengine.so` plugin and `WebOverlay.qml` for HTML and
+  HTTP/HTTPS overlays, depending on Kubuntu's distribution Qt WebEngine runtime packages.
+
+When packaged against the distribution Qt (`--qt /usr`, tested on Kubuntu 26.04 with
+Qt 6.10.2), both packages depend cleanly on system Qt libraries; when packaged against an
+external Qt SDK, `shellstead` bundles a private Qt runtime under `/usr/lib/shellstead/`
+and keeps Kubuntu's system Qt and graphics drivers distribution-managed.
 
 ## Install and launch
 
-Download the `.deb`. In Dolphin, open it with Discover and select **Install**.
-If your file association opens another application, use **Open With → Discover**,
-or run this command in the directory containing the downloaded file:
+Download the `.deb` file(s). In Dolphin, open `shellstead_0.5.0-10_amd64.deb` with
+Discover and select **Install**. If your file association opens another application, use
+**Open With → Discover**, or run this command in the directory containing the
+downloaded file(s):
 
 ```sh
-sudo apt install ./shellstead_0.5.0-1_amd64.deb
+sudo apt install ./shellstead_0.5.0-10_amd64.deb
+```
+
+To enable optional HTML and HTTP/HTTPS overlays (`html-overlay`), install the add-on
+package alongside the base package:
+
+```sh
+sudo apt install ./shellstead_0.5.0-10_amd64.deb ./shellstead-webengine_0.5.0-10_amd64.deb
 ```
 
 Search the application menu for **Shellstead**, or find it in **System**. You can
@@ -33,6 +51,7 @@ normal desktop integration; it does not turn that interface into the Breeze them
 | GUI command | `/usr/bin/shellstead` |
 | Control command | `/usr/bin/shellsteadctl` |
 | Private binaries, Qt, QML and plugins | `/usr/lib/shellstead/` |
+| Optional WebEngine startup plugin (`shellstead-webengine`) | `/usr/lib/shellstead/webengine/` |
 | Desktop entry | `/usr/share/applications/local.shellstead.Shellstead.desktop` |
 | Icon | `/usr/share/icons/hicolor/scalable/apps/local.shellstead.Shellstead.svg` |
 | Application metadata | `/usr/share/metainfo/` and `/usr/share/swcatalog/xml/shellstead.xml.gz` |
@@ -71,6 +90,9 @@ exit ends live processes; saved layouts can start fresh shells on a later launch
 
 ## Troubleshooting
 
+- Set `SHELLSTEAD_WEBENGINE_PLUGIN=0` (or `off`) to disable WebEngine startup plugin
+  loading even when `shellstead-webengine` is installed, or set it to an explicit
+  plugin path when testing an alternate build.
 - Launch from a terminal to see errors; inspect `shellstead.sock.log` in the state
   directory for daemon errors.
 - The normal GPU backend is selected by Qt. `shellstead --graphics opengl` selects
@@ -97,12 +119,21 @@ exit ends live processes; saved layouts can start fresh shells on a later launch
 
 ## Reproduce the package
 
-Build the source as described in the repository README, using one Qt SDK with
-qtbase, qtdeclarative, qtsvg, qtwayland, qtshadertools and ICU. The GUI uses private
-QRhi headers, so the build and bundled runtime must match. The package script
-verifies the Qt SDK path and copies only the needed Qt libraries and QML imports.
-It uses relative ELF runtime paths and `qt.conf`, never an `LD_LIBRARY_PATH`
-override inherited by child shells.
+Build the source as described in the repository README, using either a matching Qt SDK
+(`qtbase`, `qtdeclarative`, `qtsvg`, `qtwayland`, `qtshadertools`, and ICU) or the
+distribution's Qt development packages (`--qt /usr` in packaging). The GUI uses private
+QRhi headers, so the build and runtime Qt minor versions must match. With
+`SHELLSTEAD_WEBENGINE=ON` (default), CMake builds `webengine/shellstead-webengine.so`
+separately from `shellstead`.
+
+In private-Qt mode, the package script verifies the Qt SDK path and copies only the
+needed core Qt libraries and QML imports (never WebEngine), using relative ELF runtime
+paths and `qt.conf` rather than an `LD_LIBRARY_PATH` override inherited by child
+shells. In distro-Qt mode (`--qt /usr`), it emits `shellstead_<ver>_amd64.deb` against
+system Qt dependencies plus `shellstead-webengine_<ver>_amd64.deb` containing only
+`/usr/lib/shellstead/webengine/shellstead-webengine.so`, `WebOverlay.qml`, and
+distribution Qt WebEngine runtime dependencies (`--no-webengine` skips the add-on
+package; `--webengine-output PATH` overrides its path).
 
 Packaging tools: Python 3.11+, dpkg-dev, binutils, patchelf,
 desktop-file-utils and optionally appstream for metadata validation.
@@ -110,31 +141,32 @@ desktop-file-utils and optionally appstream for metadata validation.
 ```sh
 python3 scripts/collect_package_notices.py \
   --ghostty /path/to/ghostty --json /path/to/json --cli11 /path/to/CLI11 \
-  --uucode /path/to/uucode --output build/package-notices
-python3 scripts/package_linux.py --build build \
-  --qt /path/to/Qt/6.8.3/gcc_64 --notices build/package-notices \
-  --output build/shellstead_0.5.0-1_amd64.deb
+  --uucode /path/to/uucode --output build-release/package-notices
+python3 scripts/package_linux.py --build build-release \
+  --qt /usr --notices build-release/package-notices \
+  --output build-release/shellstead_0.5.0-10_amd64.deb
 ```
 
-The first command downloads Qt source archives to collect unmodified license and
-copyright notices. The package build itself does not download or install anything.
-The matching dependency source URLs are recorded alongside notices in the package.
-The package can be inspected without installing it:
+The first command downloads dependency/Qt source archives when collecting notices (omit
+`/usr` Qt download checks when reusing already-collected notices). The package build
+itself does not download or install anything. Both packages can be inspected without
+installing:
 
 ```sh
-dpkg-deb --info build/shellstead_0.5.0-1_amd64.deb
-dpkg-deb --contents build/shellstead_0.5.0-1_amd64.deb
-dpkg-deb --extract build/shellstead_0.5.0-1_amd64.deb /tmp/shellstead-package
+dpkg-deb --info build-release/shellstead_0.5.0-10_amd64.deb
+dpkg-deb --contents build-release/shellstead_0.5.0-10_amd64.deb
+dpkg-deb --info build-release/shellstead-webengine_0.5.0-10_amd64.deb
+dpkg-deb --contents build-release/shellstead-webengine_0.5.0-10_amd64.deb
+dpkg-deb --extract build-release/shellstead_0.5.0-10_amd64.deb /tmp/shellstead-package
 /tmp/shellstead-package/usr/bin/shellstead --version
 ```
 
 ## Validation boundary
 
-The available execution desktop is Debian/Xfce, not the user's Kubuntu machine.
-No installation on the user's machine has been performed from this session.
-Package validation and launch-test results are recorded in the repository's
-`docs/validation.md`. Actual Discover installation/removal, native Wayland,
-AF_UNIX and a physical Kubuntu GPU still need verification on the target machine.
+Extracted `.deb` smoke tests (both base-only and with `shellstead-webengine` extracted
+into the same root) ran against a real daemon under Xvfb and `dbus-run-session`, and are
+recorded in `docs/validation.md`. Interactive `apt`/Discover installation, upgrade, and
+removal on a live desktop session remain manual checks.
 
 Primary references:
 

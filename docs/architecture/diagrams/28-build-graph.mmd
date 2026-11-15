@@ -14,7 +14,7 @@ flowchart TD
     generator --> schema["Compiled registry and strict validation"]
     schema --> mux
     schema --> ctl
-    webengine["Optional Qt WebEngine Quick"] -.-> gui
+    webengine["shellstead-webengine | optional startup plugin"] -.->|"Loaded at startup if installed; distro Qt WebEngine at runtime"| gui
     json --> control
     json --> pty
     ghostty --> pty

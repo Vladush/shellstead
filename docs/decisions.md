@@ -260,9 +260,14 @@ native package-manager transactions and other-platform bundles remain open.
 Keep source builds supported alongside Debian/Ubuntu packages; Arch and other
 distributions remain valid additional targets. Third-party C++/VT sources are
 pinned, Qt is supplied externally for source builds and optional documentation
-tools have their own lockfile. The local Linux binary package includes its matching
-Qt runtime privately, because the GUI uses QRhi private headers and the target
-Kubuntu version supplies a different Qt minor version.
+tools have their own lockfile. On Linux, the base `shellstead` binary and package
+stay Chromium-free, and optional HTML/URL overlay support builds as a separate
+startup-loaded plugin (`shellstead-webengine.so` + `WebOverlay.qml`) packaged into an
+optional `shellstead-webengine` add-on `.deb` that depends on the distribution's
+Qt WebEngine runtime packages. Packaging supports both system distro Qt (`--qt /usr`,
+where runtime packages match the build Qt minor version) and private bundled Qt
+(`--qt /path/to/Qt/...`, when the host distribution ships a different Qt minor
+version for QRhi private headers).
 
 **Consequences:** Linux package files include relative runtime search paths,
 Wayland/X11 plugins, desktop/icon/AppStream integration and dependency notices.
