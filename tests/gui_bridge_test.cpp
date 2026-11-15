@@ -104,8 +104,8 @@ struct Peer {
         }
         return success(std::move(data));
     }
-    template<class F> auto inspect(F function) { std::lock_guard lock(mutex); return function(*this); }
-    void release() { std::lock_guard lock(mutex); released = true; gate.notify_all(); }
+    template<class F> auto inspect(F function) { std::scoped_lock lock(mutex); return function(*this); }
+    void release() { std::scoped_lock lock(mutex); released = true; gate.notify_all(); }
 };
 struct Release {
     Peer* peer = nullptr;

@@ -38,8 +38,8 @@ public:
     ControlServer& operator=(ControlServer&&) = delete;
     void start();
     void stop() noexcept;
-    std::uint16_t tcp_port() const;
-    std::size_t deferred_requests() const;
+    [[nodiscard]] std::uint16_t tcp_port() const;
+    [[nodiscard]] std::size_t deferred_requests() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

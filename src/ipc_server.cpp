@@ -189,7 +189,7 @@ struct ControlServer::Impl {
         std::function<void()> cancel;
         std::string wire;
         std::size_t sent = 0;
-        std::chrono::steady_clock::time_point deadline{};
+        std::chrono::steady_clock::time_point deadline;
     };
     std::deque<Deferred> incoming_deferred;
     std::size_t deferred_count = 0;
@@ -304,7 +304,7 @@ struct ControlServer::Impl {
 #if defined(__APPLE__)
                     int yes = 1; setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
 #endif
-                    std::lock_guard guard(mutex);
+                    std::scoped_lock guard(mutex);
                     if (stopping || pending.size() >= 64) close_socket(client);
                     else { pending.emplace_back(client, is_tcp.at(i)); cv.notify_one(); }
                 }
@@ -335,7 +335,7 @@ struct ControlServer::Impl {
                     else {
                         bool admitted = false;
                         {
-                            std::lock_guard transfer(mutex);
+                            std::scoped_lock transfer(mutex);
                             if (!stopping && deferred_count < options.max_deferred_requests) {
                                 incoming_deferred.push_back({client, std::move(reply.completion), std::move(reply.cancel), {}, 0, {}});
                                 ++deferred_count;
@@ -440,7 +440,7 @@ struct ControlServer::Impl {
                     buffered -= entry.wire.size();
                     close_socket(entry.client);
                     entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(i));
-                    std::lock_guard guard(mutex);
+                    std::scoped_lock guard(mutex);
                     --deferred_count;
                     cv.notify_all();
                 }
@@ -448,7 +448,7 @@ struct ControlServer::Impl {
         }
     }
     void stop() noexcept {
-        { std::lock_guard guard(mutex); stopping = true; }
+        { std::scoped_lock guard(mutex); stopping = true; }
         cv.notify_all(); deferred_cv.notify_all();
         if (acceptor.joinable()) acceptor.join();
         {
@@ -484,7 +484,7 @@ void ControlServer::start() { try { impl_->start(); } catch (...) { impl_->stop(
 void ControlServer::stop() noexcept { impl_->stop(); }
 std::uint16_t ControlServer::tcp_port() const { return impl_->port; }
 std::size_t ControlServer::deferred_requests() const {
-    std::lock_guard guard(impl_->mutex);
+    std::scoped_lock guard(impl_->mutex);
     return impl_->deferred_count;
 }
 std::string rpc(const std::string& endpoint, const Json& request, int timeout_seconds, std::stop_token cancel) {

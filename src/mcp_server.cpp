@@ -71,7 +71,7 @@ int run_mcp_server(const McpOptions& options) {
     std::mutex output_mutex, calls_mutex;
     struct Call { std::stop_source stop; std::atomic<bool> done{false}; std::jthread worker; };
     std::map<std::string, std::shared_ptr<Call>> calls;
-    auto emit = [&](Json response) { std::lock_guard lock(output_mutex); std::cout << response.dump() << '\n' << std::flush; };
+    auto emit = [&](Json response) { std::scoped_lock lock(output_mutex); std::cout << response.dump() << '\n' << std::flush; };
     auto error = [&](const Json& id, int code, const std::string& message, Json data = nullptr) {
         Json detail = {{"code", code}, {"message", message}}; if (!data.is_null()) detail["data"] = std::move(data);
         emit({{"jsonrpc", "2.0"}, {"id", id}, {"error", detail}});
@@ -134,7 +134,7 @@ int run_mcp_server(const McpOptions& options) {
     bool initialized = false, ready = false;
     std::string line;
     while (std::getline(std::cin, line)) {
-        { std::lock_guard lock(calls_mutex);
+        { std::scoped_lock lock(calls_mutex);
           for (auto it = calls.begin(); it != calls.end();) if (it->second->done) { it->second->worker.join(); it = calls.erase(it); } else ++it; }
         if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
         if (line.size() > request_limit) { error(nullptr, -32600, "Request too large"); continue; }
@@ -152,7 +152,7 @@ int run_mcp_server(const McpOptions& options) {
             if (!has_id) {
                 if (method == "notifications/initialized" && initialized) ready = true;
                 if (method == "notifications/cancelled" && params.contains("requestId")) {
-                    std::lock_guard lock(calls_mutex); auto found = calls.find(params["requestId"].dump());
+                    std::scoped_lock lock(calls_mutex); auto found = calls.find(params["requestId"].dump());
                     if (found != calls.end()) found->second->stop.request_stop();
                 }
                 continue; // Notifications never trigger a reply or a tool execution.
@@ -178,11 +178,11 @@ int run_mcp_server(const McpOptions& options) {
                     error(id, -32602, "initialize requires protocolVersion, capabilities and clientInfo"); continue;
                 }
                 initialized = true; ready = false;
-                result({{"protocolVersion", "2025-11-25"}, {"capabilities", {{"tools", {{"listChanged", false}}}}}, {"serverInfo", {{"name", "shellstead"}, {"version", "0.5.0"}}}});
+                result({{"protocolVersion", "2025-11-25"}, {"capabilities", {{"tools", {{"listChanged", false}}}}}, {"serverInfo", {{"name", "shellstead"}, {"version", SHELLSTEAD_VERSION}}}});
             } else if (method == "server/discover") {
                 if (!modern) { error(id, -32602, "server/discover requires per-request protocol metadata"); continue; }
                 result({{"supportedVersions", versions}, {"capabilities", {{"tools", {{"listChanged", false}}}}},
-                    {"_meta", {{"io.modelcontextprotocol/serverInfo", {{"name", "shellstead"}, {"version", "0.5.0"}}}}}, {"ttlMs", 0}, {"cacheScope", "private"}});
+                    {"_meta", {{"io.modelcontextprotocol/serverInfo", {{"name", "shellstead"}, {"version", SHELLSTEAD_VERSION}}}}}, {"ttlMs", 0}, {"cacheScope", "private"}});
             } else if (method == "ping") { result(Json::object());
             } else if (!modern && !ready) { error(id, -32600, "initialize and notifications/initialized are required");
             } else if (method == "tools/list") {
@@ -197,7 +197,7 @@ int run_mcp_server(const McpOptions& options) {
                 if (tool == mcp_tools.end()) { error(id, -32602, "Unknown tool: " + name); continue; }
                 auto args = params.value("arguments", Json::object());
                 if (!schema_matches(args, tool->at("inputSchema"))) { error(id, -32602, "Invalid tool arguments: " + name); continue; }
-                std::lock_guard lock(calls_mutex);
+                std::scoped_lock lock(calls_mutex);
                 if (calls.contains(id.dump())) { error(id, -32600, "Duplicate in-flight request ID"); continue; }
                 if (calls.size() >= 16) { error(id, -32000, "Too many in-flight requests"); continue; }
                 auto call = std::make_shared<Call>(); calls[id.dump()] = call;

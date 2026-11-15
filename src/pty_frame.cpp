@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace shellstead {
@@ -95,7 +96,7 @@ Json encode_row_runs(const std::vector<PtySession::FrameCell>& cells, std::uint3
 }
 }
 Json PtySession::frame(std::uint64_t since, FrameFormat format) {
-    std::lock_guard lock(vt_mutex_);
+    std::scoped_lock lock(vt_mutex_);
     if (captured_ != revision_) {
         checked(ghostty_render_state_update(render_, vt_));
         GhosttyRenderStateDirty dirty{};
@@ -136,7 +137,7 @@ Json PtySession::frame(std::uint64_t since, FrameFormat format) {
             std::int32_t y = 0; bool row_dirty = false;
             checked(ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_VIEWPORT_Y, &y));
             checked(ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &row_dirty));
-            if (y < 0 || y >= rows_ || (!full && !row_dirty)) continue;
+            if (y < 0 || std::cmp_greater_equal(y, rows_) || (!full && !row_dirty)) continue;
             checked(ghostty_render_state_row_get(rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells));
             auto& row = render_rows_[static_cast<std::size_t>(y)];
             row.cells.clear();
@@ -197,7 +198,7 @@ Json PtySession::frame(std::uint64_t since, FrameFormat format) {
     return result;
 }
 void PtySession::scroll(int delta) {
-    std::lock_guard lock(vt_mutex_);
+    std::scoped_lock lock(vt_mutex_);
     GhosttyTerminalScrollViewport value{};
     value.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA; value.value.delta = delta;
     ghostty_terminal_scroll_viewport(vt_, value); ++revision_;

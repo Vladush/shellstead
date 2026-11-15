@@ -63,8 +63,8 @@ struct PaneOperations::Impl {
         }
     }
     void shutdown() noexcept {
-        std::lock_guard shutdown_lock(shutdown_mutex);
-        { std::lock_guard lock(wake->mutex); stopping = true; }
+        std::scoped_lock shutdown_lock(shutdown_mutex);
+        { std::scoped_lock lock(wake->mutex); stopping = true; }
         wake->changed.notify_all();
         for (auto& worker : workers) if (worker.joinable()) worker.join();
     }
@@ -76,19 +76,19 @@ ControlReply PaneOperations::submit(std::vector<std::string> keys, std::function
     Impl::Task task{std::move(keys), std::move(work), cancelled, {}};
     auto future = task.completion.get_future().share();
     {
-        std::lock_guard lock(impl_->wake->mutex);
+        std::scoped_lock lock(impl_->wake->mutex);
         if (impl_->stopping) throw std::runtime_error("pane operations are stopping");
         if (impl_->pending.size() + impl_->active >= impl_->limit) throw std::runtime_error("pane operation capacity reached");
         impl_->pending.push_back(std::move(task));
     }
     impl_->wake->changed.notify_all();
     return ControlReply(std::move(future), cancel_on_disconnect
-        ? std::function<void()>([cancelled, wake = impl_->wake] { { std::lock_guard lock(wake->mutex); cancelled->store(true); } wake->changed.notify_all(); })
+        ? std::function<void()>([cancelled, wake = impl_->wake] { { std::scoped_lock lock(wake->mutex); cancelled->store(true); } wake->changed.notify_all(); })
         : std::function<void()>{});
 }
 void PaneOperations::shutdown() noexcept { impl_->shutdown(); }
 Json PaneOperations::status() const {
-    std::lock_guard lock(impl_->wake->mutex);
+    std::scoped_lock lock(impl_->wake->mutex);
     return {{"limit", impl_->limit}, {"queued", impl_->pending.size()}, {"active", impl_->active},
         {"outstanding", impl_->pending.size() + impl_->active}, {"stopping", impl_->stopping}};
 }

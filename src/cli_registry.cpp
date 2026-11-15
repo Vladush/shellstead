@@ -53,7 +53,7 @@ std::optional<int> generated_command_cli(int argc, char** argv) {
         return result;
     };
     for (auto it = spec.at("args").begin(); it != spec.at("args").end(); ++it) {
-        const auto key = it.key(); const auto definition = it.value();
+        const auto& key = it.key(); const auto& definition = it.value();
         CLI::Option* option = nullptr;
         if (definition.value("type", shellstead::Json()) == "boolean")
             option = leaf->add_flag_function(option_name(key), [&, key](std::int64_t count) { arguments[key] = count > 0; });

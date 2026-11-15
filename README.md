@@ -7,9 +7,11 @@ complete source, shaders, hook installer, tests, and three-platform CI workflow.
 
 **Implemented:** workspace/session/companion sidebar with agent status colors;
 horizontal and vertical splits; persistent scratch and floating Quick Terminal;
-process overlays; blocking fuzzy pickers and prompts; a nine-session view-only
-dashboard; and live shells/screens across GUI exits. The native GUI is a client of
-`shellstead-muxd`; closing it leaves the daemon and its PTYs running.
+process overlays; blocking fuzzy pickers and prompts; a 16-session workspace-grouped
+interactive dashboard; independently resizable grid tiles, sidebars, companion
+panels, and overlays; and live shells/screens across GUI exits. The native GUI
+is a client of `shellstead-muxd`; closing it leaves the daemon and its PTYs
+running.
 
 This is an engineering prototype with a persistent multiplexing daemon. See
 [architecture](docs/architecture.md) and [actual validation](docs/validation.md).
@@ -17,12 +19,12 @@ Native Windows/macOS runtime verification and release hardening remain open.
 
 ## Kubuntu desktop package
 
-The local amd64 package **shellstead_0.5.0-1_amd64.deb** includes the application-menu
+The local amd64 package **shellstead_0.5.0-9_amd64.deb** includes the application-menu
 entry, icon, AppStream metadata and its matching private Qt runtime, with Wayland
 and X11 plugins. Open the downloaded package with Discover or install it with:
 
 ```sh
-sudo apt install ./shellstead_0.5.0-1_amd64.deb
+sudo apt install ./shellstead_0.5.0-9_amd64.deb
 ```
 
 Then search the application menu for **Shellstead**. See [Linux installation](docs/installation-linux.md)
@@ -144,12 +146,17 @@ jobs may wait simultaneously, leaving normal control requests responsive.
 For a second event read, pass the returned `result.events.run` and `.next` using
 `--run UUID --after SEQUENCE`. `events` without `read` continuously prints events.
 
-Keyboard: Ctrl+Shift+T new session, Ctrl+Shift+D split, Ctrl+J scratch
-(Command+J on macOS), Ctrl+backtick Quick Terminal. Copy/paste: Ctrl+Shift+C/V,
-Command+C/V on macOS. Quick Terminal has a native Win32 global hotkey, a Carbon
-macOS implementation, and an optional X11 grab. Wayland currently has the focused
-application shortcut only. Colliding/unavailable global registrations are reported.
-The dashboard scales existing grids and never sends input or resizes their PTYs.
+Keyboard: Ctrl+Shift+T new session, Ctrl+Shift+P add companion panel, Ctrl+Shift+D
+split right, Ctrl+Shift+E split down, Ctrl+Shift+O focus other pane, Ctrl+Shift+B
+toggle sidebar, Ctrl+Shift+M toggle dashboard, Ctrl+J scratch (Command+J on macOS),
+Ctrl+backtick Quick Terminal, Ctrl++ / Ctrl+= / Ctrl+- / Ctrl+0 terminal font
+size, Ctrl+Shift+Q quit. Mouse: double-click word selection, middle-click primary/clipboard
+paste, right-click context menu (Copy, Paste, Select All Visible, Split Right,
+Split Down, Toggle Scratch). Copy/paste: Ctrl+Shift+C/V, Command+C/V on macOS.
+Quick Terminal has a native Win32 global hotkey, a Carbon macOS implementation,
+and an optional X11 grab. Wayland currently has the focused application shortcut
+only. Colliding/unavailable global registrations are reported. The dashboard scales
+existing grids and never sends input or resizes their PTYs.
 
 ## Restore modes
 

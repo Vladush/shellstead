@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
 #endif
         shellstead::Json info = {{"ready", true}, {"socket", options.child_endpoint}, {"tcp_port", server.tcp_port()}, {"protocol", 1}};
         if (!ready_file.empty()) shellstead::write_private_file(ready_file, info.dump() + "\n");
-        std::cout << info.dump() << std::endl;
+        std::cout << info.dump() << '\n' << std::flush;
         while (!interrupted && !state->should_stop()) { state->tick(); std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
         server.stop();
         const auto persistence = state->shutdown();

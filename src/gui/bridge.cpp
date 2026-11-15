@@ -3,15 +3,16 @@
 #include "shellstead/protocol_schema.hpp"
 #include <QAction>
 #include <QIcon>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QMenu>
+#include <QMetaType>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUrl>
 #include <QGuiApplication>
+#include <cmath>
 #include <condition_variable>
 #include <unordered_set>
+#include <utility>
 
 using shellstead::Json;
 namespace {
@@ -46,7 +47,64 @@ QVariant toVariant(const Json& value) {
     }
 }
 QVariantMap variant(const Json& j) { return j.is_object() ? toVariant(j).toMap() : QVariantMap{}; }
-Json json(const QVariantMap& value) { return Json::parse(QJsonDocument(QJsonObject::fromVariantMap(value)).toJson().toStdString()); }
+Json fromVariant(const QVariant& value) {
+    if (!value.isValid() || value.isNull()) return Json(nullptr);
+    switch (value.typeId()) {
+    case QMetaType::Bool:
+        return value.toBool();
+    case QMetaType::Int:
+    case QMetaType::Short:
+        return value.toInt();
+    case QMetaType::UInt:
+    case QMetaType::UShort:
+        return value.toUInt();
+    case QMetaType::Long:
+    case QMetaType::LongLong:
+        return static_cast<std::int64_t>(value.toLongLong());
+    case QMetaType::ULong:
+    case QMetaType::ULongLong:
+        return static_cast<std::uint64_t>(value.toULongLong());
+    case QMetaType::Float:
+    case QMetaType::Double: {
+        const double number = value.toDouble();
+        return std::isfinite(number) ? Json(number) : Json(nullptr);
+    }
+    case QMetaType::QString:
+        return value.toString().toStdString();
+    case QMetaType::QStringList: {
+        Json array = Json::array();
+        const auto items = value.toStringList();
+        for (const auto& item : items) array.push_back(item.toStdString());
+        return array;
+    }
+    case QMetaType::QVariantList: {
+        Json array = Json::array();
+        const auto items = value.toList();
+        for (const auto& item : items) array.push_back(fromVariant(item));
+        return array;
+    }
+    case QMetaType::QVariantMap: {
+        Json object = Json::object();
+        const auto map = value.toMap();
+        for (auto it = map.cbegin(); it != map.cend(); ++it) object[it.key().toStdString()] = fromVariant(it.value());
+        return object;
+    }
+    case QMetaType::QVariantHash: {
+        Json object = Json::object();
+        const auto hash = value.toHash();
+        for (auto it = hash.cbegin(); it != hash.cend(); ++it) object[it.key().toStdString()] = fromVariant(it.value());
+        return object;
+    }
+    default:
+        if (value.canConvert<QString>()) return value.toString().toStdString();
+        return Json(nullptr);
+    }
+}
+Json json(const QVariantMap& value) {
+    Json object = Json::object();
+    for (auto it = value.cbegin(); it != value.cend(); ++it) object[it.key().toStdString()] = fromVariant(it.value());
+    return object;
+}
 const std::unordered_set<std::string>& windowScopedCommands() {
     static const std::unordered_set<std::string> commands = [] {
         std::unordered_set<std::string> set;
@@ -137,9 +195,15 @@ Bridge::~Bridge() {
     trayMenu_.reset();
 }
 void Bridge::command(const QString& name, const QVariantMap& args, const QString& target) {
-    std::unique_lock lock(mutex_);
-    if (commands_.size() >= 256) { lock.unlock(); failure("Input queue is full"); return; }
-    commands_.push_back({{"cmd", name.toStdString()}, {"target", target.toStdString()}, {"args", json(args)}});
+    Json payload = {{"cmd", name.toStdString()}, {"target", target.toStdString()}, {"args", json(args)}};
+    {
+        std::scoped_lock lock(mutex_);
+        if (commands_.size() < 256) {
+            commands_.push_back(std::move(payload));
+            return;
+        }
+    }
+    failure("Input queue is full");
 }
 void Bridge::answer(const QString& id, const QString& choice, const QString& text, bool cancel) {
     command("shellstead.answer", {{"id", choice}, {"text", text}, {"cancel", cancel}}, id);
@@ -156,12 +220,12 @@ void Bridge::shutdownAndQuit() {
 }
 void Bridge::addSurface(const QString& id) {
     if (id.isEmpty()) return;
-    std::lock_guard lock(mutex_); auto& subscription = surfaces_[id.toStdString()];
+    std::scoped_lock lock(mutex_); auto& subscription = surfaces_[id.toStdString()];
     if (subscription.references++ == 0) { subscription.generation = ++nextGeneration_; subscription.owned = ownedPanes_.contains(id); }
 }
 void Bridge::removeSurface(const QString& id) {
     bool removed = false;
-    { std::lock_guard lock(mutex_); auto found = surfaces_.find(id.toStdString());
+    { std::scoped_lock lock(mutex_); auto found = surfaces_.find(id.toStdString());
       if (found != surfaces_.end() && --found->second.references == 0) { surfaces_.erase(found); removed = true; } }
     if (removed) dropFrame(id, true);
 }
@@ -170,7 +234,7 @@ void Bridge::failure(const QString& message) {
     if (shuttingDown_) emit windowClosedRequested();
 }
 QVariantMap Bridge::diagnostics() const {
-    std::lock_guard lock(mutex_);
+    std::scoped_lock lock(mutex_);
     return {{"cacheEntries", cache_.size()}, {"cacheEncodedBytes", cacheBytes_}, {"cacheEntryLimit", cacheEntryLimit_},
         {"cacheByteLimit", cacheByteLimit_}, {"subscriptions", qsizetype(surfaces_.size())}, {"pendingUpdates", pendingUpdates_.load()}};
 }
@@ -182,7 +246,7 @@ bool Bridge::deliver(std::stop_token stop, std::function<void()> action) {
     pendingUpdates_ = 1;
     QMetaObject::invokeMethod(this, [this, delivery, action = std::move(action)] {
         try { action(); } catch (...) { delivery->error = std::current_exception(); }
-        { std::lock_guard lock(delivery->mutex); delivery->done = true; pendingUpdates_ = 0; }
+        { std::scoped_lock lock(delivery->mutex); delivery->done = true; pendingUpdates_ = 0; }
         delivery->ready.notify_all();
     }, Qt::QueuedConnection);
     std::unique_lock lock(delivery->mutex);
@@ -193,21 +257,22 @@ bool Bridge::deliver(std::stop_token stop, std::function<void()> action) {
 void Bridge::dropFrame(const QString& id, bool resetSurface) {
     auto found = cache_.find(id);
     if (found != cache_.end()) { cacheBytes_ -= found->bytes; cache_.erase(found); }
-    { std::lock_guard lock(mutex_); auto subscription = surfaces_.find(id.toStdString());
+    { std::scoped_lock lock(mutex_); auto subscription = surfaces_.find(id.toStdString());
       if (subscription != surfaces_.end()) { subscription->second.revision = 0; subscription->second.generation = ++nextGeneration_; } }
     if (resetSurface) emit frameReset(id);
 }
 void Bridge::trimCache() {
     while (cache_.size() > cacheEntryLimit_ || cacheBytes_ > cacheByteLimit_) {
         auto oldest = std::min_element(cache_.begin(), cache_.end(), [](const auto& a, const auto& b) { return a.touched < b.touched; });
-        const auto id = oldest.key(); dropFrame(id, false);
+        // Copy key before dropFrame erases the cache node.
+        dropFrame(QString(oldest.key()), false);
     }
 }
 void Bridge::beginEpoch(std::uint64_t epoch) {
     if (epoch != epoch_) return;
     stateRevision_ = 0; activation_ = 0; ownedPanes_.clear(); cache_.clear(); cacheBytes_ = 0;
     std::vector<QString> reset;
-    { std::lock_guard lock(mutex_); for (auto& [id, subscription] : surfaces_) {
+    { std::scoped_lock lock(mutex_); for (auto& [id, subscription] : surfaces_) {
         subscription.revision = 0; subscription.generation = ++nextGeneration_; subscription.owned = false;
         reset.push_back(QString::fromStdString(id));
     } }
@@ -244,7 +309,7 @@ void Bridge::loop(std::stop_token stop) {
             }
             const auto epoch = epoch_.load();
             std::deque<Json> commands;
-            { std::lock_guard lock(mutex_); commands.swap(commands_); }
+            { std::scoped_lock lock(mutex_); commands.swap(commands_); }
             for (auto& request : commands) {
                 if (stop.stop_requested()) break;
                 auto name = request.at("cmd").get<std::string>();
@@ -270,7 +335,7 @@ void Bridge::loop(std::stop_token stop) {
             if (stop.stop_requested()) break;
             Json frames = Json::array();
             std::map<std::string, std::uint64_t> tickets;
-            { std::lock_guard lock(mutex_);
+            { std::scoped_lock lock(mutex_);
               std::vector<std::string> eligible;
               for (const auto& [id, subscription] : surfaces_) if (subscription.owned) eligible.push_back(id);
               for (std::size_t i = 0; i < std::min<std::size_t>(32, eligible.size()); ++i) {
@@ -321,7 +386,7 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         for (const auto& workspace : data.at("tree").at("workspaces")) for (const auto& node : workspace.at("sessions")) session(node);
         add(data.at("quickPane")); ownedPanes_ = std::move(owned);
         std::vector<QString> retired;
-        { std::lock_guard lock(mutex_); for (auto& [id, subscription] : surfaces_) {
+        { std::scoped_lock lock(mutex_); for (auto& [id, subscription] : surfaces_) {
             const bool owns = ownedPanes_.contains(QString::fromStdString(id));
             if (subscription.owned != owns) {
                 subscription.owned = owns; subscription.generation = ++nextGeneration_; subscription.revision = 0;
@@ -374,7 +439,7 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
     }
     for (auto& frame : frames) {
         const auto key = frame.at("id").get<std::string>(); auto ticket = tickets.find(key);
-        { std::lock_guard lock(mutex_); auto subscription = surfaces_.find(key);
+        { std::scoped_lock lock(mutex_); auto subscription = surfaces_.find(key);
           if (ticket == tickets.end() || subscription == surfaces_.end() || !subscription->second.owned ||
               subscription->second.generation != ticket->second) continue; }
         std::vector<qsizetype> updatedRowSizes;
@@ -394,7 +459,7 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         auto full = cached == cache_.end() ? QVariantMap{} : cached->frame; auto lines = full.value("lines").toList();
         std::vector<qsizetype> rowSizes = cached == cache_.end() ? std::vector<qsizetype>{} : cached->rowSizes;
         const int rows = delta.value("rows").toInt();
-        const bool isFull = delta.value("full").toBool() || lines.size() != rows || static_cast<int>(rowSizes.size()) != rows;
+        const bool isFull = delta.value("full").toBool() || lines.size() != rows || std::cmp_not_equal(rowSizes.size(), rows);
         if (isFull) {
             lines.clear(); lines.reserve(rows);
             for (int y = 0; y < rows; ++y) lines.append(QVariantMap{{"y", y}, {"cells", QVariantList{}}});
@@ -414,7 +479,7 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         for (const auto rowCost : rowSizes) bytes += rowCost + 1;
         if (cached != cache_.end()) cacheBytes_ -= cached->bytes;
         cache_[id] = {std::move(full), std::move(rowSizes), headerBytes, bytes, ++cacheClock_}; cacheBytes_ += bytes;
-        { std::lock_guard lock(mutex_); auto subscription = surfaces_.find(key);
+        { std::scoped_lock lock(mutex_); auto subscription = surfaces_.find(key);
           if (subscription != surfaces_.end() && subscription->second.generation == ticket->second) subscription->second.revision = frame.at("revision"); }
         trimCache();
         emit frameReceived(id, delta);

@@ -4647,6 +4647,8 @@ Mutates state: true.
       "enum": [
         "new-session",
         "split",
+        "split-horizontal",
+        "focus-other",
         "scratch",
         "quick",
         "dashboard"

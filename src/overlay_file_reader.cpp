@@ -48,9 +48,9 @@ struct OverlayFileReader::Impl {
         }
     }
     void shutdown() noexcept {
-        std::lock_guard shutdown_lock(shutdown_mutex);
+        std::scoped_lock shutdown_lock(shutdown_mutex);
         {
-            std::lock_guard lock(mutex); stopping = true;
+            std::scoped_lock lock(mutex); stopping = true;
             for (auto& request : pending) request.result.ticket->store(true);
         }
         changed.notify_all();
@@ -64,7 +64,7 @@ OverlayFileReader::OverlayFileReader(BeforeRead hook, std::size_t limit, std::si
 OverlayFileReader::~OverlayFileReader() { shutdown(); }
 OverlayFileReader::Ticket OverlayFileReader::submit(std::string job, std::uint64_t generation,
     std::filesystem::path path, std::optional<int> tail) {
-    std::lock_guard lock(impl_->mutex);
+    std::scoped_lock lock(impl_->mutex);
     if (impl_->stopping || impl_->pending.size() + impl_->active + impl_->completed.size() >= impl_->limit) return {};
     auto ticket = std::make_shared<std::atomic<bool>>(false);
     impl_->pending.push_back({{std::move(job), generation, ticket, {}, {}}, std::move(path), tail});
@@ -72,12 +72,12 @@ OverlayFileReader::Ticket OverlayFileReader::submit(std::string job, std::uint64
     return ticket;
 }
 std::vector<OverlayFileReader::Completion> OverlayFileReader::take_completed() {
-    std::lock_guard lock(impl_->mutex);
+    std::scoped_lock lock(impl_->mutex);
     std::vector<Completion> result; result.swap(impl_->completed); return result;
 }
 void OverlayFileReader::shutdown() noexcept { impl_->shutdown(); }
 Json OverlayFileReader::status() const {
-    std::lock_guard lock(impl_->mutex);
+    std::scoped_lock lock(impl_->mutex);
     return {{"limit", impl_->limit}, {"queued", impl_->pending.size()}, {"active", impl_->active},
         {"completed", impl_->completed.size()},
         {"outstanding", impl_->pending.size() + impl_->active + impl_->completed.size()}, {"stopping", impl_->stopping}};

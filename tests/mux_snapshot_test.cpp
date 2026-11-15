@@ -19,7 +19,7 @@ struct Fixture {
     TemporaryDirectory temporary;
     MuxState state;
     std::string client, session, pane;
-    MuxOptions options() {
+    [[nodiscard]] MuxOptions options() const {
         MuxOptions value; value.cwd = fs_string(temporary.path); value.socket = fs_string(temporary.path / "unused.sock"); value.child_endpoint = value.socket;
 #ifdef _WIN32
         auto shell = environment_value("COMSPEC"); value.shell = {shell.empty() ? "cmd.exe" : shell, "/D", "/Q"};
@@ -144,7 +144,7 @@ void metadata_contract() {
 void independent_frames() {
     Fixture f;
     const auto first = f.snapshot(0, Json::array({{{"id", f.pane}}}));
-    const auto metadata = first.at("revision"); auto frame = first.at("frames")[0];
+    const auto& metadata = first.at("revision"); auto frame = first.at("frames")[0];
     const auto first_frame = frame.at("revision");
     require(frame.at("full"), "initial frame complete");
     f.call("shellstead.input", {{"text", "echo SNAPSHOT_FRAME_CURSOR\r"}}, f.pane);

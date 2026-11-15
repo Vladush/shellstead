@@ -37,7 +37,7 @@ public:
     // immediately. This method returns a future and never waits under a caller's
     // model lock. Its result is a normal protocol success/failure envelope.
     std::shared_future<Json> flush();
-    Json status() const;
+    [[nodiscard]] Json status() const;
 
     // Stop accepting changes, interrupt backoff, and attempt remaining queued
     // operations once before joining. Destruction only cancels queued work and

@@ -25,44 +25,47 @@ public:
     TerminalItem& operator=(const TerminalItem&) = delete;
     TerminalItem(TerminalItem&&) = delete;
     TerminalItem& operator=(TerminalItem&&) = delete;
-    int fontSize() const { return fontSize_; }
+    [[nodiscard]] int fontSize() const { return fontSize_; }
     void setFontSize(int size);
-    Bridge* bridge() const { return bridge_; }
+    [[nodiscard]] Bridge* bridge() const { return bridge_; }
     void setBridge(Bridge*);
-    QString paneId() const { return paneId_; }
+    [[nodiscard]] QString paneId() const { return paneId_; }
     void setPaneId(const QString&);
-    bool viewOnly() const { return viewOnly_; }
+    [[nodiscard]] bool viewOnly() const { return viewOnly_; }
     void setViewOnly(bool value) { viewOnly_ = value; emit viewOnlyChanged(); }
-    QVariantMap frame() const { return frame_; }
-    QSize cellSize() const { return cellSize_; }
-    bool cursorOn() const { return cursorOn_; }
-    QPair<int,int> selection() const {
+    [[nodiscard]] QVariantMap frame() const { return frame_; }
+    [[nodiscard]] QSize cellSize() const { return cellSize_; }
+    [[nodiscard]] bool cursorOn() const { return cursorOn_; }
+    [[nodiscard]] QPair<int,int> selection() const {
         const int cols = frame_.value("cols").toInt();
         if (selectionStart_.x() < 0 || selectionStart_ == selectionEnd_) return {-1,-1};
         int first = selectionStart_.y() * cols + selectionStart_.x(), last = selectionEnd_.y() * cols + selectionEnd_.x();
         return first < last ? QPair<int,int>{first,last} : QPair<int,int>{last,first};
     }
-    AtlasStats atlasStats() const noexcept { return atlasStats_; }
+    [[nodiscard]] AtlasStats atlasStats() const noexcept { return atlasStats_; }
     void setAtlasStats(AtlasStats stats) noexcept { atlasStats_ = stats; }
     Q_INVOKABLE void copy();
     Q_INVOKABLE void paste();
-    Q_INVOKABLE QString visibleText() const;
+    Q_INVOKABLE void selectAllVisible();
+    Q_INVOKABLE [[nodiscard]] QString visibleText() const;
 signals:
     void fontSizeChanged();
     void bridgeChanged();
     void paneIdChanged();
     void viewOnlyChanged();
     void activated();
+    void contextMenuRequested(qreal x, qreal y);
 protected:
     QQuickRhiItemRenderer* createRenderer() override;
     void geometryChange(const QRectF&, const QRectF&) override;
     void keyPressEvent(QKeyEvent*) override;
     void keyReleaseEvent(QKeyEvent*) override;
     void inputMethodEvent(QInputMethodEvent*) override;
-    QVariant inputMethodQuery(Qt::InputMethodQuery) const override;
+    [[nodiscard]] QVariant inputMethodQuery(Qt::InputMethodQuery) const override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
     void mouseReleaseEvent(QMouseEvent*) override;
+    void mouseDoubleClickEvent(QMouseEvent*) override;
     void wheelEvent(QWheelEvent*) override;
 private:
     void receive(const QString&, const QVariantMap&);

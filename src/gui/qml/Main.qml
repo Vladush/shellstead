@@ -825,6 +825,13 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: controller.command("session.new", {}) }
     Shortcut { sequence: "Ctrl+Shift+P"; onActivated: if (controller.selectedSession.id) app.addSwarmPanel() }
     Shortcut { sequence: "Ctrl+Shift+D"; onActivated: controller.command("session.split", {mode: "toggle", axis: "vertical"}) }
+    Shortcut { sequence: "Ctrl+Shift+E"; onActivated: controller.command("session.split", {mode: "toggle", axis: "horizontal"}) }
+    Shortcut { sequence: "Ctrl+Shift+O"; onActivated: controller.command("session.focus", {pane: "other"}) }
+    Shortcut { sequence: "Ctrl+Shift+M"; onActivated: app.setDashboardVisible(!app.dashboardVisible) }
+    Shortcut { sequence: "Ctrl++"; onActivated: controller.command("font.inc", {}) }
+    Shortcut { sequence: "Ctrl+="; onActivated: controller.command("font.inc", {}) }
+    Shortcut { sequence: "Ctrl+-"; onActivated: controller.command("font.dec", {}) }
+    Shortcut { sequence: "Ctrl+0"; onActivated: controller.command("font.reset", {}) }
     Shortcut { sequence: "Ctrl+Shift+Q"; onActivated: controller.quit() }
     header: ToolBar {
         background: Rectangle { color: app.chromeColor; border.color: app.borderColor }
@@ -2121,19 +2128,63 @@ ApplicationWindow {
         property var job: controller.dialogs.length ? controller.dialogs[0] : null
         property var config: job ? job.args : ({})
         property string shownJob: ""
+        property int selectedIndex: 0
+        readonly property var filteredItems: {
+            if (!prompt.job || prompt.job.kind !== "pick") return []
+            const items = prompt.config.items || []
+            const needle = query.text.toLowerCase()
+            const out = []
+            for (let k = 0; k < items.length; ++k) {
+                const item = items[k]
+                const hay = (item.label || "").toLowerCase()
+                let j = 0
+                for (let i = 0; i < hay.length && j < needle.length; ++i) if (hay[i] === needle[j]) ++j
+                if (j === needle.length) out.push(item)
+            }
+            return out
+        }
         title: job && job.kind === "pick" ? (config.prompt || "Choose an item") : (config.title || "Question")
         onJobChanged: {
             if (job && job.id !== shownJob) {
-                shownJob = job.id; query.text = job.args.query || ""; input.text = job.args.value || ""; open()
+                shownJob = job.id; selectedIndex = 0; query.text = job.args.query || ""; input.text = job.args.value || ""; open()
                 if (job.kind === "pick") query.forceActiveFocus(); else if (job.args.input) input.forceActiveFocus(); else prompt.forceActiveFocus()
-            } else if (!job) { shownJob = ""; close() }
+            } else if (!job) { shownJob = ""; selectedIndex = 0; close() }
         }
         onRejected: if (job) controller.answer(job.id, "", "", true)
         contentItem: ColumnLayout {
             id: promptLayout
             spacing: 14
             Label { visible: !!prompt.config.message; text: prompt.config.message || ""; wrapMode: Text.Wrap; Layout.fillWidth: true }
-            TextField { id: query; objectName: "remoteQuery"; visible: prompt.job && prompt.job.kind === "pick"; placeholderText: "Filter choices…"; Layout.fillWidth: true }
+            TextField {
+                id: query; objectName: "remoteQuery"; visible: prompt.job && prompt.job.kind === "pick"; placeholderText: "Filter choices…"; Layout.fillWidth: true
+                onTextChanged: prompt.selectedIndex = 0
+                Keys.onUpPressed: event => {
+                    if (prompt.filteredItems.length > 0) prompt.selectedIndex = Math.max(0, prompt.selectedIndex - 1)
+                    event.accepted = true
+                }
+                Keys.onDownPressed: event => {
+                    if (prompt.filteredItems.length > 0) prompt.selectedIndex = Math.min(prompt.filteredItems.length - 1, prompt.selectedIndex + 1)
+                    event.accepted = true
+                }
+                Keys.onReturnPressed: event => {
+                    if (prompt.filteredItems.length > 0 && prompt.selectedIndex >= 0 && prompt.selectedIndex < prompt.filteredItems.length) {
+                        controller.answer(prompt.job.id, prompt.filteredItems[prompt.selectedIndex].id, "")
+                        event.accepted = true
+                    } else if (prompt.config.allowCustom && query.text.length > 0) {
+                        controller.answer(prompt.job.id, "", query.text)
+                        event.accepted = true
+                    }
+                }
+                Keys.onEnterPressed: event => {
+                    if (prompt.filteredItems.length > 0 && prompt.selectedIndex >= 0 && prompt.selectedIndex < prompt.filteredItems.length) {
+                        controller.answer(prompt.job.id, prompt.filteredItems[prompt.selectedIndex].id, "")
+                        event.accepted = true
+                    } else if (prompt.config.allowCustom && query.text.length > 0) {
+                        controller.answer(prompt.job.id, "", query.text)
+                        event.accepted = true
+                    }
+                }
+            }
             ScrollView {
                 id: pickScroll
                 visible: prompt.job && prompt.job.kind === "pick"
@@ -2160,6 +2211,7 @@ ApplicationWindow {
                             }
                             height: visible ? implicitHeight : 0
                             objectName: "pick-" + modelData.id
+                            highlighted: prompt.selectedIndex >= 0 && prompt.selectedIndex < prompt.filteredItems.length && prompt.filteredItems[prompt.selectedIndex].id === modelData.id
                             text: modelData.label + (modelData.subtitle ? "  ·  " + modelData.subtitle : "")
                             onClicked: controller.answer(prompt.job.id, modelData.id, "")
                         }
@@ -2169,7 +2221,18 @@ ApplicationWindow {
             ScrollView {
                 visible: !!prompt.config.input; Layout.fillWidth: true; Layout.preferredHeight: prompt.config.input === "multiline" ? 140 : 55
                 implicitHeight: visible ? (prompt.config.input === "multiline" ? 140 : 55) : 0
-                TextArea { id: input; objectName: "remoteInput"; placeholderText: prompt.config.placeholder || ""; wrapMode: TextEdit.Wrap }
+                TextArea {
+                    id: input; objectName: "remoteInput"; placeholderText: prompt.config.placeholder || ""; wrapMode: TextEdit.Wrap
+                    Keys.onPressed: event => {
+                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier) && prompt.config.input !== "multiline") {
+                            const buttons = prompt.config.buttons || []
+                            if (prompt.job && prompt.job.kind === "ask" && buttons.length > 0) {
+                                controller.answer(prompt.job.id, buttons[0].id, input.text)
+                                event.accepted = true
+                            }
+                        }
+                    }
+                }
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
@@ -2188,7 +2251,7 @@ ApplicationWindow {
         visible: controller.quickVisible
         onVisibleChanged: if (visible) { requestActivate(); quickTerminal.forceActiveFocus() }
         onClosing: function(close) { close.accepted = false; controller.command("quick", {mode: "off"}) }
-        TerminalSurface { id: quickTerminal; anchors.fill: parent; anchors.margins: 8; bridge: controller; paneId: controller.quickVisible ? controller.quickPane : "" }
+        TerminalSurface { id: quickTerminal; anchors.fill: parent; anchors.margins: 8; fontSize: (controller.ui && controller.ui.fontSize) ? controller.ui.fontSize : 14; bridge: controller; paneId: controller.quickVisible ? controller.quickPane : "" }
         Shortcut { sequence: "Ctrl+`"; onActivated: controller.toggleQuick() }
     }
 }

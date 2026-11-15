@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QTimer>
 #include <QVariantMap>
+#include <cstdint>
 
 struct PortalBinding {
     QString id;
@@ -30,7 +31,7 @@ public:
     PortalShortcut(PortalShortcut&&) = delete;
     PortalShortcut& operator=(PortalShortcut&&) = delete;
     void start();
-    bool registered() const { return registered_; }
+    [[nodiscard]] bool registered() const { return registered_; }
 signals:
     void activated(const QString& activationToken);
     void registrationChanged(bool registered);
@@ -42,7 +43,7 @@ private slots:
     void shortcutsChanged(const QDBusObjectPath&, const PortalBindings&);
     void sessionClosed(const QVariantMap&, const QDBusMessage&);
 private:
-    enum class Phase { Idle, Registering, Creating, Binding, Ready, Failed };
+    enum class Phase : std::uint8_t { Idle, Registering, Creating, Binding, Ready, Failed };
     void registerHost();
     void createSession();
     void request(const QString& method, QVariantList arguments, QVariantMap options);

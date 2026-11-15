@@ -5,7 +5,7 @@
 #include <string>
 
 namespace shellstead {
-inline constexpr std::size_t overlay_text_limit = 1024 * 1024;
+inline constexpr std::size_t overlay_text_limit = 1024UZ * 1024UZ;
 
 // Read a regular file's final 1 MiB, inspecting at most three preceding bytes
 // to recognize a code point cut by truncation. Reads stop at the captured file

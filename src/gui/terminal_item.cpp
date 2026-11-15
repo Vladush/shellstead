@@ -8,9 +8,26 @@
 #include <QWheelEvent>
 #include <QFontDatabase>
 #include <QFontMetrics>
+#include <QVector>
+#include <utility>
+
+namespace {
+constexpr std::uint32_t defaultFgColor = 0xE4E9F2U;
+constexpr std::uint32_t defaultBgColor = 0x10151EU;
+
+std::pair<std::uint32_t, std::uint32_t> frameDefaults(const QVariantMap& frame) {
+    bool okFg = false;
+    const std::uint32_t fg = frame.value(QStringLiteral("defaultFg")).toUInt(&okFg);
+    bool okBg = false;
+    const std::uint32_t bg = frame.value(QStringLiteral("defaultBg")).toUInt(&okBg);
+    return {okFg ? fg : defaultFgColor, okBg ? bg : defaultBgColor};
+}
+} // namespace
 
 TerminalItem::TerminalItem(QQuickItem* parent) : QQuickRhiItem(parent) {
-    setFlag(ItemAcceptsInputMethod); setAcceptedMouseButtons(Qt::LeftButton); setActiveFocusOnTab(true);
+    setFlag(ItemAcceptsInputMethod);
+    setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton | Qt::RightButton);
+    setActiveFocusOnTab(true);
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont); font.setPixelSize(14);
     QFontMetrics metrics(font); cellSize_ = {metrics.horizontalAdvance('M'), metrics.height() + 2};
     resizeTimer_.setSingleShot(true); resizeTimer_.setInterval(40);
@@ -151,27 +168,88 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const {
 }
 void TerminalItem::mousePressEvent(QMouseEvent* event) {
     if (!viewOnly_) { forceActiveFocus(); emit activated(); }
-    selectionStart_ = selectionEnd_ = {int(event->position().x()) / cellSize_.width(), int(event->position().y()) / cellSize_.height()};
-    update(); event->accept();
+    if (event->button() == Qt::RightButton) {
+        emit contextMenuRequested(event->position().x(), event->position().y());
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::MiddleButton) {
+        if (bridge_ && !viewOnly_) {
+            const auto* clipboard = QGuiApplication::clipboard();
+            QString text = clipboard->supportsSelection() ? clipboard->text(QClipboard::Selection) : QString{};
+            if (text.isEmpty()) text = clipboard->text(QClipboard::Clipboard);
+            if (!text.isEmpty()) bridge_->command("shellstead.paste", {{"text", text}}, paneId_);
+        }
+        event->accept();
+        return;
+    }
+    if (cellSize_.width() > 0 && cellSize_.height() > 0) {
+        selectionStart_ = selectionEnd_ = {int(event->position().x()) / cellSize_.width(),
+                                           int(event->position().y()) / cellSize_.height()};
+        update();
+    }
+    event->accept();
 }
-void TerminalItem::mouseMoveEvent(QMouseEvent* event) { selectionEnd_ = {int(event->position().x()) / cellSize_.width(), int(event->position().y()) / cellSize_.height()}; update(); event->accept(); }
+void TerminalItem::mouseMoveEvent(QMouseEvent* event) {
+    if ((event->buttons() & Qt::LeftButton) && cellSize_.width() > 0 && cellSize_.height() > 0) {
+        selectionEnd_ = {int(event->position().x()) / cellSize_.width(),
+                         int(event->position().y()) / cellSize_.height()};
+        update();
+    }
+    event->accept();
+}
 void TerminalItem::mouseReleaseEvent(QMouseEvent* event) { event->accept(); }
+void TerminalItem::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton || cellSize_.width() < 1 || cellSize_.height() < 1) {
+        event->accept();
+        return;
+    }
+    const int cols = frame_.value(QStringLiteral("cols")).toInt();
+    const auto lines = frame_.value(QStringLiteral("lines")).toList();
+    const int y = int(event->position().y()) / cellSize_.height();
+    if (cols < 1 || y < 0 || std::cmp_greater_equal(y, lines.size())) {
+        event->accept();
+        return;
+    }
+    QVector<QChar> chars(cols, QLatin1Char(' '));
+    const auto [defaultFg, defaultBg] = frameDefaults(frame_);
+    shellstead::gui::visitFrameRow(
+        lines[y].toMap(), cols, defaultFg, defaultBg,
+        [&](const shellstead::gui::RowTextCell& cell) {
+            if (cell.asciiRun) {
+                for (int i = 0; i < cell.span && std::cmp_less(i, cell.text.size()) && cell.col + i < cols; ++i) {
+                    if (cell.col + i >= 0) chars[cell.col + i] = cell.text.at(i);
+                }
+                return;
+            }
+            if (cell.wide != 2 && cell.col >= 0 && cell.col < cols && !cell.text.isEmpty())
+                chars[cell.col] = cell.text.at(0);
+        },
+        [&](int startCol, int count, const QString& cellText, std::uint32_t, std::uint32_t, int, int wide) {
+            if (wide == 2 || cellText.isEmpty()) return;
+            const QChar ch = cellText.at(0);
+            for (int i = qMax(0, startCol); i < qMin(cols, startCol + count); ++i) chars[i] = ch;
+        });
+    const auto isWordChar = [](QChar ch) {
+        return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('-') ||
+               ch == QLatin1Char('.') || ch == QLatin1Char('/');
+    };
+    const int x = qBound(0, int(event->position().x()) / cellSize_.width(), cols - 1);
+    int startCol = x;
+    int endCol = x;
+    if (isWordChar(chars[x])) {
+        while (startCol > 0 && isWordChar(chars[startCol - 1])) --startCol;
+        while (endCol + 1 < cols && isWordChar(chars[endCol + 1])) ++endCol;
+    }
+    selectionStart_ = {startCol, y};
+    selectionEnd_ = {endCol, y};
+    update();
+    event->accept();
+}
 void TerminalItem::wheelEvent(QWheelEvent* event) {
     if (bridge_ && !viewOnly_) bridge_->command("shellstead.scroll", {{"rows", -event->angleDelta().y() / 40}}, paneId_);
     event->accept();
 }
-namespace {
-constexpr std::uint32_t defaultFgColor = 0xE4E9F2U;
-constexpr std::uint32_t defaultBgColor = 0x10151EU;
-
-std::pair<std::uint32_t, std::uint32_t> frameDefaults(const QVariantMap& frame) {
-    bool okFg = false;
-    const std::uint32_t fg = frame.value(QStringLiteral("defaultFg")).toUInt(&okFg);
-    bool okBg = false;
-    const std::uint32_t bg = frame.value(QStringLiteral("defaultBg")).toUInt(&okBg);
-    return {okFg ? fg : defaultFgColor, okBg ? bg : defaultBgColor};
-}
-} // namespace
 
 QString TerminalItem::visibleText() const {
     const int cols = frame_.value(QStringLiteral("cols")).toInt();
@@ -237,3 +315,11 @@ void TerminalItem::copy() {
     QGuiApplication::clipboard()->setText(text);
 }
 void TerminalItem::paste() { if (bridge_ && !viewOnly_) bridge_->command("shellstead.paste", {{"text", QGuiApplication::clipboard()->text()}}, paneId_); }
+void TerminalItem::selectAllVisible() {
+    const int cols = frame_.value(QStringLiteral("cols")).toInt();
+    const int rows = frame_.value(QStringLiteral("rows")).toInt();
+    if (cols < 1 || rows < 1) return;
+    selectionStart_ = {0, 0};
+    selectionEnd_ = {cols - 1, rows - 1};
+    update();
+}

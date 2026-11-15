@@ -39,7 +39,7 @@ inline bool schema_pattern_matches(std::string_view text, std::string_view patte
 
     std::regex compiled;
     {
-        std::lock_guard<std::mutex> lock(cache_mutex);
+        std::scoped_lock lock(cache_mutex);
         auto it = std::find_if(regex_cache.begin(), regex_cache.end(), [&](const auto& pair) {
             return pair.first == pattern;
         });
@@ -152,7 +152,7 @@ inline ValidationResult validate_request(const Json& request) {
     }
     for (const auto& group : spec.value("together", Json::array())) {
         int count = 0; for (const auto& key : group) count += args.contains(key.get<std::string>());
-        if (count != 0 && count != static_cast<int>(group.size())) return invalid(group[0].get<std::string>());
+        if (count != 0 && std::cmp_not_equal(count, group.size())) return invalid(group[0].get<std::string>());
     }
     for (const auto& group : spec.value("exactlyOne", Json::array())) {
         int count = 0; for (const auto& key : group) count += args.contains(key.get<std::string>());

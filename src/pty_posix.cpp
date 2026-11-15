@@ -15,6 +15,7 @@
 #include <span>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -26,12 +27,11 @@
 #else
 #include <pty.h>
 #include <sys/syscall.h>
-extern char** environ; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 #endif
 
 namespace shellstead {
 namespace {
-std::runtime_error os_error(const char* what) { return std::runtime_error(std::string(what) + ": " + std::strerror(errno)); }
+std::runtime_error os_error(const char* what) { return std::runtime_error(std::string(what) + ": " + std::system_category().message(errno)); }
 std::string_view cstr_view(std::span<const char> buffer) {
     const auto nul = std::ranges::find(buffer, '\0');
     return {buffer.data(), static_cast<std::size_t>(std::distance(buffer.begin(), nul))};
@@ -120,12 +120,12 @@ void signal_owned(const OwnedProcess& process, pid_t sid, int signal) {
 #if defined(__linux__) && defined(SYS_pidfd_open) && defined(SYS_pidfd_send_signal)
     // A pidfd targets the original process even if its numeric PID is reused
     // between this identity check and delivery. Never fall back after ESRCH.
-    const int handle = static_cast<int>(::syscall(SYS_pidfd_open, process.pid, 0)); // NOLINT(cppcoreguidelines-pro-type-vararg)
-    if (handle >= 0) {
+    const UniqueFd handle(static_cast<int>(::syscall(SYS_pidfd_open, process.pid, 0))); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (handle) {
         std::uint64_t birth = 0;
         if (process_identity(process.pid, sid, birth) && birth == process.birth)
-            ::syscall(SYS_pidfd_send_signal, handle, signal, nullptr, 0); // NOLINT(cppcoreguidelines-pro-type-vararg)
-        ::close(handle); return;
+            ::syscall(SYS_pidfd_send_signal, handle.get(), signal, nullptr, 0); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        return;
     }
     if (errno != ENOSYS && errno != EINVAL) return;
 #endif
@@ -172,23 +172,25 @@ public:
         envp.push_back(nullptr);
         for (auto& s : child_argv) argv.push_back(s.data());
         argv.push_back(nullptr);
-        std::array<int, 2> errors{-1, -1};
+        std::array<int, 2> raw_errors{-1, -1};
         static std::mutex spawn_fork_mutex;
         std::unique_lock fork_lock(spawn_fork_mutex);
 #if defined(__linux__) && defined(O_CLOEXEC)
-        if (::pipe2(errors.data(), O_CLOEXEC) < 0) throw os_error("pipe2");
+        if (::pipe2(raw_errors.data(), O_CLOEXEC) < 0) throw os_error("pipe2");
 #else
-        if (::pipe(errors.data()) < 0) throw os_error("pipe");
-        for (int fd : errors) set_cloexec(fd);
+        if (::pipe(raw_errors.data()) < 0) throw os_error("pipe");
+        for (int fd : raw_errors) set_cloexec(fd);
 #endif
+        UniqueFd read_err(raw_errors[0]);
+        UniqueFd write_err(raw_errors[1]);
         winsize size{options.rows, options.cols, 0, 0};
         const char* cwd = options.cwd.c_str();
         const char* exe = executable.c_str();
         auto child = ::forkpty(&fd_, nullptr, nullptr, &size);
         if (child == 0) {
-            ::close(errors[0]);
+            ::close(read_err.get());
 #if defined(__linux__) && defined(CLOSE_RANGE_CLOEXEC)
-            // Mark any inherited third-party descriptors close-on-exec without touching errors[1] before execve.
+            // Mark any inherited third-party descriptors close-on-exec without touching write_err before execve.
             (void)::close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);
 #endif
             sigset_t mask; ::sigemptyset(&mask); ::sigprocmask(SIG_SETMASK, &mask, nullptr);
@@ -197,27 +199,27 @@ public:
             if (::chdir(cwd) == 0) ::execve(exe, argv.data(), envp.data());
             int saved = errno;
             // <= PIPE_BUF, so the error fits in one atomic write.
-            while (::write(errors[1], &saved, sizeof(saved)) < 0 && errno == EINTR) {}
+            while (::write(write_err.get(), &saved, sizeof(saved)) < 0 && errno == EINTR) {}
             ::_exit(127);
         }
-        ::close(errors[1]);
-        if (child < 0) { ::close(errors[0]); throw os_error("forkpty"); }
+        write_err.reset();
+        if (child < 0) throw os_error("forkpty");
         set_cloexec(fd_);
         set_nonblocking_fd(fd_);
         fork_lock.unlock();
         pid_ = child;
         int child_error = 0; ssize_t n = 0;
         for (;;) {
-            n = ::read(errors[0], &child_error, sizeof(child_error));
+            n = ::read(read_err.get(), &child_error, sizeof(child_error));
             if (n >= 0 || errno != EINTR) break;
         }
-        ::close(errors[0]);
+        read_err.reset();
         if (n != 0) {
             ::close(fd_); fd_ = -1;
             if (n < 0) ::kill(-pid_, SIGKILL);
             while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
             pid_ = -1;
-            throw std::runtime_error("PTY child startup failed: " + std::string(std::strerror(child_error)));
+            throw std::runtime_error("PTY child startup failed: " + std::system_category().message(child_error));
         }
         stopping_ = false; input_cancelled_ = false;
         reader_ = std::jthread([this, output = std::move(output)] {

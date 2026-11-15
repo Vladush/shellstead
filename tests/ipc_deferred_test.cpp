@@ -67,7 +67,7 @@ struct Connection {
     Connection(Connection&&) = delete;
     Connection& operator=(Connection&&) = delete;
     void close() { if (fd != invalid_socket) { close_test_socket(fd); fd = invalid_socket; } }
-    bool readable() const {
+    [[nodiscard]] bool readable() const {
 #ifdef _WIN32
         WSAPOLLFD p{fd, POLLIN, 0}; const auto ready = WSAPoll(&p, 1, 0);
 #else
@@ -120,7 +120,7 @@ int main() {
             auto record = std::make_shared<Completion>();
             auto future = record->promise.get_future().share();
             {
-                std::lock_guard guard(records_mutex);
+                std::scoped_lock guard(records_mutex);
                 records.emplace(request.at("id").get<int>(), record);
             }
             return ControlReply(std::move(future), [&, record] {
@@ -138,7 +138,7 @@ int main() {
                 Json{{"cmd", id % 2 ? "session.wait" : "overlay.wait"}, {"id", id}, {"token", token}}, slow);
         };
         auto record = [&](int id) {
-            std::lock_guard guard(records_mutex);
+            std::scoped_lock guard(records_mutex);
             auto found = records.find(id);
             return found == records.end() ? std::shared_ptr<Completion>{} : found->second;
         };
@@ -174,7 +174,7 @@ int main() {
         auto slow = connect(100, true);
         auto fast = connect(101);
         eventually([&] { return server.deferred_requests() == 2; }, "admit slow and fast readers");
-        record(100)->promise.set_value(success({{"text", std::string(16 * 1024 * 1024, 'x')}}));
+        record(100)->promise.set_value(success({{"text", std::string(16UZ * 1024UZ * 1024UZ, 'x')}}));
         eventually([&] { return slow->readable(); }, "slow response started writing");
         const auto completion_start = std::chrono::steady_clock::now();
         record(101)->promise.set_value(success({{"fast", true}}));
@@ -201,7 +201,7 @@ int main() {
         for (int id = 300; id < 315; ++id) waiting.push_back(connect(id));
         auto stop_slow = connect(315, true);
         eventually([&] { return server.deferred_requests() == 16; }, "pending waits before stop");
-        record(315)->promise.set_value(success({{"text", std::string(16 * 1024 * 1024, 'x')}}));
+        record(315)->promise.set_value(success({{"text", std::string(16UZ * 1024UZ * 1024UZ, 'x')}}));
         eventually([&] { return stop_slow->readable(); }, "slow response before stop");
         const auto stop_start = std::chrono::steady_clock::now();
         server.stop(); server.stop();

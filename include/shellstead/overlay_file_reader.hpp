@@ -30,9 +30,9 @@ public:
     // abandoned: cancelled active requests still occupy capacity until drained.
     Ticket submit(std::string job, std::uint64_t generation,
                   std::filesystem::path path, std::optional<int> tail);
-    std::vector<Completion> take_completed();
+    [[nodiscard]] std::vector<Completion> take_completed();
     void shutdown() noexcept;
-    Json status() const;
+    [[nodiscard]] Json status() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
