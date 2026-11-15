@@ -197,15 +197,15 @@ flowchart TD
 - The token is 32 random bytes encoded as hex and recreated on daemon launch. TCP is plaintext loopback, not TLS or a remote-access service.
 - Read access to the token grants broad terminal control. Hook environment IDs and GUI viewer leases route requests; they are not per-pane authorization boundaries.
 - All clients under the same user remain in the same trust domain. Hardening, sustained hostile-frame testing and native ACL checks are open validation work.
-- Optional WebEngine overlays have no JavaScript bridge to daemon control. Local file access, file dialogs, clipboard access and new-window requests are denied. Native image/text overlay paths are read only when supplied by an authenticated local control request.
+- Optional WebEngine overlays (loaded at startup via the optional shellstead-webengine plugin) have no JavaScript bridge to daemon control. Local file access, file dialogs, clipboard access and new-window requests are denied. Native image/text overlay paths are read only when supplied by an authenticated local control request.
 
-**Source:** [src/platform.cpp](../../src/platform.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/windows_util.hpp](../../src/windows_util.hpp), [hooks/emit.py](../../hooks/emit.py), [README.md](../../README.md), [src/gui/qml/WebOverlay.qml](../../src/gui/qml/WebOverlay.qml), [src/mux.cpp](../../src/mux.cpp)
+**Source:** [src/platform.cpp](../../src/platform.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/windows_util.hpp](../../src/windows_util.hpp), [hooks/emit.py](../../hooks/emit.py), [README.md](../../README.md), [src/gui/qml/WebOverlay.qml](../../src/gui/qml/WebOverlay.qml), [src/gui/webengine_module.cpp](../../src/gui/webengine_module.cpp), [src/mux.cpp](../../src/mux.cpp)
 
 ## 28. Build targets and dependencies
 
 **Build architecture**
 
-CMake builds two core libraries, the mux library and four executables. Only the GUI and GUI test driver link Qt.
+CMake builds two core libraries, the mux library, four executables, and an optional standalone WebEngine startup plugin. Only the GUI and GUI test driver link Qt; Chromium/WebEngine is never linked into the base GUI binary.
 
 [Editable Mermaid](diagrams/28-build-graph.mmd) · [Rendered SVG](rendered/28-build-graph.svg)
 
@@ -226,7 +226,7 @@ flowchart TD
     generator --> schema["Compiled registry and strict validation"]
     schema --> mux
     schema --> ctl
-    webengine["Optional Qt WebEngine Quick"] -.-> gui
+    webengine["shellstead-webengine | optional startup plugin"] -.->|"Loaded at startup if installed; distro Qt WebEngine at runtime"| gui
     json --> control
     json --> pty
     ghostty --> pty
@@ -246,9 +246,10 @@ flowchart TD
 
 - Ghostty, nlohmann/json and CLI11 are fetched at immutable commit pins; the archive does not vendor their source or the Qt SDK.
 - The project uses nlohmann/json and CLI11, not the handoff's glaze starter. Real Ghostty headers replace the invented starter C ABI.
+- Optional HTML/URL overlay support builds as a separate startup-loaded Qt plugin module (shellstead-webengine.so + WebOverlay.qml) packaged into shellstead-webengine on Linux, keeping the base shellstead binary and package Chromium-free.
 - The optional documentation toolchain is separate from the terminal build.
 
-**Source:** [CMakeLists.txt](../../CMakeLists.txt), [docs/dependencies.md](../../docs/dependencies.md), [protocol/commands.json](../../protocol/commands.json), [scripts/generate_schema.py](../../scripts/generate_schema.py), [src/mcp_server.cpp](../../src/mcp_server.cpp), [src/cli_registry.cpp](../../src/cli_registry.cpp)
+**Source:** [CMakeLists.txt](../../CMakeLists.txt), [docs/dependencies.md](../../docs/dependencies.md), [protocol/commands.json](../../protocol/commands.json), [scripts/generate_schema.py](../../scripts/generate_schema.py), [src/mcp_server.cpp](../../src/mcp_server.cpp), [src/cli_registry.cpp](../../src/cli_registry.cpp), [src/gui/webengine_plugin.hpp](../../src/gui/webengine_plugin.hpp), [src/gui/webengine_plugin.cpp](../../src/gui/webengine_plugin.cpp), [src/gui/webengine_module.cpp](../../src/gui/webengine_module.cpp)
 
 ## 29. Validation coverage and pending gates
 

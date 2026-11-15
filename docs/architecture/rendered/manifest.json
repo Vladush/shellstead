@@ -36,22 +36,22 @@
     {
       "id": "07-model-classes",
       "source_config_sha256": "a1df58eb4b92c8d4e18e20831786b7e45c1e10c51f415b156be986effdb0febf",
-      "svg_sha256": "3af32b6b1155cd2a6fc31bfabcb9e31abf16001b4616c71976825194220a93e1"
+      "svg_sha256": "ceb85bba039454de7035e65531b266ad0e4bad26325487b8b46ae30ab33a0689"
     },
     {
       "id": "08-control-classes",
       "source_config_sha256": "87712680e2139eca73dd3a7b562fd6cecde4a2a015267ad6fe4189b48f0fcc5d",
-      "svg_sha256": "e9a40cc33768e7123787e2156b1359af7dc8bc0a92398c2f1504fbde08e23f7d"
+      "svg_sha256": "d068584520d6abff1b562fb14dbd9d6ebaad19b8f52aa8f80f815273ab568e07"
     },
     {
       "id": "09-pty-classes",
       "source_config_sha256": "42ea1f66246ac76964a8ad156a0d6edb635b1074a5884d290bef18387b3a48fe",
-      "svg_sha256": "17d72443d9c7e483fee1a7b638ede457b3399c0a376a7d1ed1fcb6be84062aaf"
+      "svg_sha256": "9ba6fe491244cbeafa381e0bf6a2d870baa09510ba3a8ac34f26548af0641453"
     },
     {
       "id": "10-gui-classes",
       "source_config_sha256": "d90a1eb23bb32e6dc92fe9dbd739a9fee5a187a2f97677e67abb044206329255",
-      "svg_sha256": "3121902943a7f22854fe913e7f7f315124cd7af873efa41f51c658625cd63f77"
+      "svg_sha256": "6ed46b8a881a248a0c37fa0db422c6b1b8b7a5b9064a74b7c761794191f2f0e8"
     },
     {
       "id": "11-linux-deployment",
@@ -91,7 +91,7 @@
     {
       "id": "18-overlay-lifecycle",
       "source_config_sha256": "192d37a6cbeee516d477eca62ad496bbe21452223b0265e438a0a221231336ea",
-      "svg_sha256": "670291b6bad8da24ba17dd74139a0bad8fa7bd5688d42f41b5305d9cd684db41"
+      "svg_sha256": "11831ef021204bb27342744b83f4694f45e7a5713d5a74921115d7842e71245a"
     },
     {
       "id": "19-event-polling",
@@ -140,8 +140,8 @@
     },
     {
       "id": "28-build-graph",
-      "source_config_sha256": "4d9beaa8f394d263ed5cdfc11e00c24cc4e3bb636c7decada50235f5c8c60108",
-      "svg_sha256": "4612efd99e0f3f76c54a4436156fdd5585e8c87a09b0b4d0e30599ba7a458148"
+      "source_config_sha256": "d8b8a89ce136960365fd26c0055f668ccbb079f392790c3208b135ae7daab33d",
+      "svg_sha256": "ecfcde97e85593b461075ff11a5ba2f6031ab2a13befef5c729a0c26e6c94225"
     },
     {
       "id": "29-validation-topology",
@@ -151,7 +151,7 @@
     {
       "id": "30-layout-schema",
       "source_config_sha256": "5fd4351e1a305eaaab691102acbe9d500cd5a5e1ec2e135d0a8282ab7f969c68",
-      "svg_sha256": "56e62768c95ee7aea660ea9f4e69f20d9d1e65a9ec8d8e2f906a6fa2b89e3b1b"
+      "svg_sha256": "0b69034d8578ad422b20b25628a74db4ccd1bf7a62077fce28c9cdea7abcba25"
     },
     {
       "id": "31-daemon-shutdown",

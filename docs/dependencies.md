@@ -14,8 +14,14 @@ script uses those exact package hashes and their original archive sources. It do
 not replace or patch any third-party source. Distribution of built binaries should
 carry the applicable dependency notices, including those of transitive libraries.
 
-Qt 6.8+ is an externally supplied SDK; Linux was built with Qt 6.8.3. The GUI uses
-Qt Core, Gui, Quick, QuickControls2, ShaderTools, DBus on Linux, and private Gui/QRhi headers, plus
-Qt Test for the optional driver. Qt is not vendored. Retain the SDK/module license
-notices when distributing binaries. Qt private API compatibility is limited across
-minor versions: rebuild and retest with the selected SDK.
+Qt 6.8+ is an externally supplied SDK; Linux builds target either an official Qt SDK
+(6.8.3+) or matching distribution Qt development packages (tested with 6.10.2). The GUI
+uses Qt Core, Gui, Quick, QuickControls2, ShaderTools, DBus on Linux, and private
+Gui/QRhi headers, plus Qt Test for the optional driver. Optional HTML/URL overlay
+support (`shellstead-webengine`) builds as a separate startup-loaded Qt plugin module
+(`src/gui/webengine_module.cpp`) that initializes `QtWebEngineQuick` directly if WebEngine
+development headers are present or resolves `libQt6WebEngineQuick.so.6` via `QLibrary` and
+the `QtWebEngine` QML modules at runtime, keeping Chromium outside `shellstead` itself.
+Qt is not vendored. Retain the SDK/module license notices when distributing binaries.
+Qt private API compatibility is limited across minor versions: rebuild and retest with
+the selected SDK.

@@ -2866,6 +2866,10 @@ Mutates state: true.
       "type": "string",
       "maxLength": 64,
       "description": "Native GUI platform, used for window positioning capability checks"
+    },
+    "webengine": {
+      "type": "boolean",
+      "description": "Whether the attached GUI initialized the optional WebEngine overlay plugin"
     }
   },
   "result": {

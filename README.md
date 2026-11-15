@@ -19,18 +19,23 @@ Native Windows/macOS runtime verification and release hardening remain open.
 
 ## Kubuntu desktop package
 
-The local amd64 package **shellstead_0.5.0-9_amd64.deb** includes the application-menu
-entry, icon, AppStream metadata and its matching private Qt runtime, with Wayland
-and X11 plugins. Open the downloaded package with Discover or install it with:
+The local amd64 base package **shellstead_0.5.0-10_amd64.deb** includes the
+application-menu entry, icon, AppStream metadata and Wayland/X11 configuration without
+Chromium or Qt WebEngine (`Suggests: shellstead-webengine (= 0.5.0-10)`). To enable
+optional HTML and HTTP/HTTPS overlays, install
+**shellstead-webengine_0.5.0-10_amd64.deb** alongside it; that add-on contains only the
+startup plugin and `WebOverlay.qml` and depends on Kubuntu's distribution Qt WebEngine
+packages:
 
 ```sh
-sudo apt install ./shellstead_0.5.0-9_amd64.deb
+sudo apt install ./shellstead_0.5.0-10_amd64.deb
+# Optional HTML/URL overlay add-on:
+sudo apt install ./shellstead_0.5.0-10_amd64.deb ./shellstead-webengine_0.5.0-10_amd64.deb
 ```
 
 Then search the application menu for **Shellstead**. See [Linux installation](docs/installation-linux.md)
-for state locations, upgrades, removal and package reproduction. The package was
-launch-tested in the available Debian runner; the user's Kubuntu machine was not
-connected, so installation and native Plasma validation have not been performed.
+and [validation](docs/validation.md) for state locations, upgrades, removal, plugin
+overrides, and package reproduction.
 
 ## Engineering handoff
 
@@ -63,6 +68,11 @@ ctest --test-dir build -C Release --output-on-failure
 
 Omit `SHELLSTEAD_BUILD_GUI=ON` to build only `shellsteadctl`, `shellstead-muxd`, and the original
 single-session `shellstead-headless`. None of those binaries depends on Qt.
+With `SHELLSTEAD_BUILD_GUI=ON`, `SHELLSTEAD_WEBENGINE` defaults to `ON` and compiles the
+optional `webengine/shellstead-webengine.so` startup plugin and `WebOverlay.qml` outside
+`shellstead`, keeping Chromium out of the base GUI binary unless the plugin and a
+runtime Qt WebEngine installation are present (pass `-DSHELLSTEAD_WEBENGINE=OFF` to omit
+the plugin target).
 For Windows use the MSVC Qt SDK and a recent Windows SDK with ConPTY/AF_UNIX.
 For macOS use the corresponding Qt clang SDK. Linux needs OpenGL development
 libraries, xkbcommon, and optionally X11 development headers for the global hotkey.
