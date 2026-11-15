@@ -316,9 +316,14 @@ void test_dashboard_companions() {
                 {{"id", "p4"}, {"name", "panel 4"}, {"parentID", "session"}, {"active", true},  {"companions", Json::array()}, {"surfaces", Json::array({{{"paneID", "pane-4"}}})}}
             });
             const Json session = {{"id", "session"}, {"name", "shell"}, {"active", false}, {"companions", companions}, {"surfaces", Json::array({{{"paneID", "pane"}}})}};
-            const Json workspace = {{"id", "workspace"}, {"sessions", Json::array({session})}};
+            const Json workspace1 = {{"id", "workspace"}, {"name", "ws-one"}, {"tint", "#4a9eff"}, {"flagged", true}, {"sessions", Json::array({session})}};
+            const Json comp2 = Json::array({
+                {{"id", "p5"}, {"name", "panel 5"}, {"parentID", "s2"}, {"active", false}, {"companions", Json::array()}, {"surfaces", Json::array({{{"paneID", "pane-5"}}})}}
+            });
+            const Json session2 = {{"id", "s2"}, {"name", "shell-2"}, {"active", false}, {"companions", comp2}, {"surfaces", Json::array({{{"paneID", "pane-s2"}}})}};
+            const Json workspace2 = {{"id", "ws-two"}, {"name", "ws-two"}, {"sessions", Json::array({session2})}};
             data.update({{"activation", 0}, {"ui", {{"fontSize", 14}}}, {"geometry", Json::object()}, {"windowName", "fixture"},
-                {"tree", {{"workspaces", Json::array({workspace})}}},
+                {"tree", {{"workspaces", Json::array({workspace1, workspace2})}}},
                 {"dialogs", Json::array()}, {"quickPane", "quick"}, {"quickVisible", false}, {"notifications", Json::array()}});
         }
         return success(std::move(data));
@@ -328,12 +333,29 @@ void test_dashboard_companions() {
     auto wait = [](auto check, const char* message) { require(QTest::qWaitFor(check, 5000), message); };
     wait([&] { return bridge.connected() && !bridge.selectedSession().isEmpty(); }, "companion dashboard bootstrap");
     const auto dash = bridge.dashboard();
-    require(dash.size() == 4, "dashboard must include root session and its 3 companions");
+    require(dash.size() == 6, "dashboard must include all workspaces, root sessions, and companions");
     require(dash[0].toMap().value(QStringLiteral("id")) == QStringLiteral("session") &&
             dash[1].toMap().value(QStringLiteral("id")) == QStringLiteral("p2") &&
             dash[2].toMap().value(QStringLiteral("id")) == QStringLiteral("p3") &&
-            dash[3].toMap().value(QStringLiteral("id")) == QStringLiteral("p4"),
+            dash[3].toMap().value(QStringLiteral("id")) == QStringLiteral("p4") &&
+            dash[4].toMap().value(QStringLiteral("id")) == QStringLiteral("s2") &&
+            dash[5].toMap().value(QStringLiteral("id")) == QStringLiteral("p5"),
         "dashboard entry ordering mismatch");
+    require(dash[0].toMap().value(QStringLiteral("workspaceID")) == QStringLiteral("workspace") &&
+            dash[0].toMap().value(QStringLiteral("workspaceName")) == QStringLiteral("ws-one") &&
+            dash[0].toMap().value(QStringLiteral("workspaceTint")) == QStringLiteral("#4a9eff") &&
+            dash[0].toMap().value(QStringLiteral("workspaceFlagged")).toBool() &&
+            dash[0].toMap().value(QStringLiteral("parentName")).toString().isEmpty(),
+        "dashboard root session missing workspace metadata");
+    require(dash[1].toMap().value(QStringLiteral("workspaceID")) == QStringLiteral("workspace") &&
+            dash[1].toMap().value(QStringLiteral("workspaceName")) == QStringLiteral("ws-one") &&
+            dash[1].toMap().value(QStringLiteral("parentName")) == QStringLiteral("shell"),
+        "dashboard companion missing workspace or parent metadata");
+    require(dash[4].toMap().value(QStringLiteral("workspaceID")) == QStringLiteral("ws-two") &&
+            dash[4].toMap().value(QStringLiteral("workspaceName")) == QStringLiteral("ws-two") &&
+            dash[5].toMap().value(QStringLiteral("workspaceID")) == QStringLiteral("ws-two") &&
+            dash[5].toMap().value(QStringLiteral("parentName")) == QStringLiteral("shell-2"),
+        "dashboard second workspace metadata mismatch");
     require(bridge.selectedSession().value(QStringLiteral("id")) == QStringLiteral("p4"), "active companion selected");
     std::cout << "PASS: dashboard includes root sessions and companion panels\n";
 }

@@ -338,14 +338,29 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         workspaces_ = value.value("tree").toMap().value("workspaces").toList();
         dialogs_ = value.value("dialogs").toList(); quickPane_ = value.value("quickPane").toString(); quickVisible_ = value.value("quickVisible").toBool();
         selected_.clear(); dashboard_.clear();
-        for (auto& space : workspaces_) for (auto& session : space.toMap().value("sessions").toList()) {
-            auto node = session.toMap();
-            if (dashboard_.size() < 16) dashboard_.push_back(node);
-            if (node.value("active").toBool()) selected_ = node;
-            for (auto& companion : node.value("companions").toList()) {
-                auto child = companion.toMap();
-                if (dashboard_.size() < 16) dashboard_.push_back(child);
-                if (child.value("active").toBool()) selected_ = child;
+        for (const auto& space : workspaces_) {
+            const auto ws = space.toMap();
+            const auto wsId = ws.value("id").toString();
+            const auto wsName = ws.value("name").toString().isEmpty() ? wsId : ws.value("name").toString();
+            const auto attachWorkspace = [&](QVariantMap& item) {
+                item.insert("workspaceID", wsId);
+                item.insert("workspaceName", wsName);
+                item.insert("workspaceTint", ws.value("tint"));
+                item.insert("workspaceFlagged", ws.value("flagged"));
+            };
+            for (const auto& session : ws.value("sessions").toList()) {
+                auto node = session.toMap();
+                const auto rootName = node.value("name").toString();
+                attachWorkspace(node);
+                if (dashboard_.size() < 16) dashboard_.push_back(node);
+                if (node.value("active").toBool()) selected_ = node;
+                for (const auto& companion : node.value("companions").toList()) {
+                    auto child = companion.toMap();
+                    attachWorkspace(child);
+                    child.insert("parentName", rootName);
+                    if (dashboard_.size() < 16) dashboard_.push_back(child);
+                    if (child.value("active").toBool()) selected_ = child;
+                }
             }
         }
         emit stateChanged();

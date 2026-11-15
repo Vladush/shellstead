@@ -35,10 +35,145 @@ ApplicationWindow {
     property var swarmModes: ({})
     property var swarmLeads: ({})
     property var swarmHidden: ({})
+    property int sidebarPreferredWidth: 246
+    property var swarmLayouts: ({})
+    property var overlayRects: ({})
+    property int overlayRectVersion: 0
     readonly property var currentRootSession: app.rootSessionFor(controller.selectedSession, controller.workspaces)
     readonly property string currentSwarmMode: app.swarmModeFor(currentRootSession.id || "", app.swarmModes)
     readonly property var currentSwarmTiles: app.swarmTilesFor(currentRootSession, app.swarmLeads, app.swarmHidden)
     readonly property bool swarmActive: !app.dashboardVisible && app.currentSwarmMode !== "solo" && app.currentSwarmTiles.length > 1
+    function getOverlayRect(key) {
+        const rev = app.overlayRectVersion
+        return (rev >= 0 && key) ? app.overlayRects[key] : null
+    }
+    function setOverlayRect(key, rect) {
+        if (!key) return
+        const next = Object.assign({}, app.overlayRects)
+        if (rect && rect.w > 0 && rect.h > 0) next[key] = rect
+        else delete next[key]
+        app.overlayRects = next
+        app.overlayRectVersion += 1
+    }
+    function swarmLayoutFor(rootId, map) {
+        const entry = (rootId && map && map[rootId]) ? map[rootId] : null
+        return entry || { mainRatio: 0.55, stackWeights: [], colWeights: [], rowWeights: [] }
+    }
+    function hasCustomSwarmLayout(rootId, map) {
+        return !!(rootId && map && map[rootId])
+    }
+    function cloneSwarmLayout(rootId) {
+        const cur = app.swarmLayoutFor(rootId, app.swarmLayouts)
+        return {
+            mainRatio: cur.mainRatio !== undefined ? cur.mainRatio : 0.55,
+            stackWeights: (cur.stackWeights || []).slice(),
+            colWeights: (cur.colWeights || []).slice(),
+            rowWeights: (cur.rowWeights || []).slice()
+        }
+    }
+    function normalizedTrackWeights(raw, count) {
+        const n = Math.max(1, count)
+        const out = []
+        let sum = 0
+        for (let i = 0; i < n; ++i) {
+            const w = (raw && i < raw.length && Number(raw[i]) > 0) ? Number(raw[i]) : (1.0 / n)
+            out.push(w)
+            sum += w
+        }
+        if (sum <= 0) {
+            for (let j = 0; j < n; ++j) out[j] = 1.0 / n
+            return out
+        }
+        for (let k = 0; k < n; ++k) out[k] = out[k] / sum
+        return out
+    }
+    function trackMetrics(rawWeights, count, totalPx, gapPx) {
+        const n = Math.max(1, count)
+        const weights = app.normalizedTrackWeights(rawWeights, n)
+        const gap = Math.max(0, gapPx)
+        const avail = Math.max(0, totalPx - Math.max(0, n - 1) * gap)
+        const positions = []
+        const sizes = []
+        let cursor = 0
+        let used = 0
+        for (let i = 0; i < n; ++i) {
+            const sz = (i === n - 1) ? Math.max(0, avail - used) : Math.max(0, Math.round(avail * weights[i]))
+            positions.push(cursor)
+            sizes.push(sz)
+            cursor += sz + gap
+            used += sz
+        }
+        return { positions: positions, sizes: sizes, weights: weights, avail: avail }
+    }
+    function saveSwarmLayout(rootId, updated) {
+        if (!rootId) return
+        const next = Object.assign({}, app.swarmLayouts)
+        next[rootId] = updated
+        app.swarmLayouts = next
+    }
+    function setSwarmMainRatio(rootId, ratio) {
+        if (!rootId) return
+        const updated = app.cloneSwarmLayout(rootId)
+        updated.mainRatio = Math.max(0.15, Math.min(0.85, ratio))
+        app.saveSwarmLayout(rootId, updated)
+    }
+    function resizeSwarmTrackPair(rootId, axisKey, index, totalCount, startWeights, deltaPx, availPx, minPx) {
+        if (!rootId || index < 0 || index + 1 >= totalCount) return
+        const avail = Math.max(1, availPx)
+        const base = app.normalizedTrackWeights(startWeights, totalCount)
+        const pairTotal = base[index] + base[index + 1]
+        const minW = Math.min(pairTotal * 0.45, Math.max(10, minPx) / avail)
+        const nextFirst = Math.max(minW, Math.min(pairTotal - minW, base[index] + deltaPx / avail))
+        base[index] = nextFirst
+        base[index + 1] = pairTotal - nextFirst
+        const updated = app.cloneSwarmLayout(rootId)
+        updated[axisKey] = base
+        app.saveSwarmLayout(rootId, updated)
+    }
+    function resetSwarmAxis(rootId, axisKey) {
+        if (!rootId || !app.swarmLayouts[rootId]) return
+        const updated = app.cloneSwarmLayout(rootId)
+        if (axisKey === "mainRatio") updated.mainRatio = 0.55
+        else updated[axisKey] = []
+        if (Math.abs(updated.mainRatio - 0.55) < 0.001 && !updated.stackWeights.length && !updated.colWeights.length && !updated.rowWeights.length) {
+            app.resetSwarmLayout(rootId)
+        } else {
+            app.saveSwarmLayout(rootId, updated)
+        }
+    }
+    function resetSwarmLayout(rootId) {
+        if (!rootId || !app.swarmLayouts[rootId]) return
+        const next = Object.assign({}, app.swarmLayouts)
+        delete next[rootId]
+        app.swarmLayouts = next
+    }
+    function dashboardGroupsFor(items) {
+        const list = items || []
+        const groups = []
+        const byWs = ({})
+        for (let i = 0; i < list.length; ++i) {
+            const item = list[i]
+            const wsId = item.workspaceID || "default"
+            let g = byWs[wsId]
+            if (!g) {
+                g = {
+                    workspaceID: wsId,
+                    workspaceName: item.workspaceName || wsId,
+                    workspaceTint: item.workspaceTint || "",
+                    workspaceFlagged: !!item.workspaceFlagged,
+                    shells: 0,
+                    panels: 0,
+                    items: []
+                }
+                byWs[wsId] = g
+                groups.push(g)
+            }
+            if (item.parentID) g.panels += 1
+            else g.shells += 1
+            g.items.push(item)
+        }
+        return groups
+    }
     function statusColor(session) {
         if (session.statusColor) return session.statusColor
         return {
@@ -444,12 +579,17 @@ ApplicationWindow {
         }
     }
     RowLayout {
-        anchors.fill: parent; spacing: 1
+        id: mainSplit
+        objectName: "mainSplit"
+        anchors.fill: parent
+        spacing: 0
         Rectangle {
             id: sidebarPanel
             objectName: "sidebarPanel"
             visible: app.sidebarVisible
-            Layout.preferredWidth: 246; Layout.fillHeight: true; color: app.sidebarColor
+            Layout.preferredWidth: app.sidebarPreferredWidth
+            Layout.fillHeight: true
+            color: app.sidebarColor
             ColumnLayout {
                 anchors.fill: parent; anchors.margins: 12; spacing: 10
                 Item {
@@ -614,8 +754,47 @@ ApplicationWindow {
                 Label { text: controller.connected ? "● Connected" : "○ Reconnecting…"; color: controller.connected ? app.brandColor : (app.isLight ? "#b45309" : "#f5b861"); font.pixelSize: 11 }
             }
         }
+        MouseArea {
+            id: sidebarSplitHandle
+            objectName: "sidebarSplitHandle"
+            visible: app.sidebarVisible
+            Layout.preferredWidth: 5
+            Layout.fillHeight: true
+            z: 5
+            hoverEnabled: true
+            preventStealing: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.SplitHCursor
+            property real startX: 0
+            property real startWidth: 246
+            property bool dragging: false
+            Rectangle {
+                anchors.centerIn: parent
+                width: (sidebarSplitHandle.dragging || sidebarSplitHandle.containsMouse) ? 4 : 1
+                height: parent.height
+                color: sidebarSplitHandle.dragging ? "#69d5ad" : (sidebarSplitHandle.containsMouse ? "#8fe2c4" : app.borderColor)
+            }
+            onPressed: mouse => {
+                startX = sidebarSplitHandle.mapToItem(mainSplit, mouse.x, mouse.y).x
+                startWidth = sidebarPanel.width
+                dragging = true
+                mouse.accepted = true
+            }
+            onPositionChanged: mouse => {
+                if (!pressed || !dragging) return
+                const curX = sidebarSplitHandle.mapToItem(mainSplit, mouse.x, mouse.y).x
+                const maxW = Math.max(260, Math.round(mainSplit.width * 0.55))
+                app.sidebarPreferredWidth = Math.max(180, Math.min(maxW, Math.round(startWidth + (curX - startX))))
+            }
+            onReleased: { dragging = false; Qt.callLater(app.focusTerminal) }
+            onCanceled: dragging = false
+            onDoubleClicked: { app.sidebarPreferredWidth = 246; Qt.callLater(app.focusTerminal) }
+        }
         Item {
-            Layout.fillWidth: true; Layout.fillHeight: true
+            id: mainStage
+            objectName: "mainStage"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
             Component {
                 id: swarmTileComponent
                 Rectangle {
@@ -651,6 +830,7 @@ ApplicationWindow {
                                 font.pixelSize: 12
                                 font.bold: tileActive
                                 elide: Text.ElideRight
+                                Layout.minimumWidth: 20
                                 Layout.fillWidth: true
                             }
                             Label {
@@ -721,6 +901,7 @@ ApplicationWindow {
                             Layout.fillHeight: true
                             session: tileCard.tileSession
                             isActiveTile: tileCard.tileActive
+                            overlayOwner: app
                         }
                     }
                 }
@@ -729,7 +910,7 @@ ApplicationWindow {
                 id: mainSessionLoader
                 anchors.fill: parent; anchors.margins: 8
                 active: !app.dashboardVisible && !app.swarmActive
-                sourceComponent: SessionView { session: controller.selectedSession }
+                sourceComponent: SessionView { session: controller.selectedSession; overlayOwner: app }
             }
             Loader {
                 id: swarmViewLoader
@@ -739,6 +920,9 @@ ApplicationWindow {
                 sourceComponent: Item {
                     id: swarmContainer
                     anchors.fill: parent
+                    readonly property int gap: 6
+                    readonly property string rootId: app.currentRootSession.id || ""
+                    readonly property var currentLayout: app.swarmLayoutFor(rootId, app.swarmLayouts)
                     ListModel { id: swarmStackModel }
                     ListModel { id: swarmGridModel }
                     function syncModels() {
@@ -748,6 +932,33 @@ ApplicationWindow {
                         app.syncIdListModel(swarmStackModel, stackIds)
                         app.syncIdListModel(swarmGridModel, allIds)
                     }
+                    function handleColor(hovered, dragging) {
+                        return dragging ? "#69d5ad" : (hovered ? "#8fe2c4" : app.borderColor)
+                    }
+                    function startSplitDrag(item, mouse, horizontal, axis, index, count, availPx, minPx, mainRatio, weights) {
+                        const pt = item.mapToItem(swarmContainer, mouse.x, mouse.y)
+                        return {
+                            start: horizontal ? pt.x : pt.y,
+                            horizontal: horizontal,
+                            axis: axis,
+                            index: index,
+                            count: count,
+                            availPx: availPx,
+                            minPx: minPx,
+                            mainRatio: mainRatio,
+                            weights: (weights || []).slice()
+                        }
+                    }
+                    function updateSplitDrag(dragState, item, mouse) {
+                        if (!dragState) return
+                        const pt = item.mapToItem(swarmContainer, mouse.x, mouse.y)
+                        const delta = (dragState.horizontal ? pt.x : pt.y) - dragState.start
+                        if (dragState.axis === "mainRatio") {
+                            app.setSwarmMainRatio(swarmContainer.rootId, dragState.mainRatio + delta / Math.max(1, dragState.availPx))
+                        } else {
+                            app.resizeSwarmTrackPair(swarmContainer.rootId, dragState.axis, dragState.index, dragState.count, dragState.weights, delta, dragState.availPx, dragState.minPx)
+                        }
+                    }
                     Component.onCompleted: syncModels()
                     Connections {
                         target: app
@@ -756,43 +967,110 @@ ApplicationWindow {
                     Loader {
                         anchors.fill: parent
                         active: app.currentSwarmMode === "main-stack"
-                        sourceComponent: RowLayout {
+                        sourceComponent: Item {
+                            id: mainStackPane
                             anchors.fill: parent
-                            spacing: 6
+                            readonly property int totalW: Math.max(0, width)
+                            readonly property int totalH: Math.max(0, height)
+                            readonly property int availW: Math.max(0, totalW - swarmContainer.gap)
+                            readonly property int minMainW: Math.min(Math.floor(availW * 0.45), 120)
+                            readonly property int mainW: availW <= 0 ? 0 : Math.max(minMainW, Math.min(availW - minMainW, Math.round(availW * (swarmContainer.currentLayout.mainRatio || 0.55))))
+                            readonly property int stackX: mainW + swarmContainer.gap
+                            readonly property int stackW: Math.max(0, availW - mainW)
+                            readonly property int stackCount: swarmStackModel.count
+                            readonly property var stackMetrics: app.trackMetrics(swarmContainer.currentLayout.stackWeights, Math.max(1, stackCount), totalH, swarmContainer.gap)
                             Loader {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                Layout.minimumWidth: 60
-                                Layout.minimumHeight: 40
-                                Layout.preferredWidth: Math.round(parent.width * 0.55)
+                                x: 0; y: 0
+                                width: mainStackPane.mainW
+                                height: mainStackPane.totalH
                                 readonly property var tileSession: app.currentSwarmTiles.length > 0 ? app.currentSwarmTiles[0] : ({})
                                 readonly property int tileIndex: 0
                                 readonly property int tileTotal: app.currentSwarmTiles.length
-                                readonly property string rootId: app.currentRootSession.id || ""
+                                readonly property string rootId: swarmContainer.rootId
                                 sourceComponent: app.currentSwarmTiles.length > 0 ? swarmTileComponent : null
                             }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                Layout.minimumWidth: 60
-                                Layout.minimumHeight: 40
-                                Layout.preferredWidth: Math.round(parent.width * 0.45)
-                                spacing: 6
-                                Repeater {
-                                    model: swarmStackModel
-                                    delegate: Loader {
-                                        required property string tileId
-                                        required property int index
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        Layout.minimumWidth: 60
-                                        Layout.minimumHeight: 40
-                                        readonly property var tileSession: app.swarmSessionById(tileId, app.currentRootSession)
-                                        readonly property int tileIndex: index + 1
-                                        readonly property int tileTotal: app.currentSwarmTiles.length
-                                        readonly property string rootId: app.currentRootSession.id || ""
-                                        sourceComponent: (tileSession && tileSession.id) ? swarmTileComponent : null
+                            MouseArea {
+                                id: mainSplitHandle
+                                objectName: "swarmMainHandle"
+                                property var dragState: null
+                                visible: mainStackPane.stackCount > 0 && mainStackPane.availW > 0
+                                x: mainStackPane.mainW
+                                y: 0
+                                width: swarmContainer.gap
+                                height: mainStackPane.totalH
+                                z: 6
+                                hoverEnabled: true
+                                preventStealing: true
+                                acceptedButtons: Qt.LeftButton
+                                cursorShape: Qt.SplitHCursor
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: (mainSplitHandle.pressed || mainSplitHandle.containsMouse) ? 4 : 2
+                                    height: Math.max(0, parent.height - 4)
+                                    radius: 1
+                                    color: swarmContainer.handleColor(mainSplitHandle.containsMouse, mainSplitHandle.pressed)
+                                }
+                                onPressed: mouse => {
+                                    dragState = swarmContainer.startSplitDrag(mainSplitHandle, mouse, true, "mainRatio", 0, 2, mainStackPane.availW, mainStackPane.minMainW, swarmContainer.currentLayout.mainRatio || 0.55, null)
+                                    mouse.accepted = true
+                                }
+                                onPositionChanged: mouse => {
+                                    if (pressed && dragState) swarmContainer.updateSplitDrag(dragState, mainSplitHandle, mouse)
+                                }
+                                onReleased: { dragState = null; Qt.callLater(app.focusTerminal) }
+                                onCanceled: dragState = null
+                                onDoubleClicked: app.resetSwarmAxis(swarmContainer.rootId, "mainRatio")
+                            }
+                            Repeater {
+                                model: swarmStackModel
+                                delegate: Loader {
+                                    required property string tileId
+                                    required property int index
+                                    visible: index >= 0 && index < mainStackPane.stackMetrics.sizes.length
+                                    x: mainStackPane.stackX
+                                    y: (index >= 0 && index < mainStackPane.stackMetrics.positions.length) ? mainStackPane.stackMetrics.positions[index] : 0
+                                    width: mainStackPane.stackW
+                                    height: (index >= 0 && index < mainStackPane.stackMetrics.sizes.length) ? mainStackPane.stackMetrics.sizes[index] : 0
+                                    readonly property var tileSession: app.swarmSessionById(tileId, app.currentRootSession)
+                                    readonly property int tileIndex: index + 1
+                                    readonly property int tileTotal: app.currentSwarmTiles.length
+                                    readonly property string rootId: swarmContainer.rootId
+                                    sourceComponent: (tileSession && tileSession.id) ? swarmTileComponent : null
+                                }
+                            }
+                            Repeater {
+                                model: Math.max(0, mainStackPane.stackCount - 1)
+                                delegate: MouseArea {
+                                    id: stackHandle
+                                    required property int index
+                                    property var dragState: null
+                                    objectName: "swarmStackHandle-" + index
+                                    x: mainStackPane.stackX
+                                    y: (index >= 0 && index < mainStackPane.stackMetrics.positions.length && index < mainStackPane.stackMetrics.sizes.length) ? (mainStackPane.stackMetrics.positions[index] + mainStackPane.stackMetrics.sizes[index]) : 0
+                                    width: mainStackPane.stackW
+                                    height: swarmContainer.gap
+                                    z: 6
+                                    hoverEnabled: true
+                                    preventStealing: true
+                                    acceptedButtons: Qt.LeftButton
+                                    cursorShape: Qt.SplitVCursor
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: Math.max(0, parent.width - 4)
+                                        height: (stackHandle.pressed || stackHandle.containsMouse) ? 4 : 2
+                                        radius: 1
+                                        color: swarmContainer.handleColor(stackHandle.containsMouse, stackHandle.pressed)
                                     }
+                                    onPressed: mouse => {
+                                        dragState = swarmContainer.startSplitDrag(stackHandle, mouse, false, "stackWeights", stackHandle.index, mainStackPane.stackCount, mainStackPane.stackMetrics.avail, 40, 0.55, mainStackPane.stackMetrics.weights)
+                                        mouse.accepted = true
+                                    }
+                                    onPositionChanged: mouse => {
+                                        if (pressed && dragState) swarmContainer.updateSplitDrag(dragState, stackHandle, mouse)
+                                    }
+                                    onReleased: { dragState = null; Qt.callLater(app.focusTerminal) }
+                                    onCanceled: dragState = null
+                                    onDoubleClicked: app.resetSwarmAxis(swarmContainer.rootId, "stackWeights")
                                 }
                             }
                         }
@@ -800,31 +1078,114 @@ ApplicationWindow {
                     Loader {
                         anchors.fill: parent
                         active: app.currentSwarmMode !== "main-stack"
-                        sourceComponent: GridLayout {
-                            id: swarmGridLayout
+                        sourceComponent: Item {
+                            id: swarmGridPane
                             anchors.fill: parent
-                            rowSpacing: 6
-                            columnSpacing: 6
-                            readonly property int gridColumns: app.currentSwarmMode === "rows" ? 1 : (app.currentSwarmMode === "columns" ? Math.max(1, app.currentSwarmTiles.length) : (app.currentSwarmTiles.length <= 4 ? 2 : 3))
-                            columns: gridColumns
+                            readonly property int totalW: Math.max(0, width)
+                            readonly property int totalH: Math.max(0, height)
+                            readonly property int tileTotal: app.currentSwarmTiles.length
+                            readonly property int n: Math.max(1, tileTotal)
+                            readonly property bool threeGrid: app.currentSwarmMode === "grid" && tileTotal === 3
+                            readonly property int numCols: app.currentSwarmMode === "rows" ? 1 : (app.currentSwarmMode === "columns" ? n : (tileTotal <= 4 ? 2 : 3))
+                            readonly property int numRows: app.currentSwarmMode === "columns" ? 1 : (app.currentSwarmMode === "rows" ? n : (threeGrid ? 2 : Math.max(1, Math.ceil(n / numCols))))
+                            readonly property var colMetrics: app.trackMetrics(swarmContainer.currentLayout.colWeights, numCols, totalW, swarmContainer.gap)
+                            readonly property var rowMetrics: app.trackMetrics(swarmContainer.currentLayout.rowWeights, numRows, totalH, swarmContainer.gap)
                             Repeater {
                                 model: swarmGridModel
                                 delegate: Loader {
                                     required property string tileId
                                     required property int index
-                                    readonly property int tileTotal: app.currentSwarmTiles.length
-                                    readonly property bool threeGrid: app.currentSwarmMode === "grid" && tileTotal === 3
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    Layout.minimumWidth: 60
-                                    Layout.minimumHeight: 40
-                                    Layout.rowSpan: (threeGrid && index === 0) ? 2 : 1
-                                    Layout.row: app.currentSwarmMode === "rows" ? index : (app.currentSwarmMode === "columns" ? 0 : (threeGrid ? (index === 2 ? 1 : 0) : Math.floor(index / Math.max(1, swarmGridLayout.gridColumns))))
-                                    Layout.column: app.currentSwarmMode === "rows" ? 0 : (app.currentSwarmMode === "columns" ? index : (threeGrid ? (index === 0 ? 0 : 1) : (index % Math.max(1, swarmGridLayout.gridColumns))))
+                                    readonly property int tileTotal: swarmGridPane.tileTotal
+                                    readonly property bool threeGrid: swarmGridPane.threeGrid
+                                    readonly property int tileRow: app.currentSwarmMode === "rows" ? index : (app.currentSwarmMode === "columns" ? 0 : (threeGrid ? (index === 2 ? 1 : 0) : Math.floor(index / Math.max(1, swarmGridPane.numCols))))
+                                    readonly property int tileCol: app.currentSwarmMode === "rows" ? 0 : (app.currentSwarmMode === "columns" ? index : (threeGrid ? (index === 0 ? 0 : 1) : (index % Math.max(1, swarmGridPane.numCols))))
+                                    readonly property int tileRowSpan: (threeGrid && index === 0) ? 2 : 1
+                                    visible: index >= 0 && index < tileTotal && tileCol >= 0 && tileCol < swarmGridPane.colMetrics.sizes.length && tileRow >= 0 && tileRow < swarmGridPane.rowMetrics.sizes.length
+                                    x: (tileCol >= 0 && tileCol < swarmGridPane.colMetrics.positions.length) ? swarmGridPane.colMetrics.positions[tileCol] : 0
+                                    y: (tileRow >= 0 && tileRow < swarmGridPane.rowMetrics.positions.length) ? swarmGridPane.rowMetrics.positions[tileRow] : 0
+                                    width: (tileCol >= 0 && tileCol < swarmGridPane.colMetrics.sizes.length) ? swarmGridPane.colMetrics.sizes[tileCol] : 0
+                                    height: {
+                                        if (tileRow < 0 || tileRow >= swarmGridPane.rowMetrics.sizes.length) return 0
+                                        if (tileRowSpan > 1 && tileRow + tileRowSpan - 1 < swarmGridPane.rowMetrics.positions.length) {
+                                            const last = tileRow + tileRowSpan - 1
+                                            return swarmGridPane.rowMetrics.positions[last] + swarmGridPane.rowMetrics.sizes[last] - swarmGridPane.rowMetrics.positions[tileRow]
+                                        }
+                                        return swarmGridPane.rowMetrics.sizes[tileRow]
+                                    }
                                     readonly property var tileSession: app.swarmSessionById(tileId, app.currentRootSession)
                                     readonly property int tileIndex: index
-                                    readonly property string rootId: app.currentRootSession.id || ""
+                                    readonly property string rootId: swarmContainer.rootId
                                     sourceComponent: (tileSession && tileSession.id) ? swarmTileComponent : null
+                                }
+                            }
+                            Repeater {
+                                model: Math.max(0, swarmGridPane.numCols - 1)
+                                delegate: MouseArea {
+                                    id: colHandle
+                                    required property int index
+                                    property var dragState: null
+                                    objectName: "swarmColHandle-" + index
+                                    x: (index >= 0 && index < swarmGridPane.colMetrics.positions.length && index < swarmGridPane.colMetrics.sizes.length) ? (swarmGridPane.colMetrics.positions[index] + swarmGridPane.colMetrics.sizes[index]) : 0
+                                    y: 0
+                                    width: swarmContainer.gap
+                                    height: swarmGridPane.totalH
+                                    z: 6
+                                    hoverEnabled: true
+                                    preventStealing: true
+                                    acceptedButtons: Qt.LeftButton
+                                    cursorShape: Qt.SplitHCursor
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: (colHandle.pressed || colHandle.containsMouse) ? 4 : 2
+                                        height: Math.max(0, parent.height - 4)
+                                        radius: 1
+                                        color: swarmContainer.handleColor(colHandle.containsMouse, colHandle.pressed)
+                                    }
+                                    onPressed: mouse => {
+                                        dragState = swarmContainer.startSplitDrag(colHandle, mouse, true, "colWeights", colHandle.index, swarmGridPane.numCols, swarmGridPane.colMetrics.avail, 60, 0.55, swarmGridPane.colMetrics.weights)
+                                        mouse.accepted = true
+                                    }
+                                    onPositionChanged: mouse => {
+                                        if (pressed && dragState) swarmContainer.updateSplitDrag(dragState, colHandle, mouse)
+                                    }
+                                    onReleased: { dragState = null; Qt.callLater(app.focusTerminal) }
+                                    onCanceled: dragState = null
+                                    onDoubleClicked: app.resetSwarmAxis(swarmContainer.rootId, "colWeights")
+                                }
+                            }
+                            Repeater {
+                                model: Math.max(0, swarmGridPane.numRows - 1)
+                                delegate: MouseArea {
+                                    id: rowHandle
+                                    required property int index
+                                    property var dragState: null
+                                    objectName: "swarmRowHandle-" + index
+                                    x: (swarmGridPane.threeGrid && swarmGridPane.colMetrics.positions.length > 1) ? swarmGridPane.colMetrics.positions[1] : 0
+                                    y: (index >= 0 && index < swarmGridPane.rowMetrics.positions.length && index < swarmGridPane.rowMetrics.sizes.length) ? (swarmGridPane.rowMetrics.positions[index] + swarmGridPane.rowMetrics.sizes[index]) : 0
+                                    width: (swarmGridPane.threeGrid && swarmGridPane.colMetrics.sizes.length > 1) ? swarmGridPane.colMetrics.sizes[1] : swarmGridPane.totalW
+                                    height: swarmContainer.gap
+                                    z: 6
+                                    hoverEnabled: true
+                                    preventStealing: true
+                                    acceptedButtons: Qt.LeftButton
+                                    cursorShape: Qt.SplitVCursor
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: Math.max(0, parent.width - 4)
+                                        height: (rowHandle.pressed || rowHandle.containsMouse) ? 4 : 2
+                                        radius: 1
+                                        color: swarmContainer.handleColor(rowHandle.containsMouse, rowHandle.pressed)
+                                    }
+                                    onPressed: mouse => {
+                                        dragState = swarmContainer.startSplitDrag(rowHandle, mouse, false, "rowWeights", rowHandle.index, swarmGridPane.numRows, swarmGridPane.rowMetrics.avail, 40, 0.55, swarmGridPane.rowMetrics.weights)
+                                        mouse.accepted = true
+                                    }
+                                    onPositionChanged: mouse => {
+                                        if (pressed && dragState) swarmContainer.updateSplitDrag(dragState, rowHandle, mouse)
+                                    }
+                                    onReleased: { dragState = null; Qt.callLater(app.focusTerminal) }
+                                    onCanceled: dragState = null
+                                    onDoubleClicked: app.resetSwarmAxis(swarmContainer.rootId, "rowWeights")
                                 }
                             }
                         }
@@ -832,70 +1193,178 @@ ApplicationWindow {
                 }
             }
             Loader {
+                id: dashboardViewLoader
+                objectName: "dashboardView"
                 anchors.fill: parent; anchors.margins: 10
                 active: app.dashboardVisible
-                sourceComponent: GridLayout {
-                    columns: controller.dashboard.length <= 1 ? 1 : (controller.dashboard.length <= 4 ? 2 : (controller.dashboard.length <= 9 ? 3 : 4)); rowSpacing: 10; columnSpacing: 10
-                    Repeater {
-                        model: controller.dashboard
-                        delegate: Rectangle {
-                            required property var modelData
-                            objectName: "dashboardTile-" + modelData.id
-                            Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 300; Layout.preferredHeight: 200
-                            color: tileMouse.containsMouse ? app.cardHoverColor : app.cardColor
-                            border.color: modelData.active ? app.brandColor : (tileMouse.containsMouse ? "#5b799e" : app.borderColor)
-                            border.width: modelData.active ? 2 : 1
-                            radius: 5
-                            RowLayout {
-                                id: tileHeader
-                                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                                anchors.topMargin: 5; anchors.leftMargin: 9; anchors.rightMargin: 5; spacing: 6
-                                z: 2
-                                Label {
-                                    text: (modelData.flagged ? "⚑ " : "") + app.statusGlyph(modelData) + " " + modelData.name
-                                    color: app.statusColor(modelData)
-                                    elide: Text.ElideRight
+                sourceComponent: Item {
+                    id: dashboardRoot
+                    readonly property var workspaceGroups: app.dashboardGroupsFor(controller.dashboard)
+                    ScrollView {
+                        id: dashboardScroll
+                        objectName: "dashboardScroll"
+                        anchors.fill: parent
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        ColumnLayout {
+                            width: dashboardScroll.availableWidth
+                            spacing: 16
+                            Repeater {
+                                model: dashboardRoot.workspaceGroups
+                                delegate: ColumnLayout {
+                                    id: wsSection
+                                    required property var modelData
+                                    readonly property var wsGroup: modelData
+                                    readonly property int cardCols: wsGroup.items.length <= 1 ? 1 : (wsGroup.items.length <= 4 ? 2 : (wsGroup.items.length <= 9 ? 3 : 4))
+                                    readonly property int rowCount: Math.max(1, Math.ceil(wsGroup.items.length / Math.max(1, cardCols)))
+                                    readonly property int singleWsHeight: Math.max(190, Math.floor((Math.max(240, dashboardScroll.height - 46) - (rowCount - 1) * 10) / rowCount))
+                                    readonly property int multiWsHeight: Math.max(190, Math.min(280, Math.floor(Math.max(400, dashboardScroll.height - 96) / Math.min(2, Math.max(1, dashboardRoot.workspaceGroups.length)))))
+                                    readonly property int tileHeight: dashboardRoot.workspaceGroups.length <= 1 ? singleWsHeight : multiWsHeight
                                     Layout.fillWidth: true
-                                }
-                                Label {
-                                    visible: !!modelData.active
-                                    text: "ACTIVE"
-                                    font.pixelSize: 10
-                                    font.bold: true
-                                    color: app.brandColor
-                                }
-                                ToolButton {
-                                    objectName: "dashboardClose-" + modelData.id
-                                    text: "×"
-                                    font.pixelSize: 14
-                                    focusPolicy: Qt.NoFocus
-                                    padding: 2
-                                    implicitWidth: 24
-                                    implicitHeight: 24
-                                    palette.buttonText: hovered ? "#ff8b8b" : app.mutedColor
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: modelData.parentID ? "Close panel" : "Close session"
-                                    onClicked: controller.command("session.close", {}, modelData.id)
-                                }
-                            }
-                            SessionView {
-                                anchors.top: tileHeader.bottom; anchors.bottom: parent.bottom
-                                anchors.left: parent.left; anchors.right: parent.right; anchors.margins: 5
-                                session: modelData; viewOnly: true; z: 0
-                            }
-                            MouseArea {
-                                id: tileMouse
-                                objectName: "dashboardSelect-" + modelData.id
-                                anchors.fill: parent
-                                z: 1
-                                hoverEnabled: true
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: function(mouse) {
-                                    if (mouse.button === Qt.RightButton) {
-                                        app.openSessionMenu(modelData, "", tileMouse, mouse.x, mouse.y)
-                                    } else {
-                                        app.selectSession(modelData.id)
+                                    spacing: 8
+                                    RowLayout {
+                                        objectName: "dashboardWorkspace-" + wsSection.wsGroup.workspaceID
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Rectangle {
+                                            visible: !!(wsSection.wsGroup.workspaceTint && wsSection.wsGroup.workspaceTint.length > 0)
+                                            width: 4
+                                            Layout.preferredHeight: 16
+                                            radius: 2
+                                            color: (wsSection.wsGroup.workspaceTint && wsSection.wsGroup.workspaceTint.length > 0) ? wsSection.wsGroup.workspaceTint : "transparent"
+                                        }
+                                        Label {
+                                            objectName: "dashboardWorkspaceTitle-" + wsSection.wsGroup.workspaceID
+                                            text: (wsSection.wsGroup.workspaceFlagged ? "⚑ " : "") + wsSection.wsGroup.workspaceName
+                                            font.bold: true
+                                            font.pixelSize: 13
+                                            color: app.textColor
+                                        }
+                                        Label {
+                                            text: (wsSection.wsGroup.shells === 1 ? "1 shell" : wsSection.wsGroup.shells + " shells") + (wsSection.wsGroup.panels > 0 ? " · " + (wsSection.wsGroup.panels === 1 ? "1 panel" : wsSection.wsGroup.panels + " panels") : "")
+                                            font.pixelSize: 11
+                                            color: app.mutedColor
+                                        }
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 1
+                                            color: (wsSection.wsGroup.workspaceTint && wsSection.wsGroup.workspaceTint.length > 0) ? wsSection.wsGroup.workspaceTint : app.borderColor
+                                            opacity: (wsSection.wsGroup.workspaceTint && wsSection.wsGroup.workspaceTint.length > 0) ? 0.45 : 1.0
+                                        }
+                                    }
+                                    GridLayout {
+                                        Layout.fillWidth: true
+                                        columns: wsSection.cardCols
+                                        rowSpacing: 10
+                                        columnSpacing: 10
+                                        Repeater {
+                                            model: wsSection.wsGroup.items
+                                            delegate: Rectangle {
+                                                id: dashTile
+                                                required property var modelData
+                                                readonly property bool isPanel: !!modelData.parentID
+                                                objectName: "dashboardTile-" + modelData.id
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                Layout.preferredWidth: 0
+                                                Layout.preferredHeight: wsSection.tileHeight
+                                                color: tileMouse.containsMouse ? app.cardHoverColor : app.cardColor
+                                                border.color: modelData.active ? app.brandColor : (tileMouse.containsMouse ? "#5b799e" : app.borderColor)
+                                                border.width: modelData.active ? 2 : 1
+                                                radius: 5
+                                                Rectangle {
+                                                    visible: !!(dashTile.modelData.workspaceTint && dashTile.modelData.workspaceTint.length > 0)
+                                                    anchors.top: parent.top
+                                                    anchors.bottom: parent.bottom
+                                                    anchors.left: parent.left
+                                                    anchors.topMargin: dashTile.border.width
+                                                    anchors.bottomMargin: dashTile.border.width
+                                                    anchors.leftMargin: dashTile.border.width
+                                                    width: 3
+                                                    radius: 2
+                                                    color: (dashTile.modelData.workspaceTint && dashTile.modelData.workspaceTint.length > 0) ? dashTile.modelData.workspaceTint : "transparent"
+                                                    z: 2
+                                                }
+                                                RowLayout {
+                                                    id: tileHeader
+                                                    anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+                                                    anchors.topMargin: 5; anchors.leftMargin: 10; anchors.rightMargin: 5; spacing: 6
+                                                    z: 2
+                                                    Label {
+                                                        text: (dashTile.modelData.flagged ? "⚑ " : "") + app.statusGlyph(dashTile.modelData) + " " + dashTile.modelData.name
+                                                        color: app.statusColor(dashTile.modelData)
+                                                        elide: Text.ElideRight
+                                                        Layout.minimumWidth: 32
+                                                        Layout.fillWidth: true
+                                                    }
+                                                    Rectangle {
+                                                        objectName: "dashboardKindBadge-" + dashTile.modelData.id
+                                                        radius: 3
+                                                        color: dashTile.isPanel ? (app.isLight ? "#e8f0fe" : "#1f3049") : (app.isLight ? "#e6f6ef" : "#18332b")
+                                                        border.color: dashTile.isPanel ? (app.isLight ? "#93c5fd" : "#4b79b8") : (app.isLight ? "#6ee7b7" : "#3a8f6f")
+                                                        border.width: 1
+                                                        implicitWidth: Math.min(kindLabel.implicitWidth, 90) + 10
+                                                        implicitHeight: 18
+                                                        Label {
+                                                            id: kindLabel
+                                                            objectName: "dashboardKindText-" + dashTile.modelData.id
+                                                            anchors.left: parent.left
+                                                            anchors.right: parent.right
+                                                            anchors.leftMargin: 5
+                                                            anchors.rightMargin: 5
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            text: dashTile.isPanel ? ("PANEL" + (dashTile.modelData.parentName ? " · " + dashTile.modelData.parentName : "")) : "SHELL"
+                                                            font.pixelSize: 9
+                                                            font.bold: true
+                                                            elide: Text.ElideRight
+                                                            color: dashTile.isPanel ? (app.isLight ? "#1d4ed8" : "#8ab8ff") : (app.isLight ? "#0f766e" : "#6ed6b0")
+                                                        }
+                                                    }
+                                                    Label {
+                                                        visible: !!dashTile.modelData.active
+                                                        text: "ACTIVE"
+                                                        font.pixelSize: 10
+                                                        font.bold: true
+                                                        color: app.brandColor
+                                                    }
+                                                    ToolButton {
+                                                        objectName: "dashboardClose-" + dashTile.modelData.id
+                                                        text: "×"
+                                                        font.pixelSize: 14
+                                                        focusPolicy: Qt.NoFocus
+                                                        padding: 2
+                                                        implicitWidth: 24
+                                                        implicitHeight: 24
+                                                        palette.buttonText: hovered ? "#ff8b8b" : app.mutedColor
+                                                        ToolTip.visible: hovered
+                                                        ToolTip.text: dashTile.isPanel ? "Close panel" : "Close session"
+                                                        onClicked: controller.command("session.close", {}, dashTile.modelData.id)
+                                                    }
+                                                }
+                                                SessionView {
+                                                    anchors.top: tileHeader.bottom; anchors.bottom: parent.bottom
+                                                    anchors.left: parent.left; anchors.right: parent.right; anchors.margins: 5
+                                                    session: dashTile.modelData; viewOnly: true; overlayOwner: app; z: 0
+                                                }
+                                                MouseArea {
+                                                    id: tileMouse
+                                                    objectName: "dashboardSelect-" + dashTile.modelData.id
+                                                    anchors.fill: parent
+                                                    z: 1
+                                                    hoverEnabled: true
+                                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: function(mouse) {
+                                                        if (mouse.button === Qt.RightButton) {
+                                                            app.openSessionMenu(dashTile.modelData, dashTile.modelData.workspaceID || "", tileMouse, mouse.x, mouse.y)
+                                                        } else {
+                                                            app.selectSession(dashTile.modelData.id)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1027,6 +1496,12 @@ ApplicationWindow {
             onTriggered: app.setSwarmMode(app.currentRootSession.id, "rows")
         }
         MenuSeparator {}
+        MenuItem {
+            objectName: "layoutMenuResetSizes"
+            text: "Reset panel sizes"
+            enabled: app.hasCustomSwarmLayout(app.currentRootSession.id, app.swarmLayouts)
+            onTriggered: app.resetSwarmLayout(app.currentRootSession.id)
+        }
         MenuItem {
             objectName: "layoutMenuUnhideAll"
             text: "Show hidden panels"
@@ -1225,8 +1700,10 @@ ApplicationWindow {
         width: Math.min(440, app.width - 60)
         title: "About Shellstead"
         modal: true
+        focus: true
         standardButtons: Dialog.Ok
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onOpened: Qt.callLater(function() { aboutDialog.forceActiveFocus() })
         onClosed: Qt.callLater(app.focusTerminal)
         contentItem: ColumnLayout {
             spacing: 12
