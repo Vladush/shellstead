@@ -12,12 +12,25 @@ from mux_integration import Host,eventually
 
 p=argparse.ArgumentParser();p.add_argument('--daemon',required=True);p.add_argument('--cli',required=True)
 p.add_argument('--driver',required=True);p.add_argument('--tcp-only',action='store_true');p.add_argument('--output',required=True)
+p.add_argument('--webengine',choices=('auto','on','off'),default='auto')
 a=p.parse_args();out=Path(a.output).resolve();out.mkdir(parents=True,exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='shellstead-gui-') as d:
     host=Host(a.daemon,a.cli,d,a.tcp_only)
     web_server=None; gui_env=os.environ.copy()
     try:
-        if 'html-overlay' in host.rpc('version')['capabilities']:
+        disabled_values={'0','off','false','no','none','disable','disabled'}
+        plugin_present=(Path(a.driver).resolve().parent/'webengine').is_dir()
+        env_override=gui_env.get('SHELLSTEAD_WEBENGINE_PLUGIN','').strip().lower()
+        if a.webengine=='off':
+            gui_env['SHELLSTEAD_WEBENGINE_PLUGIN']='0'
+            gui_env.pop('SHELLSTEAD_REQUIRE_WEBENGINE',None)
+            want_web_server=False
+        elif a.webengine=='on':
+            gui_env['SHELLSTEAD_REQUIRE_WEBENGINE']='1'
+            want_web_server=True
+        else:
+            want_web_server=(plugin_present or bool(env_override)) and env_override not in disabled_values
+        if want_web_server:
             class Page(BaseHTTPRequestHandler):
                 def do_GET(self):
                     body=b'<html><head><title>Shellstead URL</title></head><body>URL overlay loaded</body></html>'

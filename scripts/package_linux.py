@@ -96,6 +96,10 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--revision", default=None)
     p.add_argument("--patchelf", default="patchelf")
+    p.add_argument("--webengine-output", type=Path, default=None,
+                   help="Optional path for shellstead-webengine_<ver>_amd64.deb")
+    p.add_argument("--no-webengine", action="store_true",
+                   help="Skip building the optional shellstead-webengine add-on package")
     a = p.parse_args()
     if platform.machine() != "x86_64":
         p.error("This package recipe currently targets amd64 only")
@@ -138,6 +142,11 @@ def main():
     if not qt_dir or Path(qt_dir[1]).resolve() != (qt_libs / "cmake/Qt6").resolve():
         p.error("Build and package must use the same Qt SDK")
     output = a.output.resolve()
+    name_ver = re.search(r"_([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)_amd64\.deb$", output.name)
+    if name_ver and (name_ver[1] != version or name_ver[2] != revision):
+        p.error(
+            f"Output filename {output.name} expects {name_ver[1]}-{name_ver[2]}, "
+            f"but build metadata is {version}-{revision}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="shellstead-deb-") as temporary:
         work = Path(temporary)
@@ -161,11 +170,8 @@ def main():
                     copy_file(source, runtime / "share/shellstead" / source.relative_to(REPO))
         copy_file(REPO / "scripts/install_hooks.py", runtime / "share/shellstead/scripts/install_hooks.py")
 
-        # Include the actual QML import closure for compiled QML files only.
-        webengine_enabled = "SHELLSTEAD_WEBENGINE:BOOL=ON" in cache
+        # Base package includes only core QML imports; optional WebEngine lives in shellstead-webengine.
         qml_files = [REPO / "src/gui/qml/Main.qml", REPO / "src/gui/qml/SessionView.qml"]
-        if webengine_enabled:
-            qml_files.append(REPO / "src/gui/qml/WebOverlay.qml")
         modules = json.loads(run(qt_libexecs / "qmlimportscanner", "-qmlFiles", *qml_files, "-importPath", qt_qml))
         roots = {Path(x["path"]).resolve() for x in modules if x.get("path")}
         for source in sorted(roots):
@@ -197,18 +203,6 @@ def main():
                 if group == "wayland-shell-integration" and source.name == "liblayer-shell.so":
                     continue
                 copy_file(source, runtime / "plugins" / group / source.name)
-
-        # WebEngine requires a helper process, data packs and locales beside its libraries.
-        if "SHELLSTEAD_WEBENGINE:BOOL=ON" in (build / "CMakeCache.txt").read_text():
-            copy_file(qt_libexecs / "QtWebEngineProcess", runtime / "libexec/QtWebEngineProcess")
-            (runtime / "libexec/QtWebEngineProcess").chmod(0o755)
-            for source_dir, dest_rel in (
-                (qt_data / "resources", "resources"),
-                (qt_translations / "qtwebengine_locales", "translations/qtwebengine_locales"),
-            ):
-                for source in source_dir.rglob("*"):
-                    if source.is_file():
-                        copy_file(source, runtime / dest_rel / source.relative_to(source_dir))
 
         # Copy only libraries supplied by this exact SDK. Everything else remains
         # a distribution-managed dependency (including libc and graphics drivers).
@@ -290,22 +284,37 @@ def main():
             rpath = run(a.patchelf, "--print-rpath", binary)
             if not rpath or any(entry != "$ORIGIN" and not entry.startswith("$ORIGIN/") for entry in rpath.split(":")):
                 raise RuntimeError(f"Non-relocatable runtime search path in {binary}: {rpath}")
+        plugin_so = build / "webengine/shellstead-webengine.so"
+        overlay_qml = build / "webengine/WebOverlay.qml"
+        build_webengine_pkg = (
+            not a.no_webengine and is_system_libdir and plugin_so.is_file() and overlay_qml.is_file()
+        )
+        if a.webengine_output and not build_webengine_pkg:
+            raise RuntimeError(
+                "Cannot build shellstead-webengine package without distro Qt libraries and built webengine plugin")
+        webengine_output = (
+            a.webengine_output.resolve()
+            if a.webengine_output
+            else output.parent / f"shellstead-webengine_{version}-{a.revision}_amd64.deb"
+        )
         record = {"version": version + "-" + a.revision, "architecture": "amd64", "qt": qt_version,
                   "source_commit": run("git", "-C", REPO, "rev-parse", "HEAD"),
                   "source_dirty": bool(run("git", "-C", REPO, "status", "--porcelain")),
                   "depends": deps, "external_sonames": sorted(external),
                   "required_glibc": list(glibc), "required_glibcxx": list(glibcxx),
                   "private_libraries": sorted(seen),
+                  "webengine_plugin_package": webengine_output.name if build_webengine_pkg else None,
                   "binary_sha256": {str(x.relative_to(runtime)): hashlib.sha256(x.read_bytes()).hexdigest()
                                     for x in binaries}}
         (doc / "build-manifest.json").write_text(json.dumps(record, indent=2) + "\n")
         control = root / "DEBIAN"
         control.mkdir()
         size = sum(x.stat().st_size for x in root.rglob("*") if x.is_file()) // 1024
+        suggests = f"Suggests: shellstead-webengine (= {version}-{a.revision})\n" if build_webengine_pkg else ""
         (control / "control").write_text(
             f"Package: shellstead\nVersion: {version}-{a.revision}\nArchitecture: amd64\n"
             "Section: utils\nPriority: optional\nMaintainer: shellstead local build <noreply@localhost>\n"
-            f"Installed-Size: {size}\nDepends: {deps}\nRecommends: fonts-dejavu-mono\n"
+            f"Installed-Size: {size}\nDepends: {deps}\nRecommends: fonts-dejavu-mono\n{suggests}"
             "Description: Native terminal with workspaces and persistent sessions\n"
             " Local development build with a Qt Quick GPU interface, split panes,\n"
             " scratch terminals and a detached shell daemon. Includes a private\n"
@@ -318,6 +327,77 @@ def main():
             for x in sorted(root.rglob("*")) if x.is_file() and not x.is_symlink() and control not in x.parents))
         print(run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", root, output))
         print(f"Package: {output}\nDepends: {deps}")
+
+        if build_webengine_pkg:
+            wroot = work / "webengine-root"
+            wruntime = wroot / "usr/lib/shellstead/webengine"
+            target_so = wruntime / "shellstead-webengine.so"
+            copy_file(plugin_so, target_so)
+            run(a.patchelf, "--set-rpath", "$ORIGIN/../lib", target_so)
+            run("strip", "--strip-unneeded", target_so)
+            copy_file(overlay_qml, wruntime / "WebOverlay.qml")
+
+            wexternal = set()
+            for needed in re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", run("readelf", "-d", target_so)):
+                if needed in seen or (libs / needed).exists():
+                    continue
+                wexternal.add(needed)
+            unmapped = {x for x in wexternal if not x.startswith("libQt6WebEngine")} - mapping.keys()
+            if unmapped:
+                raise RuntimeError(f"Unmapped system libraries in webengine plugin: {sorted(unmapped)}")
+
+            qt_parts = qt_version.split(".")
+            next_qt_minor = f"{qt_parts[0]}.{int(qt_parts[1]) + 1}~"
+            wdeps_list = [
+                f"shellstead (= {version}-{a.revision})",
+                f"libqt6webenginequick6 (>= {qt_version}~)",
+                f"libqt6webenginequick6 (<< {next_qt_minor})",
+                f"libqt6webenginecore6-bin (>= {qt_version}~)",
+                "libqt6webengine6-data",
+                f"qml6-module-qtwebengine (>= {qt_version}~)",
+                f"qml6-module-qtwebengine-controlsdelegates (>= {qt_version}~)",
+                "qml6-module-qtwebchannel",
+            ]
+            wsym = run("readelf", "--version-info", target_so)
+            wglibc = re.findall(r"GLIBC_([0-9.]+)", wsym)
+            wmap = dict(mapping)
+            if wglibc:
+                max_wglibc = max(tuple(map(int, x.split("."))) for x in wglibc)
+                wmap["libc.so.6"] = "libc6 (>= " + ".".join(map(str, max_wglibc)) + ")"
+            for name in wexternal:
+                if name in wmap and wmap[name] != "libc6":
+                    wdeps_list.append(wmap[name])
+            wdeps = ", ".join(sorted(set(wdeps_list)))
+
+            wdoc = wroot / "usr/share/doc/shellstead-webengine"
+            copy_file(ASSETS / "copyright-webengine", wdoc / "copyright")
+            wrecord = {
+                "version": f"{version}-{a.revision}",
+                "architecture": "amd64",
+                "qt": qt_version,
+                "depends": wdeps,
+                "plugin_sha256": hashlib.sha256(target_so.read_bytes()).hexdigest(),
+                "qml_sha256": hashlib.sha256((wruntime / "WebOverlay.qml").read_bytes()).hexdigest(),
+            }
+            (wdoc / "build-manifest.json").write_text(json.dumps(wrecord, indent=2) + "\n")
+
+            wcontrol = wroot / "DEBIAN"
+            wcontrol.mkdir()
+            wsize = max(1, sum(x.stat().st_size for x in wroot.rglob("*") if x.is_file()) // 1024)
+            (wcontrol / "control").write_text(
+                f"Package: shellstead-webengine\nVersion: {version}-{a.revision}\nArchitecture: amd64\n"
+                "Section: utils\nPriority: optional\nMaintainer: shellstead local build <noreply@localhost>\n"
+                f"Installed-Size: {wsize}\nDepends: {wdeps}\n"
+                "Description: Optional HTML and URL overlay plugin for Shellstead\n"
+                " Startup plugin and QML overlay view adding Qt WebEngine HTML and\n"
+                " HTTP/HTTPS URL overlays to Shellstead using the distribution's Qt\n"
+                " WebEngine runtime.\n")
+            (wcontrol / "md5sums").write_text("".join(
+                hashlib.md5(x.read_bytes()).hexdigest() + "  " + str(x.relative_to(wroot)) + "\n"
+                for x in sorted(wroot.rglob("*")) if x.is_file() and not x.is_symlink() and wcontrol not in x.parents))
+            webengine_output.parent.mkdir(parents=True, exist_ok=True)
+            print(run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", wroot, webengine_output))
+            print(f"WebEngine package: {webengine_output}\nDepends: {wdeps}")
 
 
 if __name__ == "__main__":

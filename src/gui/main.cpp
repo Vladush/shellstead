@@ -1,12 +1,10 @@
 #include "bridge.hpp"
 #include "hotkey.hpp"
 #include "terminal_item.hpp"
+#include "webengine_plugin.hpp"
 #include "window_activation.hpp"
 #include "shellstead/ipc.hpp"
 #include <QApplication>
-#ifdef SHELLSTEAD_WEBENGINE
-#include <QtWebEngineQuick/qtwebenginequickglobal.h>
-#endif
 #include <QByteArray>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -78,9 +76,7 @@ int main(int argc, char** argv) {
     const std::span<char*> cli_args(argv, static_cast<std::size_t>(argc));
     int qt_argc = 1; std::array<char*, 2> qt_argv{cli_args[0], nullptr};
     const ScopedQtMessageFilter qtMessageFilter;
-#ifdef SHELLSTEAD_WEBENGINE
-    QtWebEngineQuick::initialize();
-#endif
+    const auto webenginePlugin = shellstead::load_webengine_plugin_before_application(cli_args[0]);
     QApplication app(qt_argc, qt_argv.data()); app.setApplicationName("shellstead"); app.setOrganizationName("shellstead");
     app.setApplicationDisplayName("Shellstead");
     app.setApplicationVersion(SHELLSTEAD_FULL_VERSION);
@@ -129,7 +125,7 @@ int main(int argc, char** argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         }
-        Bridge bridge(endpoint, token, window);
+        Bridge bridge(endpoint, token, window, webenginePlugin.available, webenginePlugin.overlayUrl);
         QObject::connect(&bridge, &Bridge::windowClosedRequested, &app, &QCoreApplication::quit);
         QObject::connect(&bridge, &Bridge::commandFinished, &app, [&](const QString& command, const QVariantMap& response) {
             if (command != "window.new") return;
@@ -141,7 +137,9 @@ int main(int argc, char** argv) {
             if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), arguments))
                 std::cerr << "Could not open the new window; attach with --window " << id.toStdString() << '\n';
         });
-        QQmlApplicationEngine engine; engine.rootContext()->setContextProperty("controller", &bridge);
+        QQmlApplicationEngine engine;
+        shellstead::configure_webengine_qml_engine(engine, webenginePlugin);
+        engine.rootContext()->setContextProperty("controller", &bridge);
         engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));
         if (engine.rootObjects().isEmpty()) return 1;
         auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().front());

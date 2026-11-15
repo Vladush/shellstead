@@ -20,6 +20,7 @@ def main():
     p.add_argument("--root", required=True, type=Path)
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--tcp-only", action="store_true")
+    p.add_argument("--webengine", action="store_true")
     a = p.parse_args()
     root = a.root.resolve()
     out = a.output.resolve()
@@ -37,13 +38,15 @@ def main():
         token = str(state / "shellstead/shellstead.token")
         ready = Path(sock + ".ready.json")
 
-        def cli(*args):
+        def cli(*args, expect_ok=True):
             command = [str(root / "usr/bin/shellsteadctl"), *args, "--json"]
             if a.tcp_only:
                 command += ["--socket", endpoint, "--token-file", token]
             result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=8)
-            assert result.returncode == 0, (result.stdout, result.stderr)
-            return json.loads(result.stdout)["result"]
+            if expect_ok:
+                assert result.returncode == 0, (result.stdout, result.stderr)
+                return json.loads(result.stdout)["result"]
+            return result
 
         process = None
         try:
@@ -59,9 +62,26 @@ def main():
                 maps = eventually(lambda: Path(f"/proc/{process.pid}/maps").read_text())
                 qt_maps = sorted({line.split()[-1] for line in maps.splitlines()
                                   if "libQt6" in line or "libicu" in line})
-                assert qt_maps and all(Path(x).is_relative_to(root / "usr/lib/shellstead") for x in qt_maps), qt_maps
+                webengine_qt = ("libQt6WebEngine", "libQt6WebChannel", "libQt6Positioning")
+                core_qt_maps = [x for x in qt_maps if not any(w in Path(x).name for w in webengine_qt)]
+                assert core_qt_maps and all(Path(x).is_relative_to(root / "usr/lib/shellstead") for x in core_qt_maps), qt_maps
                 evidence["qt_loaded_only_from_package"] = True
                 evidence["qt_libraries_loaded"] = [Path(x).name for x in qt_maps]
+                if a.webengine:
+                    assert str(root / "usr/lib/shellstead/webengine/shellstead-webengine.so") in maps
+                    assert "html-overlay" in eventually(
+                        lambda: "html-overlay" in cli("version")["capabilities"] and cli("version")["capabilities"]
+                    )
+                    cli("session", "overlay", "open", "--html", "<html><head><title>PkgWeb</title></head><body>ok</body></html>")
+                    eventually(lambda: any(
+                        s.get("overlays") and s["overlays"][0].get("format") == "html"
+                        for w in cli("tree")["tree"]["workspaces"] for s in w["sessions"]))
+                    cli("session", "overlay", "close")
+                    evidence["webengine_plugin_loaded"] = True
+                else:
+                    assert "html-overlay" not in cli("version")["capabilities"]
+                    assert cli("session", "overlay", "open", "--html", "<p>no-plugin</p>", expect_ok=False).returncode != 0
+                    evidence["webengine_plugin_loaded"] = False
                 if env.get("QT_QPA_PLATFORM") == "xcb" and shutil.which("xprop"):
                     def window_properties():
                         result = subprocess.run(["xprop", "-name", "Shellstead", "WM_CLASS", "_NET_WM_ICON"],
