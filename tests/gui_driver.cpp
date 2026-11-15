@@ -77,7 +77,7 @@ int main(int argc,char**argv) {
     if (argc != 5) return 2;
     const std::span<char*> args(argv, static_cast<std::size_t>(argc));
     const std::string endpoint=args[1],token=shellstead::read_token(args[2]), screenshot=args[3], mode=args[4];
-    int count=1; std::array<char*, 2> qt_argv{args[0], nullptr}; QApplication app(count,qt_argv.data());QQuickStyle::setStyle("Fusion");
+    int count=1; std::array<char*, 2> qt_argv{args[0], nullptr}; QApplication app(count,qt_argv.data());QApplication::setApplicationVersion(SHELLSTEAD_FULL_VERSION);QQuickStyle::setStyle("Fusion");
     qmlRegisterType<TerminalItem>("Shellstead",1,0,"TerminalSurface");
     qmlRegisterUncreatableType<Bridge>("Shellstead",1,0,"Bridge","Provided by application");
     Bridge bridge(endpoint,token,"");QQmlApplicationEngine engine;engine.rootContext()->setContextProperty("controller",&bridge);
@@ -315,6 +315,10 @@ int main(int argc,char**argv) {
             wait([&]{return window->property("sidebarVisible").toBool() && sidebar->isVisible();},"Ctrl+Shift+B did not restore sidebar");
             click("brandButton");
             wait([&]{return find("aboutDialog") && find("aboutDialog")->property("visible").toBool();},"about dialog did not open");
+            require(find("aboutVersionLabel") &&
+                    find("aboutVersionLabel")->property("text").toString() ==
+                        QStringLiteral("v") + QStringLiteral(SHELLSTEAD_FULL_VERSION),
+                    "about dialog missing complete application version");
             QTest::keyClick(window, Qt::Key_Escape);
             wait([&]{return find("aboutDialog") && !find("aboutDialog")->property("visible").toBool();},"Escape did not close about dialog");
 

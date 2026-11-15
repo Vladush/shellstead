@@ -1250,6 +1250,7 @@ ApplicationWindow {
                         color: app.brandColor
                     }
                     Label {
+                        objectName: "aboutVersionLabel"
                         text: "v" + (Qt.application.version || "0.5.0")
                         font.pixelSize: 12
                         color: app.mutedColor
