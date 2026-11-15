@@ -219,6 +219,34 @@ ApplicationWindow {
         }
         return leadTile ? [leadTile].concat(ordered) : all
     }
+    function swarmSessionById(sessionId, root) {
+        if (!sessionId || !root || !root.id) return ({})
+        if (root.id === sessionId) return root
+        const list = root.companions || []
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].id === sessionId) return list[i]
+        }
+        return ({})
+    }
+    function syncIdListModel(model, ids) {
+        if (!model) return
+        const target = ids || []
+        for (let i = model.count - 1; i >= 0; --i) {
+            if (target.indexOf(model.get(i).tileId) < 0) model.remove(i, 1)
+        }
+        for (let j = 0; j < target.length; ++j) {
+            const wantId = target[j]
+            let found = -1
+            for (let k = j; k < model.count; ++k) {
+                if (model.get(k).tileId === wantId) { found = k; break }
+            }
+            if (found < 0) {
+                model.insert(j, {tileId: wantId})
+            } else if (found !== j) {
+                model.move(found, j, 1)
+            }
+        }
+    }
     function addSwarmPanel() {
         const root = app.currentRootSession
         if (!root || !root.id) return
@@ -582,7 +610,7 @@ ApplicationWindow {
                     }
                 }
                 Button { text: "+ Companion"; Layout.fillWidth: true; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.companion.new", {name: "companion"}) }
-                Button { text: "Close session"; Layout.fillWidth: true; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.close", {}) }
+                Button { text: controller.selectedSession.parentID ? "Close panel" : "Close session"; Layout.fillWidth: true; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.close", {}) }
                 Label { text: controller.connected ? "● Connected" : "○ Reconnecting…"; color: controller.connected ? app.brandColor : (app.isLight ? "#b45309" : "#f5b861"); font.pixelSize: 11 }
             }
         }
@@ -709,7 +737,22 @@ ApplicationWindow {
                 anchors.fill: parent; anchors.margins: 8
                 active: app.swarmActive
                 sourceComponent: Item {
+                    id: swarmContainer
                     anchors.fill: parent
+                    ListModel { id: swarmStackModel }
+                    ListModel { id: swarmGridModel }
+                    function syncModels() {
+                        const tiles = app.currentSwarmTiles || []
+                        const allIds = tiles.map(function(t) { return t.id })
+                        const stackIds = allIds.length > 1 ? allIds.slice(1) : []
+                        app.syncIdListModel(swarmStackModel, stackIds)
+                        app.syncIdListModel(swarmGridModel, allIds)
+                    }
+                    Component.onCompleted: syncModels()
+                    Connections {
+                        target: app
+                        function onCurrentSwarmTilesChanged() { swarmContainer.syncModels() }
+                    }
                     Loader {
                         anchors.fill: parent
                         active: app.currentSwarmMode === "main-stack"
@@ -719,6 +762,8 @@ ApplicationWindow {
                             Loader {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
+                                Layout.minimumWidth: 60
+                                Layout.minimumHeight: 40
                                 Layout.preferredWidth: Math.round(parent.width * 0.55)
                                 readonly property var tileSession: app.currentSwarmTiles.length > 0 ? app.currentSwarmTiles[0] : ({})
                                 readonly property int tileIndex: 0
@@ -729,20 +774,24 @@ ApplicationWindow {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
+                                Layout.minimumWidth: 60
+                                Layout.minimumHeight: 40
                                 Layout.preferredWidth: Math.round(parent.width * 0.45)
                                 spacing: 6
                                 Repeater {
-                                    model: app.currentSwarmTiles.length > 1 ? app.currentSwarmTiles.slice(1) : []
+                                    model: swarmStackModel
                                     delegate: Loader {
-                                        required property var modelData
+                                        required property string tileId
                                         required property int index
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
-                                        readonly property var tileSession: modelData
+                                        Layout.minimumWidth: 60
+                                        Layout.minimumHeight: 40
+                                        readonly property var tileSession: app.swarmSessionById(tileId, app.currentRootSession)
                                         readonly property int tileIndex: index + 1
                                         readonly property int tileTotal: app.currentSwarmTiles.length
                                         readonly property string rootId: app.currentRootSession.id || ""
-                                        sourceComponent: swarmTileComponent
+                                        sourceComponent: (tileSession && tileSession.id) ? swarmTileComponent : null
                                     }
                                 }
                             }
@@ -752,23 +801,30 @@ ApplicationWindow {
                         anchors.fill: parent
                         active: app.currentSwarmMode !== "main-stack"
                         sourceComponent: GridLayout {
+                            id: swarmGridLayout
                             anchors.fill: parent
                             rowSpacing: 6
                             columnSpacing: 6
-                            columns: app.currentSwarmMode === "rows" ? 1 : (app.currentSwarmMode === "columns" ? Math.max(1, app.currentSwarmTiles.length) : (app.currentSwarmTiles.length <= 4 ? 2 : 3))
+                            readonly property int gridColumns: app.currentSwarmMode === "rows" ? 1 : (app.currentSwarmMode === "columns" ? Math.max(1, app.currentSwarmTiles.length) : (app.currentSwarmTiles.length <= 4 ? 2 : 3))
+                            columns: gridColumns
                             Repeater {
-                                model: app.currentSwarmTiles
+                                model: swarmGridModel
                                 delegate: Loader {
-                                    required property var modelData
+                                    required property string tileId
                                     required property int index
+                                    readonly property int tileTotal: app.currentSwarmTiles.length
+                                    readonly property bool threeGrid: app.currentSwarmMode === "grid" && tileTotal === 3
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
-                                    Layout.rowSpan: (app.currentSwarmMode === "grid" && app.currentSwarmTiles.length === 3 && index === 0) ? 2 : 1
-                                    readonly property var tileSession: modelData
+                                    Layout.minimumWidth: 60
+                                    Layout.minimumHeight: 40
+                                    Layout.rowSpan: (threeGrid && index === 0) ? 2 : 1
+                                    Layout.row: app.currentSwarmMode === "rows" ? index : (app.currentSwarmMode === "columns" ? 0 : (threeGrid ? (index === 2 ? 1 : 0) : Math.floor(index / Math.max(1, swarmGridLayout.gridColumns))))
+                                    Layout.column: app.currentSwarmMode === "rows" ? 0 : (app.currentSwarmMode === "columns" ? index : (threeGrid ? (index === 0 ? 0 : 1) : (index % Math.max(1, swarmGridLayout.gridColumns))))
+                                    readonly property var tileSession: app.swarmSessionById(tileId, app.currentRootSession)
                                     readonly property int tileIndex: index
-                                    readonly property int tileTotal: app.currentSwarmTiles.length
                                     readonly property string rootId: app.currentRootSession.id || ""
-                                    sourceComponent: swarmTileComponent
+                                    sourceComponent: (tileSession && tileSession.id) ? swarmTileComponent : null
                                 }
                             }
                         }
@@ -779,7 +835,7 @@ ApplicationWindow {
                 anchors.fill: parent; anchors.margins: 10
                 active: app.dashboardVisible
                 sourceComponent: GridLayout {
-                    columns: controller.dashboard.length <= 9 ? 3 : 4; rowSpacing: 10; columnSpacing: 10
+                    columns: controller.dashboard.length <= 1 ? 1 : (controller.dashboard.length <= 4 ? 2 : (controller.dashboard.length <= 9 ? 3 : 4)); rowSpacing: 10; columnSpacing: 10
                     Repeater {
                         model: controller.dashboard
                         delegate: Rectangle {
@@ -818,7 +874,7 @@ ApplicationWindow {
                                     implicitHeight: 24
                                     palette.buttonText: hovered ? "#ff8b8b" : app.mutedColor
                                     ToolTip.visible: hovered
-                                    ToolTip.text: "Close session"
+                                    ToolTip.text: modelData.parentID ? "Close panel" : "Close session"
                                     onClicked: controller.command("session.close", {}, modelData.id)
                                 }
                             }

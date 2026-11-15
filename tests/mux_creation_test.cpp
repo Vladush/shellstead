@@ -393,8 +393,35 @@ void bounded_file_operations() {
     require(shutdown.wait_for(5s) == std::future_status::ready, "file shutdown settles cancellation"); shutdown.get(); f.cleaned(1);
     std::cout << "PASS: bounded config/image work rejects stale, cancelled, oversized and nonregular input\n";
 }
+void companion_close_keeps_group_selection() {
+    Fixture f;
+    auto active_id = [&]() {
+        for (const auto& s : f.sessions()) if (s.at("active").get<bool>()) return s.at("id").get<std::string>();
+        return std::string{};
+    };
+    const auto second = f.call("session.new", {{"name", "swarm-root"}}).at("id").get<std::string>();
+    std::vector<std::string> panels;
+    for (int i = 0; i < 5; ++i) {
+        panels.push_back(f.call("session.companion.new", {{"name", "p" + std::to_string(i + 2)}}, second).at("id").get<std::string>());
+    }
+    require(active_id() == panels.back(), "last companion should be active");
+    f.call("session.close", {}, panels.back());
+    f.cleaned(6);
+    require(active_id() == panels[3], "closing active companion should select surviving sibling instead of unrelated root");
+    f.call("session.close", {}, panels[3]);
+    f.cleaned(5);
+    require(active_id() == panels[2], "closing second companion should stay on remaining companion");
+    for (int i = 0; i < 3; ++i) {
+        f.call("session.close", {}, panels[i]);
+        f.cleaned(4 - i);
+    }
+    require(active_id() == second, "closing last companion should select its parent session");
+    f.call("session.close", {}, second);
+    f.cleaned(1);
+    std::cout << "PASS: closing companion panels preserves companion/parent selection within the workspace\n";
+}
 }
 int main() {
-    try { close_and_move(); rollback_recent_and_window(); capacity_cancellation_and_generation(); queued_close_and_shutdown(); child_requests_before_publication(); pane_slot_reservations(); bounded_file_operations(); }
+    try { close_and_move(); rollback_recent_and_window(); capacity_cancellation_and_generation(); queued_close_and_shutdown(); child_requests_before_publication(); pane_slot_reservations(); bounded_file_operations(); companion_close_keeps_group_selection(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

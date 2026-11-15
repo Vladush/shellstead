@@ -514,6 +514,21 @@ int main(int argc,char**argv) {
                 auto* b = qobject_cast<QQuickItem*>(find(name.c_str()));
                 return b && b->isVisible() && b->width() >= 10.0 && b->height() >= 10.0;
             };
+            auto swarmTermsSettled = [&](int expected) {
+                if (!swarmTilesSettled()) return false;
+                std::vector<TerminalItem*> terms;
+                collectTerminals(window->contentItem(), terms);
+                if (static_cast<int>(terms.size()) < expected) return false;
+                for (const auto* term : terms) {
+                    if (term->width() < 65.0 || term->height() < 40.0 ||
+                        term->frame().isEmpty() ||
+                        term->frame().value("cols").toInt() < 8 ||
+                        term->frame().value("rows").toInt() < 3) {
+                        return false;
+                    }
+                }
+                return true;
+            };
             click("addPanelButton");
             wait([&]{
                 const auto tiles = window->property("currentSwarmTiles").toList();
@@ -541,10 +556,82 @@ int main(int argc,char**argv) {
                 return !tiles.isEmpty() && tileId(tiles.front()) == watcherId && swarmTilesSettled();
             },"swarmPromote did not move watcher to lead position");
 
-            click("swarmLayoutButton");
-            wait([&]{return find("swarmLayoutMenu") && find("swarmLayoutMenu")->property("visible").toBool();},"swarmLayoutMenu did not open");
-            click("layoutMenuGrid");
-            wait([&]{return window->property("currentSwarmMode").toString() == QStringLiteral("grid") && swarmTilesSettled();},"layoutMenuGrid did not switch swarm to grid");
+            auto switchLayout = [&](const char* itemName, const char* modeName, int expectedTiles) {
+                click("swarmLayoutButton");
+                wait([&]{return find("swarmLayoutMenu") && find("swarmLayoutMenu")->property("visible").toBool();},"swarmLayoutMenu did not open");
+                click(itemName);
+                wait([&]{return window->property("currentSwarmMode").toString() == QString::fromLatin1(modeName) && swarmTermsSettled(expectedTiles);},"swarm layout switch failed");
+            };
+            switchLayout("layoutMenuGrid", "grid", 3);
+
+            // 1 shell + 3 companion panels must all appear as live tiles in Dashboard.
+            click("addPanelButton");
+            wait([&]{return window->property("currentSwarmTiles").toList().size() == 4 && swarmTermsSettled(4);},"addPanelButton did not reach 1+3 panels");
+            std::vector<std::string> fourPanelIds;
+            for (const auto& entry : window->property("currentSwarmTiles").toList()) {
+                fourPanelIds.push_back(tileId(entry));
+            }
+            click("dashboardButton");
+            wait([&]{return window->property("dashboardVisible").toBool();},"dashboard did not open for 1+3 swarm");
+            wait([&]{
+                const auto dash = bridge.dashboard();
+                for (const auto& id : fourPanelIds) {
+                    const bool inModel = std::any_of(dash.begin(), dash.end(), [&](const QVariant& item) {
+                        return item.toMap().value(QStringLiteral("id")).toString().toStdString() == id;
+                    });
+                    if (!inModel) return false;
+                    auto* card = qobject_cast<QQuickItem*>(find(("dashboardTile-" + id).c_str()));
+                    if (!card || !card->isVisible() || card->width() < 40.0 || card->height() < 40.0) return false;
+                    std::vector<TerminalItem*> tileTerms;
+                    collectTerminals(card, tileTerms);
+                    if (tileTerms.empty() || tileTerms.front()->width() < 40.0 || tileTerms.front()->height() < 40.0 ||
+                        tileTerms.front()->frame().isEmpty()) {
+                        return false;
+                    }
+                }
+                return true;
+            },"dashboard omitted or unpolished 1+3 shell/panel tiles");
+            click("dashboardButton");
+            wait([&]{return !window->property("dashboardVisible").toBool() && window->property("swarmActive").toBool() && swarmTermsSettled(4);},"dashboard close did not restore 1+3 swarm");
+
+            // 1 shell + 5 companion panels -> close 2 must keep 4 rendered panels (not solo shell).
+            auto closeExtraPanel = [&](int expectedAfter) {
+                std::string target;
+                for (const auto& entry : window->property("currentSwarmTiles").toList()) {
+                    const auto tid = tileId(entry);
+                    if (tid != originalSid && tid != watcherId && tid != newPanelId) target = tid;
+                }
+                require(!target.empty(), "expected extra companion panel to close");
+                const std::string closeBtn = "swarmClose-" + target;
+                wait([&]{return buttonSettled(closeBtn);},"extra swarmClose button missing");
+                click(closeBtn.c_str());
+                wait([&]{
+                    const auto tiles = window->property("currentSwarmTiles").toList();
+                    return tiles.size() == expectedAfter && std::none_of(tiles.begin(), tiles.end(), [&](const auto& entry) {
+                        return tileId(entry) == target;
+                    });
+                },"closing extra companion panel failed");
+            };
+            for (int i = 0; i < 2; ++i) {
+                click("addPanelButton");
+                wait([&]{return window->property("currentSwarmTiles").toList().size() == i + 5;},"add 1+5 panels in grid");
+            }
+            switchLayout("layoutMenuColumns", "columns", 6);
+            closeExtraPanel(5);
+            closeExtraPanel(4);
+            wait([&]{return window->property("swarmActive").toBool() && window->property("currentSwarmMode").toString() == QStringLiteral("columns") && swarmTermsSettled(4);},"closing 2 of 1+5 panels in columns did not preserve 4 live tiles");
+
+            for (int i = 0; i < 2; ++i) {
+                click("addPanelButton");
+                wait([&]{return window->property("currentSwarmTiles").toList().size() == i + 5;},"re-add 1+5 panels for main-stack");
+            }
+            switchLayout("layoutMenuMainStack", "main-stack", 6);
+            closeExtraPanel(5);
+            closeExtraPanel(4);
+            wait([&]{return window->property("swarmActive").toBool() && window->property("currentSwarmMode").toString() == QStringLiteral("main-stack") && swarmTermsSettled(4);},"closing 2 of 1+5 panels in main-stack did not preserve 4 live tiles");
+
+            closeExtraPanel(3);
+            switchLayout("layoutMenuGrid", "grid", 3);
 
             const std::string closeNewPanel = "swarmClose-" + newPanelId;
             wait([&]{return buttonSettled(closeNewPanel);},"swarmClose button missing");

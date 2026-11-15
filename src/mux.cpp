@@ -10,6 +10,7 @@
 #include "shellstead/pty_session.hpp"
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <regex>
 #include <sstream>
 #include <cctype>
@@ -264,6 +265,15 @@ struct MuxState::Impl {
         for (const auto& ws : w.workspaces) for (const auto& child : ws.sessions)
             if (child->parent == s->id) saved["companions"].push_back(capture(child));
         recent.push_front(saved); while (recent.size() > 64) recent.pop_back();
+        const auto parent_id = s->parent;
+        std::string owner_ws_id;
+        std::size_t owner_index = 0;
+        for (const auto& ws : w.workspaces) {
+            for (std::size_t i = 0; i < ws.sessions.size(); ++i) {
+                if (ws.sessions[i]->id == s->id) { owner_ws_id = ws.id; owner_index = i; break; }
+            }
+            if (!owner_ws_id.empty()) break;
+        }
         std::set<std::string> removed{s->id};
         for (const auto& ws : w.workspaces) for (const auto& child : ws.sessions)
             if (child->parent == s->id) removed.insert(child->id);
@@ -282,7 +292,27 @@ struct MuxState::Impl {
         }
         if (removed.contains(w.selected)) {
             w.selected.clear();
-            for (auto& ws : w.workspaces) if (!ws.sessions.empty()) { select(w, ws.sessions.front(), false); break; }
+            std::shared_ptr<Session> fallback;
+            for (auto& ws : w.workspaces) {
+                if (ws.id != owner_ws_id || ws.sessions.empty()) continue;
+                if (!parent_id.empty()) {
+                    std::size_t best_distance = std::numeric_limits<std::size_t>::max();
+                    for (std::size_t i = 0; i < ws.sessions.size(); ++i) {
+                        if (ws.sessions[i]->parent != parent_id) continue;
+                        const std::size_t dist = i >= owner_index ? (i - owner_index) : (owner_index - i);
+                        if (dist < best_distance) { best_distance = dist; fallback = ws.sessions[i]; }
+                    }
+                    if (!fallback) {
+                        for (const auto& item : ws.sessions) if (item->id == parent_id) { fallback = item; break; }
+                    }
+                }
+                if (!fallback) fallback = ws.sessions[std::min(owner_index, ws.sessions.size() - 1)];
+                break;
+            }
+            if (!fallback) {
+                for (auto& ws : w.workspaces) if (!ws.sessions.empty()) { fallback = ws.sessions.front(); break; }
+            }
+            if (fallback) select(w, fallback, false);
         }
         persisted_changed();
         check_waiters();

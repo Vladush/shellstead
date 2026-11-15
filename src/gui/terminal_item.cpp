@@ -15,7 +15,8 @@ TerminalItem::TerminalItem(QQuickItem* parent) : QQuickRhiItem(parent) {
     QFontMetrics metrics(font); cellSize_ = {metrics.horizontalAdvance('M'), metrics.height() + 2};
     resizeTimer_.setSingleShot(true); resizeTimer_.setInterval(40);
     connect(&resizeTimer_, &QTimer::timeout, this, [this] {
-        if (!bridge_ || paneId_.isEmpty() || viewOnly_ || !isVisible()) return;
+        if (!bridge_ || paneId_.isEmpty() || viewOnly_ || !isVisible() ||
+            width() < cellSize_.width() || height() < cellSize_.height()) return;
         QSize size(qBound(1, int(width()) / cellSize_.width(), 512), qBound(1, int(height()) / cellSize_.height(), 256));
         if (size == lastSize_) return;
         lastSize_ = size; bridge_->command("shellstead.resize", {{"cols", size.width()}, {"rows", size.height()}}, paneId_);
