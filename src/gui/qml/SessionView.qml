@@ -77,29 +77,35 @@ Item {
         return ""
     }
     Rectangle { anchors.fill: parent; color: root.isLightTheme ? "#f4f6f9" : "#10151e" }
-    SplitView {
+    Item {
         id: split
-        property bool lightTheme: root.isLightTheme
         anchors.fill: parent
-        orientation: root.session.splitAxis === "horizontal" ? Qt.Vertical : Qt.Horizontal
-        handle: Rectangle {
-            implicitWidth: 5; implicitHeight: 5
-            color: SplitHandle.pressed ? "#69d5ad" : SplitHandle.hovered ? "#8fe2c4" : ((parent && parent.lightTheme) ? "#c8d2e0" : "#303a49")
-            HoverHandler {
-                cursorShape: root.session.splitAxis === "horizontal" ? Qt.SplitVCursor : Qt.SplitHCursor
-            }
+        readonly property bool splitActive: !!root.session.split && !root.session.scratch
+        readonly property bool verticalAxis: root.session.splitAxis === "horizontal"
+        readonly property real serverRatio: root.session.splitRatio || 0.5
+        property bool draggingHandle: false
+        property real dragRatio: 0.5
+        readonly property real effectiveRatio: draggingHandle ? dragRatio : serverRatio
+        readonly property int handleThickness: 5
+        readonly property real availSpan: Math.max(0, (verticalAxis ? height : width) - handleThickness)
+        readonly property real minSpan: verticalAxis ? 40 : 60
+        function clampedRatio(raw) {
+            if (availSpan <= minSpan * 2) return 0.5
+            const minR = minSpan / availSpan
+            const maxR = 1.0 - minR
+            return Math.max(0.05, Math.min(0.95, Math.max(minR, Math.min(maxR, raw))))
         }
+        readonly property real firstSpan: Math.round(availSpan * clampedRatio(effectiveRatio))
         TerminalSurface {
             id: primary; objectName: root.viewOnly ? "previewTerminal" : (root.isActiveTile ? "primaryTerminal" : "swarmTerminal-" + (root.session.id || ""))
             fontSize: root.uiFontSize
             bridge: controller
             paneId: root.session.scratch ? root.surface("scratch") : root.surface("primary")
             viewOnly: root.viewOnly
-            SplitView.minimumWidth: 60; SplitView.minimumHeight: 40
-            SplitView.fillWidth: !(root.session.split && !root.session.scratch)
-            SplitView.fillHeight: !(root.session.split && !root.session.scratch)
-            SplitView.preferredWidth: root.session.split && !root.session.scratch ? split.width * (root.session.splitRatio || 0.5) : split.width
-            SplitView.preferredHeight: root.session.split && !root.session.scratch ? split.height * (root.session.splitRatio || 0.5) : split.height
+            x: 0
+            y: 0
+            width: split.splitActive && !split.verticalAxis ? split.firstSpan : split.width
+            height: split.splitActive && split.verticalAxis ? split.firstSpan : split.height
             onActivated: {
                 if (!root.session.active && root.session.id) controller.command("session.select", {}, root.session.id)
                 if (!root.session.scratch && root.session.id) controller.command("session.focus", {pane: "left"}, root.session.id)
@@ -111,15 +117,64 @@ Item {
             }
             onPaneIdChanged: if (!viewOnly && root.isActiveTile && visible) forceActiveFocus()
         }
+        Rectangle {
+            id: splitHandle
+            visible: split.splitActive
+            x: split.verticalAxis ? 0 : split.firstSpan
+            y: split.verticalAxis ? split.firstSpan : 0
+            width: split.verticalAxis ? split.width : split.handleThickness
+            height: split.verticalAxis ? split.handleThickness : split.height
+            z: 5
+            color: (splitHandleMouse.pressed || split.draggingHandle)
+                       ? "#69d5ad"
+                       : (splitHandleMouse.containsMouse ? "#8fe2c4" : (root.isLightTheme ? "#c8d2e0" : "#303a49"))
+            MouseArea {
+                id: splitHandleMouse
+                anchors.fill: parent
+                enabled: !root.viewOnly
+                hoverEnabled: true
+                preventStealing: true
+                acceptedButtons: Qt.LeftButton
+                cursorShape: split.verticalAxis ? Qt.SplitVCursor : Qt.SplitHCursor
+                property real startCoord: 0
+                property real startRatio: 0.5
+                onPressed: mouse => {
+                    startCoord = split.verticalAxis
+                        ? splitHandleMouse.mapToItem(split, mouse.x, mouse.y).y
+                        : splitHandleMouse.mapToItem(split, mouse.x, mouse.y).x
+                    startRatio = split.clampedRatio(split.serverRatio)
+                    split.dragRatio = startRatio
+                    split.draggingHandle = true
+                    mouse.accepted = true
+                }
+                onPositionChanged: mouse => {
+                    if (!pressed || !split.draggingHandle || split.availSpan <= 0) return
+                    const curCoord = split.verticalAxis
+                        ? splitHandleMouse.mapToItem(split, mouse.x, mouse.y).y
+                        : splitHandleMouse.mapToItem(split, mouse.x, mouse.y).x
+                    split.dragRatio = split.clampedRatio(startRatio + (curCoord - startCoord) / split.availSpan)
+                }
+                onReleased: {
+                    const finalRatio = split.clampedRatio(split.dragRatio)
+                    split.draggingHandle = false
+                    if (root.session.split && !root.viewOnly && Math.abs(finalRatio - split.serverRatio) > 0.01) {
+                        controller.command("session.resize", {splitRatio: finalRatio}, root.session.id)
+                    }
+                }
+                onCanceled: split.draggingHandle = false
+            }
+        }
         TerminalSurface {
             id: secondary; objectName: root.viewOnly ? "previewSplit" : (root.isActiveTile ? "splitTerminal" : "swarmSplit-" + (root.session.id || ""))
-            visible: !!root.session.split && !root.session.scratch
+            visible: split.splitActive
             fontSize: root.uiFontSize
             bridge: controller
             paneId: visible ? root.surface("right") : ""
             viewOnly: root.viewOnly
-            SplitView.fillWidth: true; SplitView.fillHeight: true
-            SplitView.minimumWidth: 60; SplitView.minimumHeight: 40
+            x: split.verticalAxis ? 0 : split.firstSpan + split.handleThickness
+            y: split.verticalAxis ? split.firstSpan + split.handleThickness : 0
+            width: split.verticalAxis ? split.width : Math.max(0, split.width - split.firstSpan - split.handleThickness)
+            height: split.verticalAxis ? Math.max(0, split.height - split.firstSpan - split.handleThickness) : split.height
             onActivated: {
                 if (!root.session.active && root.session.id) controller.command("session.select", {}, root.session.id)
                 if (root.session.id) controller.command("session.focus", {pane: "right"}, root.session.id)
@@ -129,11 +184,6 @@ Item {
                 const pt = secondary.mapToItem(root, x, y)
                 terminalContextMenu.popup(root, pt.x, pt.y)
             }
-        }
-        onResizingChanged: if (!resizing && root.session.split && !root.viewOnly) {
-            const ratio = orientation === Qt.Horizontal ? primary.width / width : primary.height / height
-            if (Math.abs(ratio - (root.session.splitRatio || 0.5)) > 0.01)
-                controller.command("session.resize", {splitRatio: ratio}, root.session.id)
         }
     }
     Rectangle {
