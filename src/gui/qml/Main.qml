@@ -55,12 +55,39 @@ ApplicationWindow {
         app.overlayRects = next
         app.overlayRectVersion += 1
     }
+    function defaultSwarmLayout() {
+        return {
+            mainRatio: 0.55,
+            stackWeights: [],
+            colWeights: [],
+            rowWeights: [],
+            gridAxis: "auto",
+            rowColWeights: [],
+            colRowWeights: []
+        }
+    }
     function swarmLayoutFor(rootId, map) {
         const entry = (rootId && map && map[rootId]) ? map[rootId] : null
-        return entry || { mainRatio: 0.55, stackWeights: [], colWeights: [], rowWeights: [] }
+        return entry || app.defaultSwarmLayout()
+    }
+    function cloneMatrix(rows) {
+        if (!rows || !rows.length) return []
+        const out = []
+        for (let i = 0; i < rows.length; ++i) out.push((rows[i] || []).slice())
+        return out
+    }
+    function isSwarmLayoutDefault(entry) {
+        if (!entry) return true
+        const ratio = entry.mainRatio !== undefined ? entry.mainRatio : 0.55
+        return Math.abs(ratio - 0.55) < 0.001 &&
+               !(entry.stackWeights && entry.stackWeights.length) &&
+               !(entry.colWeights && entry.colWeights.length) &&
+               !(entry.rowWeights && entry.rowWeights.length) &&
+               !(entry.rowColWeights && entry.rowColWeights.length) &&
+               !(entry.colRowWeights && entry.colRowWeights.length)
     }
     function hasCustomSwarmLayout(rootId, map) {
-        return !!(rootId && map && map[rootId])
+        return !!(rootId && map && map[rootId] && !app.isSwarmLayoutDefault(map[rootId]))
     }
     function cloneSwarmLayout(rootId) {
         const cur = app.swarmLayoutFor(rootId, app.swarmLayouts)
@@ -68,7 +95,10 @@ ApplicationWindow {
             mainRatio: cur.mainRatio !== undefined ? cur.mainRatio : 0.55,
             stackWeights: (cur.stackWeights || []).slice(),
             colWeights: (cur.colWeights || []).slice(),
-            rowWeights: (cur.rowWeights || []).slice()
+            rowWeights: (cur.rowWeights || []).slice(),
+            gridAxis: cur.gridAxis || "auto",
+            rowColWeights: app.cloneMatrix(cur.rowColWeights),
+            colRowWeights: app.cloneMatrix(cur.colRowWeights)
         }
     }
     function normalizedTrackWeights(raw, count) {
@@ -105,47 +135,342 @@ ApplicationWindow {
         }
         return { positions: positions, sizes: sizes, weights: weights, avail: avail }
     }
+    function adjustedTrackWeights(startWeights, index, totalCount, deltaPx, availPx, minPx) {
+        const base = app.normalizedTrackWeights(startWeights, totalCount)
+        if (index < 0 || index + 1 >= totalCount) return base
+        const avail = Math.max(1, availPx)
+        const pairTotal = base[index] + base[index + 1]
+        const minW = Math.min(pairTotal * 0.45, Math.max(10, minPx) / avail)
+        const nextFirst = Math.max(minW, Math.min(pairTotal - minW, base[index] + deltaPx / avail))
+        base[index] = nextFirst
+        base[index + 1] = pairTotal - nextFirst
+        return base
+    }
+    function isUniformTrack(weights) {
+        if (!weights || weights.length <= 1) return true
+        const eq = 1.0 / weights.length
+        for (let i = 0; i < weights.length; ++i) {
+            if (Math.abs(weights[i] - eq) > 0.002) return false
+        }
+        return true
+    }
+    function tracksNearlyEqual(matrix) {
+        if (!matrix || matrix.length <= 1) return true
+        const first = matrix[0] || []
+        for (let i = 1; i < matrix.length; ++i) {
+            const cur = matrix[i] || []
+            if (cur.length !== first.length) return false
+            for (let j = 0; j < first.length; ++j) {
+                if (Math.abs(cur[j] - first[j]) > 0.002) return false
+            }
+        }
+        return true
+    }
+    function allTracksUniform(matrix) {
+        if (!matrix || !matrix.length) return true
+        for (let i = 0; i < matrix.length; ++i) {
+            if (!app.isUniformTrack(matrix[i])) return false
+        }
+        return true
+    }
     function saveSwarmLayout(rootId, updated) {
         if (!rootId) return
         const next = Object.assign({}, app.swarmLayouts)
         next[rootId] = updated
         app.swarmLayouts = next
     }
+    function commitSwarmLayout(rootId, updated) {
+        if (!rootId) return
+        if (updated.gridAxis === "rows") {
+            if (app.tracksNearlyEqual(updated.rowColWeights)) {
+                const shared = (updated.rowColWeights && updated.rowColWeights.length) ? updated.rowColWeights[0].slice() : []
+                updated.colWeights = app.isUniformTrack(shared) ? [] : shared
+                updated.rowColWeights = []
+                updated.colRowWeights = []
+                updated.gridAxis = "auto"
+            } else if (app.allTracksUniform(updated.rowColWeights)) {
+                updated.colWeights = []
+                updated.rowColWeights = []
+                updated.colRowWeights = []
+                updated.gridAxis = "auto"
+            }
+        } else if (updated.gridAxis === "cols" && app.tracksNearlyEqual(updated.colRowWeights)) {
+            const shared = (updated.colRowWeights && updated.colRowWeights.length) ? updated.colRowWeights[0].slice() : []
+            updated.rowWeights = app.isUniformTrack(shared) ? [] : shared
+            updated.colRowWeights = []
+            updated.rowColWeights = []
+            updated.gridAxis = "auto"
+        }
+        if (app.isSwarmLayoutDefault(updated)) app.resetSwarmLayout(rootId)
+        else app.saveSwarmLayout(rootId, updated)
+    }
     function setSwarmMainRatio(rootId, ratio) {
         if (!rootId) return
         const updated = app.cloneSwarmLayout(rootId)
         updated.mainRatio = Math.max(0.15, Math.min(0.85, ratio))
-        app.saveSwarmLayout(rootId, updated)
+        app.commitSwarmLayout(rootId, updated)
     }
     function resizeSwarmTrackPair(rootId, axisKey, index, totalCount, startWeights, deltaPx, availPx, minPx) {
         if (!rootId || index < 0 || index + 1 >= totalCount) return
-        const avail = Math.max(1, availPx)
-        const base = app.normalizedTrackWeights(startWeights, totalCount)
-        const pairTotal = base[index] + base[index + 1]
-        const minW = Math.min(pairTotal * 0.45, Math.max(10, minPx) / avail)
-        const nextFirst = Math.max(minW, Math.min(pairTotal - minW, base[index] + deltaPx / avail))
-        base[index] = nextFirst
-        base[index + 1] = pairTotal - nextFirst
         const updated = app.cloneSwarmLayout(rootId)
-        updated[axisKey] = base
-        app.saveSwarmLayout(rootId, updated)
+        const next = app.adjustedTrackWeights(startWeights, index, totalCount, deltaPx, availPx, minPx)
+        updated[axisKey] = app.isUniformTrack(next) ? [] : next
+        app.commitSwarmLayout(rootId, updated)
+    }
+    function resizeSwarmGridTrack(rootId, kind, trackIndex, index, totalCount, seedAllWeights, startWeights, deltaPx, availPx, minPx) {
+        if (!rootId || trackIndex < 0 || index < 0 || index + 1 >= totalCount) return
+        const isRowCol = (kind === "rowCol")
+        const matrix = app.cloneMatrix(seedAllWeights)
+        while (matrix.length <= trackIndex) matrix.push(app.normalizedTrackWeights([], totalCount))
+        matrix[trackIndex] = app.adjustedTrackWeights(startWeights, index, totalCount, deltaPx, availPx, minPx)
+        const updated = app.cloneSwarmLayout(rootId)
+        updated.gridAxis = isRowCol ? "rows" : "cols"
+        updated[isRowCol ? "rowColWeights" : "colRowWeights"] = matrix
+        updated[isRowCol ? "colRowWeights" : "rowColWeights"] = []
+        app.commitSwarmLayout(rootId, updated)
+    }
+    function resizeSwarmCross(rootId, colIndex, rowIndex, colCount, rowCount, startColWeights, startRowWeights, deltaX, deltaY, colAvailPx, rowAvailPx) {
+        if (!rootId) return
+        const nextCols = app.adjustedTrackWeights(startColWeights, colIndex, colCount, deltaX, colAvailPx, 60)
+        const nextRows = app.adjustedTrackWeights(startRowWeights, rowIndex, rowCount, deltaY, rowAvailPx, 40)
+        const updated = app.cloneSwarmLayout(rootId)
+        updated.gridAxis = "auto"
+        updated.colWeights = app.isUniformTrack(nextCols) ? [] : nextCols
+        updated.rowWeights = app.isUniformTrack(nextRows) ? [] : nextRows
+        updated.rowColWeights = []
+        updated.colRowWeights = []
+        app.commitSwarmLayout(rootId, updated)
+    }
+    function resetSwarmGridTrack(rootId, kind, trackIndex, count) {
+        if (!rootId || !app.swarmLayouts[rootId]) return
+        const updated = app.cloneSwarmLayout(rootId)
+        if (kind === "cross") {
+            updated.colWeights = []
+            updated.rowWeights = []
+            updated.rowColWeights = []
+            updated.colRowWeights = []
+            updated.gridAxis = "auto"
+            app.commitSwarmLayout(rootId, updated)
+            return
+        }
+        const isRowCol = (kind === "rowCol")
+        const matrixKey = isRowCol ? "rowColWeights" : "colRowWeights"
+        const sharedKey = isRowCol ? "colWeights" : "rowWeights"
+        const expectedAxis = isRowCol ? "rows" : "cols"
+        if (updated.gridAxis === expectedAxis && updated[matrixKey] && trackIndex >= 0 && trackIndex < updated[matrixKey].length) {
+            updated[matrixKey][trackIndex] = app.normalizedTrackWeights([], Math.max(1, count))
+            app.commitSwarmLayout(rootId, updated)
+            return
+        }
+        updated[sharedKey] = []
+        app.commitSwarmLayout(rootId, updated)
     }
     function resetSwarmAxis(rootId, axisKey) {
         if (!rootId || !app.swarmLayouts[rootId]) return
         const updated = app.cloneSwarmLayout(rootId)
         if (axisKey === "mainRatio") updated.mainRatio = 0.55
         else updated[axisKey] = []
-        if (Math.abs(updated.mainRatio - 0.55) < 0.001 && !updated.stackWeights.length && !updated.colWeights.length && !updated.rowWeights.length) {
-            app.resetSwarmLayout(rootId)
-        } else {
-            app.saveSwarmLayout(rootId, updated)
-        }
+        app.commitSwarmLayout(rootId, updated)
     }
     function resetSwarmLayout(rootId) {
         if (!rootId || !app.swarmLayouts[rootId]) return
         const next = Object.assign({}, app.swarmLayouts)
         delete next[rootId]
         app.swarmLayouts = next
+    }
+    function finishSwarmGridPlan(tiles, handles) {
+        const handleMap = ({})
+        const handleIds = []
+        for (let i = 0; i < handles.length; ++i) {
+            handleMap[handles[i].id] = handles[i]
+            handleIds.push(handles[i].id)
+        }
+        return { tiles: tiles, handles: handles, handleMap: handleMap, handleIds: handleIds }
+    }
+    function makeLinearPlan(horizontalCols, n, totalW, totalH, gap, layout) {
+        const tiles = []
+        const handles = []
+        const raw = horizontalCols ? layout.colWeights : layout.rowWeights
+        const m = app.trackMetrics(raw, n, horizontalCols ? totalW : totalH, gap)
+        for (let i = 0; i < n; ++i) {
+            tiles.push(horizontalCols
+                ? { x: m.positions[i], y: 0, w: m.sizes[i], h: totalH }
+                : { x: 0, y: m.positions[i], w: totalW, h: m.sizes[i] })
+        }
+        for (let h = 0; h < n - 1; ++h) {
+            const cut = m.positions[h] + m.sizes[h]
+            handles.push({
+                id: (horizontalCols ? "swarmColHandle-" : "swarmRowHandle-") + h,
+                kind: horizontalCols ? "col" : "row",
+                horizontal: horizontalCols,
+                trackIndex: -1,
+                index: h,
+                totalCount: n,
+                x: horizontalCols ? cut : 0,
+                y: horizontalCols ? 0 : cut,
+                w: horizontalCols ? gap : totalW,
+                h: horizontalCols ? totalH : gap,
+                avail: m.avail,
+                minPx: horizontalCols ? 60 : 40,
+                weights: m.weights,
+                seedAllWeights: []
+            })
+        }
+        return app.finishSwarmGridPlan(tiles, handles)
+    }
+    function makeThreeGridPlan(totalW, totalH, gap, layout) {
+        const colM = app.trackMetrics(layout.colWeights, 2, totalW, gap)
+        const rowM = app.trackMetrics(layout.rowWeights, 2, totalH, gap)
+        const tiles = [
+            { x: colM.positions[0], y: 0, w: colM.sizes[0], h: totalH },
+            { x: colM.positions[1], y: rowM.positions[0], w: colM.sizes[1], h: rowM.sizes[0] },
+            { x: colM.positions[1], y: rowM.positions[1], w: colM.sizes[1], h: rowM.sizes[1] }
+        ]
+        const handles = [
+            {
+                id: "swarmColHandle-0", kind: "col", horizontal: true, trackIndex: -1,
+                index: 0, totalCount: 2, x: colM.positions[0] + colM.sizes[0], y: 0,
+                w: gap, h: totalH, avail: colM.avail, minPx: 60, weights: colM.weights, seedAllWeights: []
+            },
+            {
+                id: "swarmRowHandle-0", kind: "row", horizontal: false, trackIndex: -1,
+                index: 0, totalCount: 2, x: colM.positions[1], y: rowM.positions[0] + rowM.sizes[0],
+                w: colM.sizes[1], h: gap, avail: rowM.avail, minPx: 40, weights: rowM.weights, seedAllWeights: []
+            }
+        ]
+        return app.finishSwarmGridPlan(tiles, handles)
+    }
+    function buildFullGridPlan(n, totalW, totalH, gap, layout) {
+        const numCols = n <= 4 ? 2 : (n <= 9 ? 3 : Math.ceil(Math.sqrt(n)))
+        const numRows = Math.ceil(n / numCols)
+        const complete = (n === numCols * numRows)
+        const rawAxis = layout.gridAxis || "auto"
+        const axis = !complete ? "rows" : ((rawAxis === "rows" || rawAxis === "cols") ? rawAxis : "auto")
+        const tiles = new Array(n)
+        const handles = []
+
+        if (axis === "auto") {
+            const colM = app.trackMetrics(layout.colWeights, numCols, totalW, gap)
+            const rowM = app.trackMetrics(layout.rowWeights, numRows, totalH, gap)
+            const seedRows = []
+            const seedCols = []
+            for (let sr = 0; sr < numRows; ++sr) seedRows.push(colM.weights.slice())
+            for (let sc = 0; sc < numCols; ++sc) seedCols.push(rowM.weights.slice())
+            for (let r = 0; r < numRows; ++r) {
+                for (let c = 0; c < numCols; ++c) {
+                    tiles[r * numCols + c] = { x: colM.positions[c], y: rowM.positions[r], w: colM.sizes[c], h: rowM.sizes[r] }
+                }
+                for (let c2 = 0; c2 < numCols - 1; ++c2) {
+                    handles.push({
+                        id: "swarmGridColHandle-" + r + "-" + c2, kind: "rowCol", horizontal: true, trackIndex: r,
+                        index: c2, totalCount: numCols, x: colM.positions[c2] + colM.sizes[c2], y: rowM.positions[r],
+                        w: gap, h: rowM.sizes[r], avail: colM.avail, minPx: 60, weights: colM.weights, seedAllWeights: seedRows
+                    })
+                }
+            }
+            for (let colIdx = 0; colIdx < numCols; ++colIdx) {
+                for (let rowIdx = 0; rowIdx < numRows - 1; ++rowIdx) {
+                    handles.push({
+                        id: "swarmGridRowHandle-" + colIdx + "-" + rowIdx, kind: "colRow", horizontal: false, trackIndex: colIdx,
+                        index: rowIdx, totalCount: numRows, x: colM.positions[colIdx], y: rowM.positions[rowIdx] + rowM.sizes[rowIdx],
+                        w: colM.sizes[colIdx], h: gap, avail: rowM.avail, minPx: 40, weights: rowM.weights, seedAllWeights: seedCols
+                    })
+                }
+            }
+            for (let cr = 0; cr < numRows - 1; ++cr) {
+                for (let cc = 0; cc < numCols - 1; ++cc) {
+                    handles.push({
+                        id: "swarmGridCrossHandle-" + cc + "-" + cr, kind: "cross", horizontal: false,
+                        colIndex: cc, rowIndex: cr, colCount: numCols, rowCount: numRows,
+                        x: colM.positions[cc] + colM.sizes[cc] - 2, y: rowM.positions[cr] + rowM.sizes[cr] - 2,
+                        w: gap + 4, h: gap + 4, colAvail: colM.avail, rowAvail: rowM.avail,
+                        colWeights: colM.weights, rowWeights: rowM.weights
+                    })
+                }
+            }
+            return app.finishSwarmGridPlan(tiles, handles)
+        }
+
+        if (axis === "rows") {
+            const rowM = app.trackMetrics(layout.rowWeights, numRows, totalH, gap)
+            const rowCounts = []
+            const rowMatrices = []
+            let cursor = 0
+            for (let r = 0; r < numRows; ++r) {
+                const cnt = Math.min(numCols, n - cursor)
+                rowCounts.push(cnt)
+                const rawRowW = (layout.rowColWeights && r < layout.rowColWeights.length && layout.rowColWeights[r].length === cnt)
+                    ? layout.rowColWeights[r]
+                    : (cnt === numCols ? layout.colWeights : [])
+                rowMatrices.push(app.trackMetrics(rawRowW, cnt, totalW, gap))
+                cursor += cnt
+            }
+            const seedAllRows = rowMatrices.map(function(m) { return m.weights.slice() })
+            let tileIdx = 0
+            for (let r2 = 0; r2 < numRows; ++r2) {
+                const rcM = rowMatrices[r2]
+                const cnt2 = rowCounts[r2]
+                for (let c = 0; c < cnt2; ++c) {
+                    tiles[tileIdx++] = { x: rcM.positions[c], y: rowM.positions[r2], w: rcM.sizes[c], h: rowM.sizes[r2] }
+                }
+                for (let c2 = 0; c2 < cnt2 - 1; ++c2) {
+                    handles.push({
+                        id: "swarmGridColHandle-" + r2 + "-" + c2, kind: "rowCol", horizontal: true, trackIndex: r2,
+                        index: c2, totalCount: cnt2, x: rcM.positions[c2] + rcM.sizes[c2], y: rowM.positions[r2],
+                        w: gap, h: rowM.sizes[r2], avail: rcM.avail, minPx: 60, weights: rcM.weights, seedAllWeights: seedAllRows
+                    })
+                }
+            }
+            for (let rh = 0; rh < numRows - 1; ++rh) {
+                handles.push({
+                    id: "swarmRowHandle-" + rh, kind: "row", horizontal: false, trackIndex: -1,
+                    index: rh, totalCount: numRows, x: 0, y: rowM.positions[rh] + rowM.sizes[rh],
+                    w: totalW, h: gap, avail: rowM.avail, minPx: 40, weights: rowM.weights, seedAllWeights: []
+                })
+            }
+            return app.finishSwarmGridPlan(tiles, handles)
+        }
+
+        const colM = app.trackMetrics(layout.colWeights, numCols, totalW, gap)
+        const colMatrices = []
+        for (let c = 0; c < numCols; ++c) {
+            const rawColH = (layout.colRowWeights && c < layout.colRowWeights.length && layout.colRowWeights[c].length === numRows)
+                ? layout.colRowWeights[c]
+                : layout.rowWeights
+            colMatrices.push(app.trackMetrics(rawColH, numRows, totalH, gap))
+        }
+        const seedAllCols = colMatrices.map(function(m) { return m.weights.slice() })
+        for (let c2 = 0; c2 < numCols; ++c2) {
+            const crM = colMatrices[c2]
+            for (let r = 0; r < numRows; ++r) {
+                tiles[r * numCols + c2] = { x: colM.positions[c2], y: crM.positions[r], w: colM.sizes[c2], h: crM.sizes[r] }
+            }
+            for (let r2 = 0; r2 < numRows - 1; ++r2) {
+                handles.push({
+                    id: "swarmGridRowHandle-" + c2 + "-" + r2, kind: "colRow", horizontal: false, trackIndex: c2,
+                    index: r2, totalCount: numRows, x: colM.positions[c2], y: crM.positions[r2] + crM.sizes[r2],
+                    w: colM.sizes[c2], h: gap, avail: crM.avail, minPx: 40, weights: crM.weights, seedAllWeights: seedAllCols
+                })
+            }
+        }
+        for (let ch = 0; ch < numCols - 1; ++ch) {
+            handles.push({
+                id: "swarmColHandle-" + ch, kind: "col", horizontal: true, trackIndex: -1,
+                index: ch, totalCount: numCols, x: colM.positions[ch] + colM.sizes[ch], y: 0,
+                w: gap, h: totalH, avail: colM.avail, minPx: 60, weights: colM.weights, seedAllWeights: []
+            })
+        }
+        return app.finishSwarmGridPlan(tiles, handles)
+    }
+    function computeSwarmGridPlan(mode, tileTotal, totalW, totalH, gap, layout) {
+        const n = Math.max(0, tileTotal)
+        if (n <= 0 || totalW <= 0 || totalH <= 0) return app.finishSwarmGridPlan([], [])
+        if (n === 1) return app.finishSwarmGridPlan([{ x: 0, y: 0, w: totalW, h: totalH }], [])
+        if (mode === "columns") return app.makeLinearPlan(true, n, totalW, totalH, gap, layout)
+        if (mode === "rows") return app.makeLinearPlan(false, n, totalW, totalH, gap, layout)
+        if (n === 2) return app.makeLinearPlan(true, 2, totalW, totalH, gap, layout)
+        if (n === 3) return app.makeThreeGridPlan(totalW, totalH, gap, layout)
+        return app.buildFullGridPlan(n, totalW, totalH, gap, layout)
     }
     function dashboardGroupsFor(items) {
         const list = items || []
@@ -363,20 +688,23 @@ ApplicationWindow {
         }
         return ({})
     }
-    function syncIdListModel(model, ids) {
+    function syncIdListModel(model, ids, roleName) {
         if (!model) return
+        const key = roleName || "tileId"
         const target = ids || []
         for (let i = model.count - 1; i >= 0; --i) {
-            if (target.indexOf(model.get(i).tileId) < 0) model.remove(i, 1)
+            if (target.indexOf(model.get(i)[key]) < 0) model.remove(i, 1)
         }
         for (let j = 0; j < target.length; ++j) {
             const wantId = target[j]
             let found = -1
             for (let k = j; k < model.count; ++k) {
-                if (model.get(k).tileId === wantId) { found = k; break }
+                if (model.get(k)[key] === wantId) { found = k; break }
             }
             if (found < 0) {
-                model.insert(j, {tileId: wantId})
+                const obj = {}
+                obj[key] = wantId
+                model.insert(j, obj)
             } else if (found !== j) {
                 model.move(found, j, 1)
             }
@@ -1084,108 +1412,126 @@ ApplicationWindow {
                             readonly property int totalW: Math.max(0, width)
                             readonly property int totalH: Math.max(0, height)
                             readonly property int tileTotal: app.currentSwarmTiles.length
-                            readonly property int n: Math.max(1, tileTotal)
-                            readonly property bool threeGrid: app.currentSwarmMode === "grid" && tileTotal === 3
-                            readonly property int numCols: app.currentSwarmMode === "rows" ? 1 : (app.currentSwarmMode === "columns" ? n : (tileTotal <= 4 ? 2 : 3))
-                            readonly property int numRows: app.currentSwarmMode === "columns" ? 1 : (app.currentSwarmMode === "rows" ? n : (threeGrid ? 2 : Math.max(1, Math.ceil(n / numCols))))
-                            readonly property var colMetrics: app.trackMetrics(swarmContainer.currentLayout.colWeights, numCols, totalW, swarmContainer.gap)
-                            readonly property var rowMetrics: app.trackMetrics(swarmContainer.currentLayout.rowWeights, numRows, totalH, swarmContainer.gap)
+                            readonly property var layoutPlan: app.computeSwarmGridPlan(app.currentSwarmMode, tileTotal, totalW, totalH, swarmContainer.gap, swarmContainer.currentLayout)
+                            property string activeDragHandleId: ""
+                            ListModel { id: swarmHandlesModel }
+                            function syncHandles() {
+                                const ids = layoutPlan ? (layoutPlan.handleIds || []) : []
+                                app.syncIdListModel(swarmHandlesModel, ids, "handleId")
+                            }
+                            Component.onCompleted: syncHandles()
+                            onLayoutPlanChanged: {
+                                if (!activeDragHandleId) syncHandles()
+                            }
                             Repeater {
                                 model: swarmGridModel
                                 delegate: Loader {
                                     required property string tileId
                                     required property int index
-                                    readonly property int tileTotal: swarmGridPane.tileTotal
-                                    readonly property bool threeGrid: swarmGridPane.threeGrid
-                                    readonly property int tileRow: app.currentSwarmMode === "rows" ? index : (app.currentSwarmMode === "columns" ? 0 : (threeGrid ? (index === 2 ? 1 : 0) : Math.floor(index / Math.max(1, swarmGridPane.numCols))))
-                                    readonly property int tileCol: app.currentSwarmMode === "rows" ? 0 : (app.currentSwarmMode === "columns" ? index : (threeGrid ? (index === 0 ? 0 : 1) : (index % Math.max(1, swarmGridPane.numCols))))
-                                    readonly property int tileRowSpan: (threeGrid && index === 0) ? 2 : 1
-                                    visible: index >= 0 && index < tileTotal && tileCol >= 0 && tileCol < swarmGridPane.colMetrics.sizes.length && tileRow >= 0 && tileRow < swarmGridPane.rowMetrics.sizes.length
-                                    x: (tileCol >= 0 && tileCol < swarmGridPane.colMetrics.positions.length) ? swarmGridPane.colMetrics.positions[tileCol] : 0
-                                    y: (tileRow >= 0 && tileRow < swarmGridPane.rowMetrics.positions.length) ? swarmGridPane.rowMetrics.positions[tileRow] : 0
-                                    width: (tileCol >= 0 && tileCol < swarmGridPane.colMetrics.sizes.length) ? swarmGridPane.colMetrics.sizes[tileCol] : 0
-                                    height: {
-                                        if (tileRow < 0 || tileRow >= swarmGridPane.rowMetrics.sizes.length) return 0
-                                        if (tileRowSpan > 1 && tileRow + tileRowSpan - 1 < swarmGridPane.rowMetrics.positions.length) {
-                                            const last = tileRow + tileRowSpan - 1
-                                            return swarmGridPane.rowMetrics.positions[last] + swarmGridPane.rowMetrics.sizes[last] - swarmGridPane.rowMetrics.positions[tileRow]
-                                        }
-                                        return swarmGridPane.rowMetrics.sizes[tileRow]
-                                    }
+                                    readonly property var tileRect: (index >= 0 && swarmGridPane.layoutPlan && index < swarmGridPane.layoutPlan.tiles.length) ? swarmGridPane.layoutPlan.tiles[index] : null
+                                    visible: !!tileRect
+                                    x: tileRect ? tileRect.x : 0
+                                    y: tileRect ? tileRect.y : 0
+                                    width: tileRect ? tileRect.w : 0
+                                    height: tileRect ? tileRect.h : 0
                                     readonly property var tileSession: app.swarmSessionById(tileId, app.currentRootSession)
                                     readonly property int tileIndex: index
+                                    readonly property int tileTotal: swarmGridPane.tileTotal
                                     readonly property string rootId: swarmContainer.rootId
                                     sourceComponent: (tileSession && tileSession.id) ? swarmTileComponent : null
                                 }
                             }
                             Repeater {
-                                model: Math.max(0, swarmGridPane.numCols - 1)
+                                model: swarmHandlesModel
                                 delegate: MouseArea {
-                                    id: colHandle
-                                    required property int index
+                                    id: gridHandle
+                                    required property string handleId
+                                    readonly property var handleSpec: (handleId && swarmGridPane.layoutPlan && swarmGridPane.layoutPlan.handleMap) ? swarmGridPane.layoutPlan.handleMap[handleId] : null
                                     property var dragState: null
-                                    objectName: "swarmColHandle-" + index
-                                    x: (index >= 0 && index < swarmGridPane.colMetrics.positions.length && index < swarmGridPane.colMetrics.sizes.length) ? (swarmGridPane.colMetrics.positions[index] + swarmGridPane.colMetrics.sizes[index]) : 0
-                                    y: 0
-                                    width: swarmContainer.gap
-                                    height: swarmGridPane.totalH
-                                    z: 6
+                                    objectName: handleId
+                                    visible: !!handleSpec && swarmGridPane.totalW > 0 && swarmGridPane.totalH > 0
+                                    x: handleSpec ? handleSpec.x : 0
+                                    y: handleSpec ? handleSpec.y : 0
+                                    width: handleSpec ? handleSpec.w : 0
+                                    height: handleSpec ? handleSpec.h : 0
+                                    z: (handleSpec && handleSpec.kind === "cross") ? 8 : 6
                                     hoverEnabled: true
                                     preventStealing: true
                                     acceptedButtons: Qt.LeftButton
-                                    cursorShape: Qt.SplitHCursor
+                                    cursorShape: !handleSpec ? Qt.ArrowCursor : (handleSpec.kind === "cross" ? Qt.SizeAllCursor : (handleSpec.horizontal ? Qt.SplitHCursor : Qt.SplitVCursor))
                                     Rectangle {
                                         anchors.centerIn: parent
-                                        width: (colHandle.pressed || colHandle.containsMouse) ? 4 : 2
-                                        height: Math.max(0, parent.height - 4)
-                                        radius: 1
-                                        color: swarmContainer.handleColor(colHandle.containsMouse, colHandle.pressed)
+                                        readonly property bool activeVisual: gridHandle.pressed || gridHandle.containsMouse
+                                        readonly property bool isCross: !!(gridHandle.handleSpec && gridHandle.handleSpec.kind === "cross")
+                                        readonly property bool isVert: !!(gridHandle.handleSpec && gridHandle.handleSpec.horizontal)
+                                        width: isCross ? (activeVisual ? 8 : 4) : (isVert ? (activeVisual ? 4 : 2) : Math.max(0, parent.width - 4))
+                                        height: isCross ? (activeVisual ? 8 : 4) : (isVert ? Math.max(0, parent.height - 4) : (activeVisual ? 4 : 2))
+                                        radius: isCross ? 2 : 1
+                                        color: swarmContainer.handleColor(gridHandle.containsMouse, gridHandle.pressed)
                                     }
                                     onPressed: mouse => {
-                                        dragState = swarmContainer.startSplitDrag(colHandle, mouse, true, "colWeights", colHandle.index, swarmGridPane.numCols, swarmGridPane.colMetrics.avail, 60, 0.55, swarmGridPane.colMetrics.weights)
+                                        if (!handleSpec) return
+                                        const pt = gridHandle.mapToItem(swarmContainer, mouse.x, mouse.y)
+                                        swarmGridPane.activeDragHandleId = handleId
+                                        dragState = {
+                                            startX: pt.x,
+                                            startY: pt.y,
+                                            spec: {
+                                                kind: handleSpec.kind,
+                                                horizontal: !!handleSpec.horizontal,
+                                                trackIndex: handleSpec.trackIndex !== undefined ? handleSpec.trackIndex : -1,
+                                                index: handleSpec.index !== undefined ? handleSpec.index : -1,
+                                                totalCount: handleSpec.totalCount !== undefined ? handleSpec.totalCount : 0,
+                                                avail: handleSpec.avail !== undefined ? handleSpec.avail : 1,
+                                                minPx: handleSpec.minPx !== undefined ? handleSpec.minPx : 40,
+                                                weights: (handleSpec.weights || []).slice(),
+                                                seedAllWeights: app.cloneMatrix(handleSpec.seedAllWeights),
+                                                colIndex: handleSpec.colIndex !== undefined ? handleSpec.colIndex : -1,
+                                                rowIndex: handleSpec.rowIndex !== undefined ? handleSpec.rowIndex : -1,
+                                                colCount: handleSpec.colCount !== undefined ? handleSpec.colCount : 0,
+                                                rowCount: handleSpec.rowCount !== undefined ? handleSpec.rowCount : 0,
+                                                colAvail: handleSpec.colAvail !== undefined ? handleSpec.colAvail : 1,
+                                                rowAvail: handleSpec.rowAvail !== undefined ? handleSpec.rowAvail : 1,
+                                                colWeights: (handleSpec.colWeights || []).slice(),
+                                                rowWeights: (handleSpec.rowWeights || []).slice()
+                                            }
+                                        }
                                         mouse.accepted = true
                                     }
                                     onPositionChanged: mouse => {
-                                        if (pressed && dragState) swarmContainer.updateSplitDrag(dragState, colHandle, mouse)
+                                        if (!pressed || !dragState) return
+                                        const pt = gridHandle.mapToItem(swarmContainer, mouse.x, mouse.y)
+                                        const dx = pt.x - dragState.startX
+                                        const dy = pt.y - dragState.startY
+                                        const s = dragState.spec
+                                        if (s.kind === "cross") {
+                                            app.resizeSwarmCross(swarmContainer.rootId, s.colIndex, s.rowIndex, s.colCount, s.rowCount, s.colWeights, s.rowWeights, dx, dy, s.colAvail, s.rowAvail)
+                                        } else if (s.kind === "rowCol" || s.kind === "colRow") {
+                                            app.resizeSwarmGridTrack(swarmContainer.rootId, s.kind, s.trackIndex, s.index, s.totalCount, s.seedAllWeights, s.weights, s.horizontal ? dx : dy, s.avail, s.minPx)
+                                        } else {
+                                            const axisKey = (s.kind === "col") ? "colWeights" : "rowWeights"
+                                            app.resizeSwarmTrackPair(swarmContainer.rootId, axisKey, s.index, s.totalCount, s.weights, s.horizontal ? dx : dy, s.avail, s.minPx)
+                                        }
                                     }
-                                    onReleased: { dragState = null; Qt.callLater(app.focusTerminal) }
-                                    onCanceled: dragState = null
-                                    onDoubleClicked: app.resetSwarmAxis(swarmContainer.rootId, "colWeights")
-                                }
-                            }
-                            Repeater {
-                                model: Math.max(0, swarmGridPane.numRows - 1)
-                                delegate: MouseArea {
-                                    id: rowHandle
-                                    required property int index
-                                    property var dragState: null
-                                    objectName: "swarmRowHandle-" + index
-                                    x: (swarmGridPane.threeGrid && swarmGridPane.colMetrics.positions.length > 1) ? swarmGridPane.colMetrics.positions[1] : 0
-                                    y: (index >= 0 && index < swarmGridPane.rowMetrics.positions.length && index < swarmGridPane.rowMetrics.sizes.length) ? (swarmGridPane.rowMetrics.positions[index] + swarmGridPane.rowMetrics.sizes[index]) : 0
-                                    width: (swarmGridPane.threeGrid && swarmGridPane.colMetrics.sizes.length > 1) ? swarmGridPane.colMetrics.sizes[1] : swarmGridPane.totalW
-                                    height: swarmContainer.gap
-                                    z: 6
-                                    hoverEnabled: true
-                                    preventStealing: true
-                                    acceptedButtons: Qt.LeftButton
-                                    cursorShape: Qt.SplitVCursor
-                                    Rectangle {
-                                        anchors.centerIn: parent
-                                        width: Math.max(0, parent.width - 4)
-                                        height: (rowHandle.pressed || rowHandle.containsMouse) ? 4 : 2
-                                        radius: 1
-                                        color: swarmContainer.handleColor(rowHandle.containsMouse, rowHandle.pressed)
+                                    onReleased: {
+                                        dragState = null
+                                        swarmGridPane.activeDragHandleId = ""
+                                        Qt.callLater(swarmGridPane.syncHandles)
+                                        Qt.callLater(app.focusTerminal)
                                     }
-                                    onPressed: mouse => {
-                                        dragState = swarmContainer.startSplitDrag(rowHandle, mouse, false, "rowWeights", rowHandle.index, swarmGridPane.numRows, swarmGridPane.rowMetrics.avail, 40, 0.55, swarmGridPane.rowMetrics.weights)
-                                        mouse.accepted = true
+                                    onCanceled: {
+                                        dragState = null
+                                        swarmGridPane.activeDragHandleId = ""
+                                        Qt.callLater(swarmGridPane.syncHandles)
                                     }
-                                    onPositionChanged: mouse => {
-                                        if (pressed && dragState) swarmContainer.updateSplitDrag(dragState, rowHandle, mouse)
+                                    onDoubleClicked: {
+                                        if (!handleSpec) return
+                                        if (handleSpec.kind === "cross" || handleSpec.kind === "rowCol" || handleSpec.kind === "colRow") {
+                                            app.resetSwarmGridTrack(swarmContainer.rootId, handleSpec.kind, handleSpec.trackIndex !== undefined ? handleSpec.trackIndex : -1, handleSpec.totalCount !== undefined ? handleSpec.totalCount : 0)
+                                        } else {
+                                            app.resetSwarmAxis(swarmContainer.rootId, handleSpec.kind === "col" ? "colWeights" : "rowWeights")
+                                        }
                                     }
-                                    onReleased: { dragState = null; Qt.callLater(app.focusTerminal) }
-                                    onCanceled: dragState = null
-                                    onDoubleClicked: app.resetSwarmAxis(swarmContainer.rootId, "rowWeights")
                                 }
                             }
                         }

@@ -109,6 +109,10 @@ int main(int argc,char**argv) {
         auto item=qobject_cast<QQuickItem*>(find(name));require(item&&item->isVisible(),name);
         QTest::mouseClick(window,Qt::RightButton,Qt::NoModifier,item->mapToScene(QPointF(item->width()/2,item->height()/2)).toPoint());
     };
+    auto doubleClick=[&](const char* name) {
+        auto item=qobject_cast<QQuickItem*>(find(name));require(item&&item->isVisible(),name);
+        QTest::mouseDClick(window,Qt::LeftButton,Qt::NoModifier,item->mapToScene(QPointF(item->width()/2,item->height()/2)).toPoint());
+    };
     auto drag=[&](const char* name,int dx,int dy) {
         auto item=qobject_cast<QQuickItem*>(find(name));
         require(item&&item->isVisible()&&item->width()>=1.0&&item->height()>=1.0,name);
@@ -712,6 +716,69 @@ int main(int argc,char**argv) {
                 return swarmTermsSettled(4);
             },"closing extra workspace failed");
 
+            {
+                // Independent per-panel resizing in 4-panel grid view (2D cross, per-row cols, per-col rows, resets).
+                const auto tiles = window->property("currentSwarmTiles").toList();
+                require(tiles.size() == 4, "expected 4 swarm tiles for independent grid resize");
+                auto* t0 = qobject_cast<QQuickItem*>(find(("swarmTile-" + tileId(tiles[0])).c_str()));
+                auto* t1 = qobject_cast<QQuickItem*>(find(("swarmTile-" + tileId(tiles[1])).c_str()));
+                auto* t2 = qobject_cast<QQuickItem*>(find(("swarmTile-" + tileId(tiles[2])).c_str()));
+                auto* t3 = qobject_cast<QQuickItem*>(find(("swarmTile-" + tileId(tiles[3])).c_str()));
+                require(t0 && t1 && t2 && t3, "4-panel grid tiles missing");
+                const double baseW0 = t0->width();
+                const double baseW1 = t1->width();
+                const double baseW2 = t2->width();
+                const double baseH0 = t0->height();
+                const double baseH1 = t1->height();
+                const double baseH2 = t2->height();
+                auto resetGridSizes = [&]() {
+                    click("swarmLayoutButton");
+                    wait([&]{return find("swarmLayoutMenu") && find("swarmLayoutMenu")->property("visible").toBool();},"swarmLayoutMenu did not open for grid reset");
+                    click("layoutMenuResetSizes");
+                    wait([&]{
+                        auto* cross = qobject_cast<QQuickItem*>(find("swarmGridCrossHandle-0-0"));
+                        return std::abs(t0->width() - baseW0) < 8.0 && std::abs(t0->height() - baseH0) < 8.0 &&
+                            cross && cross->isVisible() && swarmTermsSettled(4);
+                    },"resetting 4-panel grid sizes failed");
+                };
+
+                drag("swarmGridCrossHandle-0-0", 35, -25);
+                wait([&]{return t0->width() >= baseW0 + 20.0 && t0->height() <= baseH0 - 15.0 && t1->width() <= baseW1 - 20.0 && t2->height() >= baseH2 + 15.0 && swarmTermsSettled(4);},"dragging swarmGridCrossHandle-0-0 did not resize in 2D");
+                resetGridSizes();
+
+                drag("swarmGridColHandle-0-0", -70, 0);
+                wait([&]{return t0->width() <= baseW0 - 50.0 && std::abs(t2->width() - t3->width()) < 8.0 && swarmTermsSettled(4);},"dragging swarmGridColHandle-0-0 did not resize row 0 independently");
+                drag("swarmGridColHandle-1-0", 70, 0);
+                wait([&]{return t2->width() >= baseW2 + 50.0 && swarmTermsSettled(4);},"dragging swarmGridColHandle-1-0 did not resize row 1 independently");
+                drag("swarmRowHandle-0", 0, -45);
+                wait([&]{
+                    return t0->height() <= baseH0 - 30.0 && t2->height() >= baseH2 + 30.0 &&
+                        t0->width() < t2->width() - 80.0 && t3->width() < t1->width() - 80.0 &&
+                        t0->height() < t2->height() - 50.0 && swarmTermsSettled(4);
+                },"4-panel row-wise independent sizing failed");
+
+                doubleClick("swarmGridColHandle-0-0");
+                wait([&]{return std::abs(t0->width() - t1->width()) < 8.0 && swarmTermsSettled(4);},"double-click swarmGridColHandle-0-0 did not reset row 0");
+                doubleClick("swarmGridColHandle-1-0");
+                wait([&]{
+                    auto* cross = qobject_cast<QQuickItem*>(find("swarmGridCrossHandle-0-0"));
+                    return std::abs(t2->width() - t3->width()) < 8.0 && cross && cross->isVisible() && swarmTermsSettled(4);
+                },"double-click swarmGridColHandle-1-0 did not collapse grid back to auto");
+                resetGridSizes();
+
+                drag("swarmGridRowHandle-0-0", 0, -45);
+                wait([&]{return t0->height() <= baseH0 - 30.0 && std::abs(t1->height() - t3->height()) < 8.0 && swarmTermsSettled(4);},"dragging swarmGridRowHandle-0-0 did not resize col 0 independently");
+                drag("swarmGridRowHandle-1-0", 0, 45);
+                wait([&]{return t1->height() >= baseH1 + 30.0 && swarmTermsSettled(4);},"dragging swarmGridRowHandle-1-0 did not resize col 1 independently");
+                drag("swarmColHandle-0", -55, 0);
+                wait([&]{
+                    return t0->width() <= baseW0 - 35.0 && t1->width() >= baseW1 + 35.0 &&
+                        t0->height() < t1->height() - 60.0 && t3->height() < t2->height() - 60.0 &&
+                        t0->width() < t1->width() - 70.0 && swarmTermsSettled(4);
+                },"4-panel col-wise independent sizing failed");
+                resetGridSizes();
+            }
+
             // 1 shell + 5 companion panels -> close 2 must keep 4 rendered panels (not solo shell).
             auto closeExtraPanel = [&](int expectedAfter) {
                 std::string target;
@@ -732,7 +799,7 @@ int main(int argc,char**argv) {
             };
             for (int i = 0; i < 2; ++i) {
                 click("addPanelButton");
-                wait([&]{return window->property("currentSwarmTiles").toList().size() == i + 5;},"add 1+5 panels in grid");
+                wait([&]{return swarmTermsSettled(i + 5);},"add 1+5 panels in grid");
             }
             switchLayout("layoutMenuColumns", "columns", 6);
             closeExtraPanel(5);
