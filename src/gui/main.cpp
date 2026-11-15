@@ -43,7 +43,7 @@ void filterHostPortalWarning(QtMsgType type, const QMessageLogContext& context, 
         return;
     }
     static std::mutex outputMutex;
-    const std::lock_guard<std::mutex> lock(outputMutex);
+    const std::scoped_lock<std::mutex> lock(outputMutex);
     std::cerr << qFormatLogMessage(type, context, message).toStdString() << '\n';
 }
 

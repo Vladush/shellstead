@@ -26,14 +26,14 @@ struct Gate {
     std::condition_variable changed;
     std::string pane, operation;
     bool entered = false, released = true;
-    void arm(std::string p, std::string op) { std::lock_guard lock(mutex); pane = std::move(p); operation = std::move(op); entered = false; released = false; }
+    void arm(std::string p, std::string op) { std::scoped_lock lock(mutex); pane = std::move(p); operation = std::move(op); entered = false; released = false; }
     void before(const std::string& p, const std::string& op) {
         std::unique_lock lock(mutex);
         if (released || pane != p || operation != op) return;
         entered = true; changed.notify_all(); changed.wait(lock, [&] { return released; });
     }
     void wait() { std::unique_lock lock(mutex); require(changed.wait_for(lock, 5s, [&] { return entered; }), "operation entered gate"); }
-    void release() { std::lock_guard lock(mutex); released = true; changed.notify_all(); }
+    void release() { std::scoped_lock lock(mutex); released = true; changed.notify_all(); }
 };
 struct Release {
     std::shared_ptr<Gate> gate;
@@ -61,7 +61,7 @@ struct Fixture {
     std::shared_ptr<Gate> gate = std::make_shared<Gate>();
     MuxState state;
     std::string client, root;
-    MuxOptions options() {
+    [[nodiscard]] MuxOptions options() const {
         MuxOptions value; value.cwd = fs_string(temporary.path); value.socket = fs_string(temporary.path / "unused.sock"); value.child_endpoint = value.socket;
 #ifdef _WIN32
         auto shell = environment_value("COMSPEC"); value.shell = {shell.empty() ? "cmd.exe" : shell, "/D", "/Q"};

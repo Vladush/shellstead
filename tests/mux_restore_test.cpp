@@ -235,20 +235,40 @@ void restore_mode_roundtrip() {
     auto options = options_for(temporary);
     auto saved = layout(temporary.path);
     saved["restoreMode"] = "commands";
+    auto& workspace = saved.at("windows").at(0).at("workspaces").at(0);
+    workspace["flagged"] = true;
+    workspace["collapsed"] = true;
+    workspace["tint"] = "#224466";
+    workspace["context"] = "ws ctx";
+    workspace["info"] = "ws info";
     auto& session = first_session(saved);
     session["command"] = startup_command("primary");
     session["split"] = true; session["splitVisible"] = false;
     session["splitCommand"] = startup_command("split");
     session["scratch"] = true; session["scratchCommand"] = startup_command("scratch");
+    session["flagged"] = true;
+    session["tint"] = "#113355";
+    session["context"] = "sess ctx";
+    session["info"] = "sess info";
     write(temporary.path / "layout.json", saved.dump(2) + "\n");
     options.restore_mode = "layout"; options.restore_mode_explicit = true;
     {
         shellstead::MuxState state(options); state.start();
         call(state, {{"cmd", "restore.capture"}});
         auto captured = Json::parse(read(temporary.path / "layout.json"));
+        const auto& restored_ws = captured.at("windows").at(0).at("workspaces").at(0);
+        require(restored_ws.at("flagged") == true, "layout mode lost workspace flagged");
+        require(restored_ws.at("collapsed") == true, "layout mode lost workspace collapsed");
+        require(restored_ws.at("tint") == "#224466", "layout mode lost workspace tint");
+        require(restored_ws.at("context") == "ws ctx", "layout mode lost workspace context");
+        require(restored_ws.at("info") == "ws info", "layout mode lost workspace info");
         const auto& restored = first_session(captured);
         for (const auto* key : {"command", "splitCommand", "scratchCommand"})
             require(restored.at(key) == session.at(key), std::string("layout mode lost recorded ") + key);
+        require(restored.at("flagged") == true, "layout mode lost session flagged");
+        require(restored.at("tint") == "#113355", "layout mode lost session tint");
+        require(restored.at("context") == "sess ctx", "layout mode lost session context");
+        require(restored.at("info") == "sess info", "layout mode lost session info");
         require(captured.at("restoreMode") == "layout", "explicit layout mode must override saved commands mode");
         for (const auto* role : {"primary", "split", "scratch"})
             require(!std::filesystem::exists(temporary.path / (std::string(role) + ".txt")),

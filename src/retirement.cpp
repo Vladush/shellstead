@@ -22,7 +22,7 @@ struct RetirementQueue::Impl {
         Permit(Permit&&) = delete;
         Permit& operator=(Permit&&) = delete;
         ~Permit() {
-            if (active && state) { std::lock_guard lock(state->mutex); --state->admitted; }
+            if (active && state) { std::scoped_lock lock(state->mutex); --state->admitted; }
         }
     };
     struct Task {
@@ -34,8 +34,8 @@ struct RetirementQueue::Impl {
         std::uint64_t sequence = 0;
         Json response;
         std::promise<Json> completion;
-        std::vector<std::shared_future<void>> owners{};
-        bool ready(std::uint64_t completed) const {
+        std::vector<std::shared_future<void>> owners;
+        [[nodiscard]] bool ready(std::uint64_t completed) const {
             return sequence <= completed && std::all_of(owners.begin(), owners.end(), [](const auto& owner) {
                 return owner.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
             });
@@ -78,8 +78,8 @@ struct RetirementQueue::Impl {
         }
     }
     void shutdown() noexcept {
-        std::lock_guard shutdown_lock(shutdown_mutex);
-        { std::lock_guard lock(state->mutex); state->stopping = true; }
+        std::scoped_lock shutdown_lock(shutdown_mutex);
+        { std::scoped_lock lock(state->mutex); state->stopping = true; }
         state->changed.notify_all();
         for (auto& worker : workers) if (worker.joinable()) worker.join();
     }
@@ -89,7 +89,7 @@ RetirementQueue::RetirementQueue(std::size_t limit, std::size_t workers)
 RetirementQueue::~RetirementQueue() { shutdown(); }
 std::shared_ptr<void> RetirementQueue::reserve() {
     auto permit = std::make_shared<Impl::Permit>(impl_->state);
-    std::lock_guard lock(impl_->state->mutex);
+    std::scoped_lock lock(impl_->state->mutex);
     if (impl_->state->stopping) throw std::runtime_error("process lifecycle is stopping");
     // Keep out-of-order completions bounded even if one early teardown stalls:
     // otherwise churn could grow the completion set/barriers without limit.
@@ -99,15 +99,15 @@ std::shared_ptr<void> RetirementQueue::reserve() {
     return permit;
 }
 void RetirementQueue::retire(std::function<void()> cleanup, std::shared_ptr<std::promise<void>> completion) {
-    std::lock_guard lock(impl_->state->mutex);
+    std::scoped_lock lock(impl_->state->mutex);
     impl_->pending.push_back({++impl_->submitted, std::move(cleanup), std::move(completion)});
     impl_->state->changed.notify_all();
 }
 std::uint64_t RetirementQueue::checkpoint() const {
-    std::lock_guard lock(impl_->state->mutex); return impl_->submitted;
+    std::scoped_lock lock(impl_->state->mutex); return impl_->submitted;
 }
 std::shared_future<Json> RetirementQueue::after(std::uint64_t sequence, Json response) {
-    std::lock_guard lock(impl_->state->mutex);
+    std::scoped_lock lock(impl_->state->mutex);
     Impl::Barrier barrier{sequence, std::move(response), {}, {}};
     auto future = barrier.completion.get_future().share();
     if (sequence <= impl_->completed) barrier.completion.set_value(std::move(barrier.response));
@@ -117,7 +117,7 @@ std::shared_future<Json> RetirementQueue::after(std::uint64_t sequence, Json res
     return future;
 }
 std::shared_future<Json> RetirementQueue::after(std::vector<std::shared_future<void>> owners, Json response) {
-    std::lock_guard lock(impl_->state->mutex);
+    std::scoped_lock lock(impl_->state->mutex);
     Impl::Barrier barrier{0, std::move(response), {}, std::move(owners)};
     auto future = barrier.completion.get_future().share();
     if (barrier.ready(impl_->completed)) barrier.completion.set_value(std::move(barrier.response));
@@ -133,7 +133,7 @@ void RetirementQueue::drain() {
 }
 void RetirementQueue::shutdown() noexcept { impl_->shutdown(); }
 Json RetirementQueue::status() const {
-    std::lock_guard lock(impl_->state->mutex);
+    std::scoped_lock lock(impl_->state->mutex);
     return {{"limit", impl_->state->limit}, {"admitted", impl_->state->admitted},
         {"queued", impl_->pending.size()}, {"active", impl_->active},
         {"outstanding", impl_->submitted - impl_->completed},

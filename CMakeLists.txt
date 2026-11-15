@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 project(shellstead VERSION 0.5.0 LANGUAGES C CXX)
-set(SHELLSTEAD_PACKAGE_REVISION "8" CACHE STRING "Package revision suffix shown in the GUI About dialog")
+set(SHELLSTEAD_PACKAGE_REVISION "9" CACHE STRING "Package revision suffix shown in the GUI About dialog")
 if(SHELLSTEAD_PACKAGE_REVISION)
     set(SHELLSTEAD_FULL_VERSION "${PROJECT_VERSION}-${SHELLSTEAD_PACKAGE_REVISION}")
 else()
@@ -70,6 +70,9 @@ add_library(shellstead_control src/platform.cpp src/ipc_server.cpp)
 add_dependencies(shellstead_control shellstead_protocol)
 target_include_directories(shellstead_control PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated" include)
 target_link_libraries(shellstead_control PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
+target_compile_definitions(shellstead_control PUBLIC
+    SHELLSTEAD_VERSION="${PROJECT_VERSION}"
+    SHELLSTEAD_FULL_VERSION="${SHELLSTEAD_FULL_VERSION}")
 add_library(shellstead_pty src/pty_session.cpp src/pty_frame.cpp src/pty_input.cpp)
 target_include_directories(shellstead_pty PUBLIC include)
 target_link_libraries(shellstead_pty PUBLIC ghostty-vt-static Threads::Threads nlohmann_json::nlohmann_json)
@@ -118,9 +121,6 @@ if(SHELLSTEAD_BUILD_GUI)
     qt_add_executable(shellstead src/gui/main.cpp src/gui/bridge.cpp src/gui/bridge.hpp src/gui/window_activation.hpp
         src/gui/terminal_item.cpp src/gui/terminal_item.hpp src/gui/terminal_renderer.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp src/gui/frame_runs.hpp)
     set_target_properties(shellstead PROPERTIES AUTOMOC ON)
-    target_compile_definitions(shellstead PRIVATE
-        SHELLSTEAD_VERSION="${PROJECT_VERSION}"
-        SHELLSTEAD_FULL_VERSION="${SHELLSTEAD_FULL_VERSION}")
     # Use the SDK's native private-header target on every platform. A split
     # local SDK can explicitly supply headers without hard-coded user paths.
     set(SHELLSTEAD_QT_GUI_PRIVATE_INCLUDE_DIR "" CACHE PATH "Optional matching QtGui private-header directory containing rhi/qrhi.h")
@@ -191,9 +191,6 @@ if(SHELLSTEAD_BUILD_GUI)
             src/gui/terminal_item.cpp src/gui/terminal_item.hpp src/gui/terminal_renderer.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp src/gui/frame_runs.hpp)
         set_target_properties(gui-driver PROPERTIES AUTOMOC ON)
         target_include_directories(gui-driver PRIVATE src/gui)
-        target_compile_definitions(gui-driver PRIVATE
-            SHELLSTEAD_VERSION="${PROJECT_VERSION}"
-            SHELLSTEAD_FULL_VERSION="${SHELLSTEAD_FULL_VERSION}")
         target_link_libraries(gui-driver PRIVATE shellstead_control Qt6::Core Qt6::Gui
             Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Test shellstead_gui_private)
         shellstead_configure_target(gui-driver)

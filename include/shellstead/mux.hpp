@@ -29,7 +29,7 @@ public:
     Json shutdown(); // explicit final persistence attempt; destruction never saves
     ControlReply dispatch(const Json&);
     void tick();
-    bool should_stop() const;
+    [[nodiscard]] bool should_stop() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

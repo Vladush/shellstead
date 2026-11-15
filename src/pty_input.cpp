@@ -5,8 +5,8 @@
 namespace shellstead {
 namespace {
 GhosttyKey key_code(const std::string& key) {
-    if (key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z') return GhosttyKey(GHOSTTY_KEY_A + key[0] - 'A');
-    if (key.size() == 1 && key[0] >= '0' && key[0] <= '9') return GhosttyKey(GHOSTTY_KEY_DIGIT_0 + key[0] - '0');
+    if (key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z') return static_cast<GhosttyKey>(GHOSTTY_KEY_A + key[0] - 'A');
+    if (key.size() == 1 && key[0] >= '0' && key[0] <= '9') return static_cast<GhosttyKey>(GHOSTTY_KEY_DIGIT_0 + key[0] - '0');
     static const std::map<std::string, GhosttyKey> keys = {
         {"Enter",GHOSTTY_KEY_ENTER},{"Backspace",GHOSTTY_KEY_BACKSPACE},{"Tab",GHOSTTY_KEY_TAB},
         {"Escape",GHOSTTY_KEY_ESCAPE},{"Up",GHOSTTY_KEY_ARROW_UP},{"Down",GHOSTTY_KEY_ARROW_DOWN},
@@ -20,13 +20,13 @@ GhosttyKey key_code(const std::string& key) {
     };
     if (auto it = keys.find(key); it != keys.end()) return it->second;
     if (key.size() >= 2 && key[0] == 'F') {
-        try { int f = std::stoi(key.substr(1)); if (f >= 1 && f <= 25) return GhosttyKey(GHOSTTY_KEY_F1 + f - 1); } catch (...) {}
+        try { int f = std::stoi(key.substr(1)); if (f >= 1 && f <= 25) return static_cast<GhosttyKey>(GHOSTTY_KEY_F1 + f - 1); } catch (...) {}
     }
     return GHOSTTY_KEY_UNIDENTIFIED;
 }
 }
 bool PtySession::key_input(const Json& args) {
-    std::lock_guard lock(vt_mutex_);
+    std::scoped_lock lock(vt_mutex_);
     struct Guard {
         GhosttyKeyEncoder encoder = nullptr;
         GhosttyKeyEvent event = nullptr;
@@ -43,7 +43,7 @@ bool PtySession::key_input(const Json& args) {
         ghostty_key_event_new(nullptr, &event) != GHOSTTY_SUCCESS) throw std::runtime_error("key encoder allocation failed");
     ghostty_key_encoder_setopt_from_terminal(encoder, vt_);
     int action = args.value("action", 1); if (action < 0 || action > 2) throw std::runtime_error("invalid key action");
-    ghostty_key_event_set_action(event, GhosttyKeyAction(action));
+    ghostty_key_event_set_action(event, static_cast<GhosttyKeyAction>(action));
     ghostty_key_event_set_key(event, key_code(args.value("key", std::string{})));
     ghostty_key_event_set_mods(event, args.value("mods", 0) & 63);
     ghostty_key_event_set_consumed_mods(event, args.value("consumed", 0) & 63);
@@ -59,7 +59,7 @@ bool PtySession::key_input(const Json& args) {
     bytes.resize(needed); return bytes.empty() || write_input(bytes);
 }
 bool PtySession::paste_input(std::string text) {
-    std::lock_guard lock(vt_mutex_);
+    std::scoped_lock lock(vt_mutex_);
     GhosttyTerminalModeConfig mode{GHOSTTY_MODE_BRACKETED_PASTE, false};
     if (ghostty_terminal_get(vt_, GHOSTTY_TERMINAL_DATA_MODE, &mode) != GHOSTTY_SUCCESS) return false;
     // The user explicitly invoked paste. Preserve newlines, while Ghostty strips

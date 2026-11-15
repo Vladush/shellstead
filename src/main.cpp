@@ -95,7 +95,7 @@ int main(int argc, char** argv) {
             auto window = args.value("window", std::string("active"));
             if (window != "active" && (window.empty() || !wid.starts_with(window))) return shellstead::failure("window not found");
             if (cmd == "tree") {
-                std::lock_guard lock(state_mutex);
+                std::scoped_lock lock(state_mutex);
                 Json node = {{"id", sid}, {"name", name}, {"cwd", cwd}, {"active", true}, {"split", false},
                     {"overlay", false}, {"scratch", false}, {"flagged", false}, {"status", status},
                     {"surfaces", Json::array({{{"id", sid + ":left"}, {"kind", "primary"}, {"active", true}, {"visible", true}, {"paneID", pane}}})}};
@@ -150,13 +150,13 @@ int main(int argc, char** argv) {
                 // UI-only status decoration is not silently claimed as implemented.
                 for (auto key : {"blink", "autoReset", "sound", "color", "shape"})
                     if (args.contains(key)) return shellstead::failure(std::string(key) + " requires the GUI milestone");
-                std::lock_guard lock(state_mutex); status = value;
+                std::scoped_lock lock(state_mutex); status = value;
                 events.publish("status", sid, {{"name", name}, {"status", status}, {"pane", "left"}});
                 return shellstead::success({{"id", sid}});
             }
             auto width = args.at("cols").get<int>(), height = args.at("rows").get<int>();
             if (width < 1 || width > 32767 || height < 1 || height > 32767) return shellstead::failure("invalid terminal size");
-            std::lock_guard lock(state_mutex);
+            std::scoped_lock lock(state_mutex);
             session.resize(static_cast<std::uint16_t>(width), static_cast<std::uint16_t>(height));
             return shellstead::success();
         });
@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
         std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
         Json ready = {{"ready", true}, {"socket", options.environment["SHELLSTEAD_SOCKET"]}, {"session", sid}, {"paneID", pane}, {"window", wid}, {"workspace", workspace}};
         if (tcp_port >= 0) ready["tcp_port"] = server.tcp_port();
-        std::cout << ready.dump() << std::endl;
+        std::cout << ready.dump() << '\n' << std::flush;
         while (!quit && !interrupted) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         server.stop(); session.stop(); return 0;
     } catch (const std::exception& error) { std::cerr << "shellstead-headless: " << error.what() << '\n'; return 1; }

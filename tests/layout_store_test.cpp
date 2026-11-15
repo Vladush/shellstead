@@ -42,7 +42,7 @@ struct Backend {
             changed.notify_all();
         };
         config.remover = [this](const std::string&) {
-            std::lock_guard lock(mutex);
+            std::scoped_lock lock(mutex);
             ++removes;
             if (fail_removes) throw std::runtime_error("injected remove failure");
             contents.reset(); operations.push_back("clear"); changed.notify_all();
@@ -54,7 +54,7 @@ struct Backend {
         require(changed.wait_for(lock, 2s, [&] { return writes >= count; }), "writer never started");
     }
     void release() {
-        std::lock_guard lock(mutex); blocked = false; changed.notify_all();
+        std::scoped_lock lock(mutex); blocked = false; changed.notify_all();
     }
 };
 
@@ -107,7 +107,7 @@ void failure_is_observable_and_latest_state_recovers() {
     require(store.status().at("dirty").get<bool>(), "failure must retain dirty intent");
     require(!store.status().at("error").get<std::string>().empty(), "failure must remain diagnosable");
     {
-        std::lock_guard lock(backend.mutex); backend.fail_writes = false;
+        std::scoped_lock lock(backend.mutex); backend.fail_writes = false;
     }
     auto latest = store.submit({{"value", 2}});
     require(ok(result(latest)), "repaired storage must save new state without waiting old backoff");
@@ -133,12 +133,12 @@ void failed_delete_retries_and_flush_reports_result() {
     LayoutStore store("fixture", backend.options());
     require(ok(result(store.submit({{"value", 1}}))), "setup save must succeed");
     {
-        std::lock_guard lock(backend.mutex); backend.fail_removes = true;
+        std::scoped_lock lock(backend.mutex); backend.fail_removes = true;
     }
     auto failed = store.clear();
     require(!ok(result(failed)), "delete failure must reach caller");
     {
-        std::lock_guard lock(backend.mutex); backend.fail_removes = false;
+        std::scoped_lock lock(backend.mutex); backend.fail_removes = false;
     }
     require(ok(result(store.flush())), "flush must accelerate and report a fresh retry attempt");
     store.shutdown();

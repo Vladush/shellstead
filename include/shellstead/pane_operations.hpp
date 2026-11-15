@@ -20,7 +20,7 @@ public:
     ControlReply submit(std::vector<std::string> keys, std::function<Json()> work,
                         bool cancel_on_disconnect = true);
     void shutdown() noexcept; // cancel queued tasks, finish active tasks, join
-    Json status() const;
+    [[nodiscard]] Json status() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

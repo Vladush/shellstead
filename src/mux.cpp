@@ -11,8 +11,10 @@
 #include <algorithm>
 #include <charconv>
 #include <limits>
+#include <optional>
 #include <regex>
 #include <sstream>
+#include <utility>
 #include <cctype>
 
 namespace shellstead {
@@ -37,6 +39,11 @@ std::string plain_name(const Json& args, const char* key, const std::string& fal
     return value;
 }
 }
+struct Preprocessed {
+    Json config;
+    std::string verified_image_path;
+    bool complete = false;
+};
 struct MuxState::Impl {
     struct Pane {
         struct ExitState { std::atomic<bool> exited{false}; std::atomic<int> code{0}; };
@@ -162,11 +169,6 @@ struct MuxState::Impl {
         CreationCommitSample(CreationCommitSample&&) = delete;
         CreationCommitSample& operator=(CreationCommitSample&&) = delete;
     };
-    struct Preprocessed {
-        Json config;
-        std::string verified_image_path;
-        bool complete = false;
-    };
     explicit Impl(MuxOptions value) : options(std::move(value)), layout_store(options.layout_file),
         file_reader(options.before_overlay_read) {}
     Impl(const Impl&) = delete;
@@ -174,7 +176,7 @@ struct MuxState::Impl {
     Impl(Impl&&) = delete;
     Impl& operator=(Impl&&) = delete;
     ~Impl() {
-        { std::lock_guard lock(mutex); stopping = true;
+        { std::scoped_lock lock(mutex); stopping = true;
           for (const auto& [id, creation] : creations) creation->cancelled = true; }
         creation_queue.shutdown(); // settle hidden candidates before releasing model owners
         file_operations.shutdown();
@@ -195,7 +197,7 @@ struct MuxState::Impl {
     }
     void changed() { ++revision; tree_dirty = true; }
     void persisted_changed() { ++revision; layout_dirty = true; tree_dirty = true; }
-    void detaching(const std::shared_ptr<Pane>& p) {
+    void detaching(const std::shared_ptr<Pane>& p) const {
         if (p && dispatch_retirements) dispatch_retirements->push_back(p->retired);
     }
     template<class Predicate> void cancel_creations(Predicate matches) {
@@ -254,7 +256,7 @@ struct MuxState::Impl {
         if (different) events.publish("session.selected", s->id, {{"window", w.id}});
         changed();
     }
-    void close_session(Window& w, std::shared_ptr<Session> s) {
+    void close_session(Window& w, const std::shared_ptr<Session>& s) {
         auto capture = [](const std::shared_ptr<Session>& item) -> Json {
             return {{"id", uuid()}, {"name", item->name}, {"cwd", item->cwd}, {"command", item->primary->command},
                 {"split", bool(item->split)}, {"axis", item->axis}, {"ratio", item->ratio}, {"scratch", bool(item->scratch)},
@@ -285,7 +287,7 @@ struct MuxState::Impl {
         for (auto& j : cancel_jobs) finish(j, {{"result", "cancelled"}, {"reason", "session-closed"}});
         for (auto& ws : w.workspaces) {
             for (const auto& item : ws.sessions) if (removed.contains(item->id)) {
-                for (auto pane : {item->primary, item->split, item->scratch}) if (pane) { detaching(pane); inboxes.erase(pane->id); }
+                for (const auto& pane : {item->primary, item->split, item->scratch}) if (pane) { detaching(pane); inboxes.erase(pane->id); }
                 events.publish("session.closed", item->id, {{"name", item->name}});
             }
             std::erase_if(ws.sessions, [&](const auto& item) { return removed.contains(item->id); });
@@ -318,7 +320,7 @@ struct MuxState::Impl {
         check_waiters();
     }
     void cancel_waiter(const std::string& id) {
-        std::lock_guard lock(mutex);
+        std::scoped_lock lock(mutex);
         auto it = waiters.find(id);
         if (it != waiters.end()) { it->second->promise.set_value(failure("wait cancelled")); waiters.erase(it); }
     }
@@ -464,7 +466,7 @@ struct MuxState::Impl {
                 Json response;
                 bool committed = false;
                 try {
-                    { std::lock_guard lock(mutex);
+                    { std::scoped_lock lock(mutex);
                       if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled"); }
                     for (const auto& launch : launches) {
                         if (creation->cancelled) throw std::runtime_error("process creation cancelled");
@@ -487,7 +489,7 @@ struct MuxState::Impl {
                         s->context = launch.value("context", ""); s->info = launch.value("info", "");
                     }
                     {
-                        std::lock_guard lock(mutex);
+                        std::scoped_lock lock(mutex);
                         CreationCommitSample sample{*this};
                         if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
                         auto recent_entry = recent.end();
@@ -532,7 +534,7 @@ struct MuxState::Impl {
                 for (auto& cancel : cancellations) cancel();
                 if (!committed) {
                     for (auto& owner : retired) owner.wait();
-                    std::lock_guard lock(mutex); creations.erase(creation->id);
+                    std::scoped_lock lock(mutex); creations.erase(creation->id);
                 }
                 // A reservation has its own retirement event even if no pane was
                 // spawned. Close fences therefore work before worker execution,
@@ -577,7 +579,7 @@ struct MuxState::Impl {
                     if (reservation->cancelled) throw std::runtime_error("file operation cancelled");
                     Preprocessed prep; prep.complete = true;
                     if (config) {
-                        prep.config = Json::parse(read_regular_text(path, 64 * 1024), [](int depth, Json::parse_event_t, Json&) {
+                        prep.config = Json::parse(read_regular_text(path, 64UZ * 1024UZ), [](int depth, Json::parse_event_t, Json&) {
                             if (depth > 16) throw std::runtime_error("configuration nesting limit exceeded");
                             return true;
                         });
@@ -592,7 +594,7 @@ struct MuxState::Impl {
                     }
                     ControlReply reply{Json{}};
                     {
-                        std::lock_guard lock(mutex);
+                        std::scoped_lock lock(mutex);
                         CreationCommitSample sample{*this};
                         if (stopping || reservation->cancelled) throw std::runtime_error("file operation cancelled");
                         Window* win = nullptr;
@@ -610,10 +612,11 @@ struct MuxState::Impl {
                         creations.erase(reservation->id);
                         reply = dispatch_fenced(request, prep);
                     }
-                    response = reply.completion.valid() ? reply.completion.get() : std::move(reply.response);
+                    if (reply.completion.valid()) response = reply.completion.get();
+                    else response = std::move(reply.response);
                 } catch (const std::exception& error) { response = failure(error.what()); }
                   catch (...) { response = failure("file operation failed"); }
-                { std::lock_guard lock(mutex); creations.erase(reservation->id); }
+                { std::scoped_lock lock(mutex); creations.erase(reservation->id); }
                 retirement.retire([permit = std::move(reservation->permit)] {}, reservation->completion);
                 return response;
             });
@@ -630,7 +633,7 @@ struct MuxState::Impl {
         role = args.value("pane", role);
         if (args.contains("paneID")) {
             const auto id = args.at("paneID").get<std::string>();
-            for (auto p : {s->primary, s->split, s->scratch}) if (p && p->id == id) return p;
+            for (const auto& p : {s->primary, s->split, s->scratch}) if (p && p->id == id) return p;
             for (auto& [key, jobid] : s->overlays) { auto& j = jobs.at(jobid); if (j->process && j->process->id == id) return j->process; }
             throw std::runtime_error("pane not found");
         }
@@ -643,7 +646,7 @@ struct MuxState::Impl {
     std::shared_ptr<Pane> pane_id(const std::string& id) {
         if (quick && quick->id == id) return quick;
         for (auto& w : windows) for (auto& ws : w.workspaces) for (auto& s : ws.sessions)
-            for (auto p : {s->primary, s->split, s->scratch}) if (p && p->id == id) return p;
+            for (const auto& p : {s->primary, s->split, s->scratch}) if (p && p->id == id) return p;
         for (auto& [key, j] : jobs) if (j->process && j->process->id == id) return j->process;
         throw std::runtime_error("pane not found");
     }
@@ -657,7 +660,7 @@ struct MuxState::Impl {
     }
     Json session_json(const std::shared_ptr<Session>& s, const Window& w) {
         Json surfaces = Json::array();
-        for (auto p : {s->primary, s->split, s->scratch}) if (p) {
+        for (const auto& p : {s->primary, s->split, s->scratch}) if (p) {
             bool visible = p == s->scratch ? s->scratch_visible : !s->scratch_visible && (p == s->primary || s->split_visible);
             surfaces.push_back({{"id", s->id + ":" + p->role}, {"paneID", p->id}, {"kind", p->role == "left" ? "primary" : p->role},
                 {"role", p->role}, {"status", p->status}, {"statusColor", p->color},
@@ -763,7 +766,7 @@ struct MuxState::Impl {
             complete_job(j);
     }
     void cancel(const std::string& id, const std::string& reason) {
-        std::lock_guard lock(mutex); auto found = jobs.find(id);
+        std::scoped_lock lock(mutex); auto found = jobs.find(id);
         if (found != jobs.end()) finish(found->second, {{"result", "cancelled"}, {"reason", reason}});
     }
     bool has_gui(const std::string& window_id) {
@@ -812,17 +815,115 @@ struct MuxState::Impl {
         for (const auto& [id, creation] : creations) if (creation->role == "image") ++count;
         if (count >= 4) throw std::runtime_error("interactive job limit reached (4)");
     }
+    struct PaneCommitResult {
+        Json response;
+        std::optional<ControlReply> deferred;
+        std::shared_ptr<Pane> retired_pane;
+    };
+    template <class Commit>
+    ControlReply submit_pane_creation(
+        std::shared_ptr<Creation> creation,
+        std::string spawn_session_id,
+        std::string spawn_role,
+        std::string cwd,
+        std::string command,
+        Commit&& commit) {
+        creation->permit = retirement.reserve();
+        creations.emplace(creation->id, creation);
+        try {
+            auto future = creation_queue.submit(
+                [this, creation,
+                 spawn_session_id = std::move(spawn_session_id),
+                 spawn_role = std::move(spawn_role),
+                 cwd = std::move(cwd),
+                 command = std::move(command),
+                 commit = std::forward<Commit>(commit)]() mutable {
+                std::vector<std::shared_future<void>> retired;
+                std::shared_ptr<Pane> p;
+                std::shared_ptr<Pane> swapped;
+                Json response;
+                bool committed = false;
+                try {
+                    {
+                        std::scoped_lock lock(mutex);
+                        if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
+                    }
+                    p = spawn_pane(spawn_session_id, spawn_role, cwd, command, creation->light, retired);
+                    std::optional<ControlReply> deferred;
+                    {
+                        std::scoped_lock lock(mutex);
+                        CreationCommitSample sample{*this};
+                        if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
+                        Window* win = nullptr;
+                        for (auto& item : windows) if (item.id == creation->window) win = &item;
+                        if (!win || win->creation_generation != creation->generation)
+                            throw std::runtime_error("creation destination changed");
+                        std::shared_ptr<Session> dest_s;
+                        if (!creation->target_session.empty()) {
+                            for (auto& ws : win->workspaces)
+                                for (auto& item : ws.sessions)
+                                    if (item->id == creation->target_session) dest_s = item;
+                            if (!dest_s) throw std::runtime_error("creation session no longer exists");
+                        }
+                        auto result = commit(*win, dest_s, p, *creation);
+                        swapped = std::move(result.retired_pane);
+                        deferred = std::move(result.deferred);
+                        response = std::move(result.response);
+                        committed = creation->committed = true;
+                        if (!swapped) creations.erase(creation->id);
+                    }
+                    if (deferred) {
+                        if (deferred->completion.valid()) response = deferred->completion.get();
+                        else response = std::move(deferred->response);
+                    }
+                } catch (const std::exception& error) { response = failure(error.what()); }
+                  catch (...) { response = failure("process creation failed"); }
+                p.reset();
+                if (swapped) {
+                    auto old_retired = swapped->retired;
+                    swapped.reset();
+                    old_retired.wait();
+                    std::scoped_lock lock(mutex);
+                    creations.erase(creation->id);
+                }
+                if (!committed) {
+                    for (auto& owner : retired) owner.wait();
+                    std::scoped_lock lock(mutex);
+                    creations.erase(creation->id);
+                }
+                retirement.retire([permit = std::move(creation->permit)] {}, creation->completion);
+                return response;
+            });
+            return ControlReply(std::move(future), [creation] { creation->cancelled = true; });
+        } catch (...) {
+            creations.erase(creation->id);
+            retirement.retire([permit = std::move(creation->permit)] {}, creation->completion);
+            throw;
+        }
+    }
     Json layout_snapshot() const {
         Json saved = {{"version", 1}, {"restoreMode", options.restore_mode}, {"windows", Json::array()}};
-        for (auto& w : windows) {
+        for (const auto& w : windows) {
             Json win = {{"name", w.name}, {"workspaces", Json::array()}};
-            for (auto& ws : w.workspaces) {
+            for (const auto& ws : w.workspaces) {
                 Json space = {{"name", ws.name}, {"sessions", Json::array()}};
-                for (auto& s : ws.sessions) space["sessions"].push_back({{"id", s->id}, {"parent", s->parent},
-                    {"name", s->name}, {"cwd", s->cwd}, {"command", s->primary->command}, {"split", bool(s->split)},
-                    {"splitVisible", s->split_visible}, {"splitCommand", s->split ? s->split->command : ""},
-                    {"axis", s->axis}, {"ratio", s->ratio}, {"scratch", bool(s->scratch)},
-                    {"scratchCommand", s->scratch ? s->scratch->command : ""}});
+                if (ws.flagged) space["flagged"] = true;
+                if (ws.collapsed) space["collapsed"] = true;
+                if (!ws.tint.empty()) space["tint"] = ws.tint;
+                if (!ws.context.empty()) space["context"] = ws.context;
+                if (!ws.info.empty()) space["info"] = ws.info;
+                for (const auto& s : ws.sessions) {
+                    Json item = {{"id", s->id}, {"parent", s->parent},
+                        {"name", s->name}, {"cwd", s->cwd}, {"command", s->primary->command}, {"split", bool(s->split)},
+                        {"splitVisible", s->split_visible}, {"splitCommand", s->split ? s->split->command : ""},
+                        {"axis", s->axis}, {"ratio", s->ratio}, {"scratch", bool(s->scratch)},
+                        {"scratchCommand", s->scratch ? s->scratch->command : ""}};
+                    if (s->flagged) item["flagged"] = true;
+                    if (!s->tint.empty()) item["tint"] = s->tint;
+                    if (!s->context.empty()) item["context"] = s->context;
+                    if (!s->info.empty()) item["info"] = s->info;
+                    space["sessions"].push_back(std::move(item));
+                }
                 win["workspaces"].push_back(std::move(space));
             }
             saved["windows"].push_back(std::move(win));
@@ -857,12 +958,18 @@ struct MuxState::Impl {
         if (!saved.is_null()) for (const auto& saved_w : saved.at("windows")) {
             candidate.emplace_back(); auto& w = candidate.back(); w.name = saved_w.value("name", "shellstead");
             for (const auto& saved_ws : saved_w.at("workspaces")) {
-                w.workspaces.push_back({uuid(), saved_ws.at("name"), {}, false, false, {}, {}, {}, {}});
+                w.workspaces.push_back({uuid(), saved_ws.at("name"), {},
+                    saved_ws.value("flagged", false), saved_ws.value("collapsed", false),
+                    saved_ws.value("tint", ""), saved_ws.value("context", ""), saved_ws.value("info", ""), {}});
                 auto& ws = w.workspaces.back();
                 std::map<std::string, std::string> ids;
                 for (const auto& saved_s : saved_ws.at("sessions")) {
                     auto s = std::make_shared<Session>();
                     s->name = saved_s.value("name", "shell"); s->cwd = saved_s.value("cwd", options.cwd);
+                    s->flagged = saved_s.value("flagged", false);
+                    s->tint = saved_s.value("tint", "");
+                    s->context = saved_s.value("context", "");
+                    s->info = saved_s.value("info", "");
                     s->primary = spawn(s->id, "left", s->cwd, mode == "commands" ? saved_s.value("command", "") : "");
                     s->primary->command = saved_s.value("command", "");
                     if (saved_s.value("split", false)) {
@@ -893,7 +1000,7 @@ struct MuxState::Impl {
             s->primary = spawn(s->id, "left", s->cwd);
             w.workspaces.front().sessions.push_back(s); w.selected = s->id; w.active_workspace = w.workspaces.front().id;
         }
-        std::lock_guard lock(mutex);
+        std::scoped_lock lock(mutex);
         windows = std::move(candidate); options.restore_mode = mode;
         selected_window = windows.front().id; initialized = true;
         events.publish("app.launched", "");
@@ -904,7 +1011,7 @@ struct MuxState::Impl {
     Json shutdown() {
         std::vector<std::function<void()>> cancellations;
         {
-            std::lock_guard lock(mutex);
+            std::scoped_lock lock(mutex);
             if (initialized) save_layout();
             stopping = true;
             for (const auto& [id, creation] : creations) creation->cancelled = true;
@@ -946,10 +1053,10 @@ struct MuxState::Impl {
             HoldSample(HoldSample&&) = delete;
             HoldSample& operator=(HoldSample&&) = delete;
         } sample{this, acquired};
-        return dispatch_fenced(request);
+        return dispatch_fenced(request, Preprocessed{}, &validation);
     }
-    ControlReply dispatch_fenced(const Json& request) { return dispatch_fenced(request, Preprocessed{}); }
-    ControlReply dispatch_fenced(const Json& request, const Preprocessed& prep) {
+    ControlReply dispatch_fenced(const Json& request, const Preprocessed& prep = {},
+                                 const ValidationResult* prevalidated = nullptr) {
         std::vector<std::shared_future<void>> detached;
         const auto previous = dispatch_retirements;
         dispatch_retirements = &detached;
@@ -962,7 +1069,7 @@ struct MuxState::Impl {
             ClearRetirements& operator=(ClearRetirements&&) = delete;
         } clear{this, previous};
         auto reply = [&]() -> ControlReply {
-            try { return dispatch_locked(request, prep); }
+            try { return dispatch_locked(request, prep, prevalidated); }
             catch (const std::exception& error) { return failure(error.what()); }
         }();
         // Fence exactly the detached owners, including those still leased by an
@@ -971,12 +1078,14 @@ struct MuxState::Impl {
             return ControlReply(retirement.after(std::move(detached), std::move(reply.response)), {});
         return reply;
     }
-    ControlReply dispatch_locked(const Json& request) { return dispatch_locked(request, Preprocessed{}); }
-    ControlReply dispatch_locked(const Json& request, const Preprocessed& prep) {
+    ControlReply dispatch_locked(const Json& request, const Preprocessed& prep = {},
+                                 const ValidationResult* prevalidated = nullptr) {
         // A close barrier can resolve between ticks. Reconcile cleanup before
         // the next request observes job results or interactive admission.
         complete_retired_jobs();
-        auto validation = validate_request(request);
+        std::optional<ValidationResult> local_validation;
+        if (!prevalidated) local_validation.emplace(validate_request(request));
+        const auto& validation = prevalidated ? *prevalidated : *local_validation;
         if (!validation.ok) {
             Json err = failure(validation.error);
             err["code"] = validation.code ? validation.code : -32602;
@@ -995,7 +1104,7 @@ struct MuxState::Impl {
             capabilities.push_back("window-resize"); capabilities.push_back("window-fullscreen");
             if (window_move_available()) capabilities.push_back("window-move");
 #endif
-            return success({{"app", "shellstead"}, {"version", "0.5.0"}, {"protocol", 1}, {"capabilities", capabilities}, {"pid", current_process_id()}, {"persistence", layout_store.status()}, {"lifecycle", retirement.status()}, {"fileReads", file_reader.status()}, {"fileOperations", file_operations.status()}, {"paneOperations", pane_operations.status()}, {"creations", std::move(creation_status)},
+            return success({{"app", "shellstead"}, {"version", SHELLSTEAD_VERSION}, {"protocol", 1}, {"capabilities", capabilities}, {"pid", current_process_id()}, {"persistence", layout_store.status()}, {"lifecycle", retirement.status()}, {"fileReads", file_reader.status()}, {"fileOperations", file_operations.status()}, {"paneOperations", pane_operations.status()}, {"creations", std::move(creation_status)},
                 {"modelLock", {{"dispatchCount", dispatch_count}, {"waitTotalMs", lock_wait_total_ms}, {"waitMaxMs", lock_wait_max_ms}, {"dispatchHoldMaxMs", dispatch_hold_max_ms},
                     {"tickCount", tick_count}, {"tickHoldMaxMs", tick_hold_max_ms},
                     {"creationCommitCount", creation_commit_count}, {"creationCommitHoldMaxMs", creation_commit_hold_max_ms}}}});
@@ -1012,7 +1121,8 @@ struct MuxState::Impl {
         if (cmd == "theme.list") return success({{"themes", Json::array({"dark", "light"})}});
         if (cmd == "keymap.list") return success({{"bindings", Json::array({
             {{"action", "new-session"}, {"shortcut", "Ctrl+Shift+T"}}, {{"action", "split"}, {"shortcut", "Ctrl+Shift+D"}},
-            {{"action", "scratch"}, {"shortcut", "Ctrl+J"}}, {{"action", "quick"}, {"shortcut", "Ctrl+`"}}, {{"action", "dashboard"}, {"shortcut", ""}}})}});
+            {{"action", "split-horizontal"}, {"shortcut", "Ctrl+Shift+E"}}, {{"action", "focus-other"}, {"shortcut", "Ctrl+Shift+O"}},
+            {{"action", "scratch"}, {"shortcut", "Ctrl+J"}}, {{"action", "quick"}, {"shortcut", "Ctrl+`"}}, {{"action", "dashboard"}, {"shortcut", "Ctrl+Shift+M"}}})}});
         if (cmd == "shellstead.shutdown") { stopping = true; return success(); }
         if (cmd == "events.read") {
             std::optional<std::pair<std::string, std::uint64_t>> cursor;
@@ -1190,6 +1300,8 @@ struct MuxState::Impl {
             const auto action = args.at("action").get<std::string>(); args.erase("action");
             if (action == "new-session") cmd = "session.new";
             if (action == "split") cmd = "session.split";
+            if (action == "split-horizontal") { cmd = "session.split"; args["axis"] = "horizontal"; }
+            if (action == "focus-other") { cmd = "session.focus"; args["pane"] = "other"; }
             if (action == "scratch") cmd = "session.scratch";
             if (action == "quick") cmd = "quick";
         }
@@ -1354,7 +1466,8 @@ struct MuxState::Impl {
             if (cmd == "workspace.info") ws.info = args.at("text");
             if (cmd == "workspace.collapse" || cmd == "workspace.expand") ws.collapsed = cmd == "workspace.collapse";
             if (cmd == "workspace.filter") ws.filter = args.at("query");
-            changed(); return success({{"id", ws.id}, {"value", ws.flagged}, {"color", ws.tint}});
+            if (cmd == "workspace.filter") changed(); else persisted_changed();
+            return success({{"id", ws.id}, {"value", ws.flagged}, {"color", ws.tint}});
         }
         if (cmd == "workspace.new") {
             if (w.workspaces.size() >= 32) return failure("workspace limit reached");
@@ -1439,57 +1552,18 @@ struct MuxState::Impl {
             creation->window = w.id;
             creation->generation = w.creation_generation;
             creation->light = w.ui.at("theme") == "light";
-            creation->permit = retirement.reserve();
-            creations.emplace(creation->id, creation);
-            try {
-                auto future = creation_queue.submit([this, creation, cwd = options.cwd, target_window = w.id] {
-                    std::vector<std::shared_future<void>> retired;
-                    std::shared_ptr<Pane> p;
-                    Json response;
-                    bool committed = false;
-                    try {
-                        {
-                            std::lock_guard lock(mutex);
-                            if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
-                        }
-                        p = spawn_pane(uuid(), "quick", cwd, "", creation->light, retired);
-                        ControlReply theme_reply{Json{}};
-                        {
-                            std::lock_guard lock(mutex);
-                            CreationCommitSample sample{*this};
-                            if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
-                            Window* win = nullptr;
-                            for (auto& item : windows) if (item.id == target_window) win = &item;
-                            if (!win || win->creation_generation != creation->generation) throw std::runtime_error("creation destination changed");
-                            if (quick) throw std::runtime_error("quick terminal already exists");
-                            theme_reply = operate({p}, "theme", [p, light = creation->light] {
-                                p->terminal.set_theme(light); return success();
-                            }, false);
-                            quick = p;
-                            quick_window = target_window;
-                            quick_visible = true;
-                            changed();
-                            committed = creation->committed = true;
-                            creations.erase(creation->id);
-                        }
-                        if (theme_reply.completion.valid()) response = theme_reply.completion.get();
-                        else response = theme_reply.response;
-                    } catch (const std::exception& error) { response = failure(error.what()); }
-                      catch (...) { response = failure("process creation failed"); }
-                    p.reset();
-                    if (!committed) {
-                        for (auto& owner : retired) owner.wait();
-                        std::lock_guard lock(mutex); creations.erase(creation->id);
-                    }
-                    retirement.retire([permit = std::move(creation->permit)] {}, creation->completion);
-                    return response;
+            return submit_pane_creation(std::move(creation), uuid(), "quick", options.cwd, "",
+                [this](Window& win, const std::shared_ptr<Session>&, const std::shared_ptr<Pane>& p, const Creation& info) -> PaneCommitResult {
+                    if (quick) throw std::runtime_error("quick terminal already exists");
+                    auto theme_reply = operate({p}, "theme", [p, light = info.light] {
+                        p->terminal.set_theme(light); return success();
+                    }, false);
+                    quick = p;
+                    quick_window = win.id;
+                    quick_visible = true;
+                    changed();
+                    return {Json{}, std::move(theme_reply), nullptr};
                 });
-                return ControlReply(std::move(future), [creation] { creation->cancelled = true; });
-            } catch (...) {
-                creations.erase(creation->id);
-                retirement.retire([permit = std::move(creation->permit)] {}, creation->completion);
-                throw;
-            }
         }
         if (cmd == "quick.type" || cmd == "quick.text") {
             if (!quick) return failure("quick terminal has not been opened");
@@ -1600,7 +1674,7 @@ struct MuxState::Impl {
             if (cmd == "session.tint") s->tint = args.at("color");
             if (cmd == "session.context") s->context = args.at("text");
             if (cmd == "session.info") s->info = args.at("text");
-            changed(); return success({{"id", s->id}});
+            persisted_changed(); return success({{"id", s->id}});
         }
         if (cmd.starts_with("session.hud.")) {
             if (cmd == "session.hud.update" && !s->hud_open) return failure("HUD is not open");
@@ -1650,59 +1724,19 @@ struct MuxState::Impl {
             creation->window = w.id;
             creation->generation = w.creation_generation;
             creation->light = w.ui.at("theme") == "light";
-            creation->permit = retirement.reserve();
-            creations.emplace(creation->id, creation);
-            try {
-                auto future = creation_queue.submit([this, creation, sid = s->id, cwd = s->cwd, axis] {
-                    std::vector<std::shared_future<void>> retired;
-                    std::shared_ptr<Pane> p;
-                    Json response;
-                    bool committed = false;
-                    try {
-                        {
-                            std::lock_guard lock(mutex);
-                            if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
-                        }
-                        p = spawn_pane(sid, "right", cwd, "", creation->light, retired);
-                        {
-                            std::lock_guard lock(mutex);
-                            CreationCommitSample sample{*this};
-                            if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
-                            Window* win = nullptr;
-                            for (auto& item : windows) if (item.id == creation->window) win = &item;
-                            if (!win || win->creation_generation != creation->generation) throw std::runtime_error("creation destination changed");
-                            std::shared_ptr<Session> dest_s;
-                            for (auto& ws : win->workspaces) for (auto& item : ws.sessions) if (item->id == sid) dest_s = item;
-                            if (!dest_s) throw std::runtime_error("creation session no longer exists");
-                            if (dest_s->split) throw std::runtime_error("split pane already exists");
-                            dest_s->split = p;
-                            dest_s->split_visible = true;
-                            dest_s->axis = axis;
-                            dest_s->split_focused = true;
-                            events.publish("pane.split", dest_s->id, {{"shown", true}});
-                            auto focused = pane(dest_s, Json::object());
-                            events.publish("pane.focused", dest_s->id, {{"pane", focused->role}, {"paneID", focused->id}});
-                            persisted_changed();
-                            committed = creation->committed = true;
-                            creations.erase(creation->id);
-                            response = success({{"id", dest_s->id}});
-                        }
-                    } catch (const std::exception& error) { response = failure(error.what()); }
-                      catch (...) { response = failure("process creation failed"); }
-                    p.reset();
-                    if (!committed) {
-                        for (auto& owner : retired) owner.wait();
-                        std::lock_guard lock(mutex); creations.erase(creation->id);
-                    }
-                    retirement.retire([permit = std::move(creation->permit)] {}, creation->completion);
-                    return response;
+            return submit_pane_creation(std::move(creation), s->id, "right", s->cwd, "",
+                [this, axis](Window&, const std::shared_ptr<Session>& dest_s, const std::shared_ptr<Pane>& p, const Creation&) -> PaneCommitResult {
+                    if (dest_s->split) throw std::runtime_error("split pane already exists");
+                    dest_s->split = p;
+                    dest_s->split_visible = true;
+                    dest_s->axis = axis;
+                    dest_s->split_focused = true;
+                    events.publish("pane.split", dest_s->id, {{"shown", true}});
+                    auto focused = pane(dest_s, Json::object());
+                    events.publish("pane.focused", dest_s->id, {{"pane", focused->role}, {"paneID", focused->id}});
+                    persisted_changed();
+                    return {success({{"id", dest_s->id}}), std::nullopt, nullptr};
                 });
-                return ControlReply(std::move(future), [creation] { creation->cancelled = true; });
-            } catch (...) {
-                creations.erase(creation->id);
-                retirement.retire([permit = std::move(creation->permit)] {}, creation->completion);
-                throw;
-            }
         }
         if (cmd == "session.split.close") {
             cancel_creations([&](const auto& creation) {
@@ -1736,67 +1770,22 @@ struct MuxState::Impl {
             creation->window = w.id;
             creation->generation = w.creation_generation;
             creation->light = w.ui.at("theme") == "light";
-            creation->permit = retirement.reserve();
-            creations.emplace(creation->id, creation);
             const auto command = args.value("command", std::string{});
-            try {
-                auto future = creation_queue.submit([this, creation, sid = s->id, cwd = s->cwd, command] {
-                    std::vector<std::shared_future<void>> retired;
-                    std::shared_ptr<Pane> p;
-                    std::shared_ptr<Pane> old_scratch;
-                    Json response;
-                    bool committed = false;
-                    try {
-                        {
-                            std::lock_guard lock(mutex);
-                            if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
-                        }
-                        p = spawn_pane(sid, "scratch", cwd, command, creation->light, retired);
-                        {
-                            std::lock_guard lock(mutex);
-                            CreationCommitSample sample{*this};
-                            if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
-                            Window* win = nullptr;
-                            for (auto& item : windows) if (item.id == creation->window) win = &item;
-                            if (!win || win->creation_generation != creation->generation) throw std::runtime_error("creation destination changed");
-                            std::shared_ptr<Session> dest_s;
-                            for (auto& ws : win->workspaces) for (auto& item : ws.sessions) if (item->id == sid) dest_s = item;
-                            if (!dest_s) throw std::runtime_error("creation session no longer exists");
-                            old_scratch = dest_s->scratch;
-                            detaching(old_scratch);
-                            if (old_scratch) inboxes.erase(old_scratch->id);
-                            dest_s->scratch = p;
-                            dest_s->scratch_visible = true;
-                            refresh_status(dest_s);
-                            check_waiters();
-                            events.publish("pane.scratch", dest_s->id, {{"shown", true}});
-                            auto focused = pane(dest_s, Json::object());
-                            events.publish("pane.focused", dest_s->id, {{"pane", focused->role}, {"paneID", focused->id}});
-                            persisted_changed();
-                            committed = creation->committed = true;
-                            response = success({{"id", dest_s->id}});
-                        }
-                    } catch (const std::exception& error) { response = failure(error.what()); }
-                      catch (...) { response = failure("process creation failed"); }
-                    p.reset();
-                    if (old_scratch) {
-                        auto old_retired = old_scratch->retired;
-                        old_scratch.reset();
-                        old_retired.wait();
-                    }
-                    if (!committed) {
-                        for (auto& owner : retired) owner.wait();
-                    }
-                    { std::lock_guard lock(mutex); creations.erase(creation->id); }
-                    retirement.retire([permit = std::move(creation->permit)] {}, creation->completion);
-                    return response;
+            return submit_pane_creation(std::move(creation), s->id, "scratch", s->cwd, command,
+                [this](Window&, const std::shared_ptr<Session>& dest_s, const std::shared_ptr<Pane>& p, const Creation&) -> PaneCommitResult {
+                    auto old_scratch = dest_s->scratch;
+                    detaching(old_scratch);
+                    if (old_scratch) inboxes.erase(old_scratch->id);
+                    dest_s->scratch = p;
+                    dest_s->scratch_visible = true;
+                    refresh_status(dest_s);
+                    check_waiters();
+                    events.publish("pane.scratch", dest_s->id, {{"shown", true}});
+                    auto focused = pane(dest_s, Json::object());
+                    events.publish("pane.focused", dest_s->id, {{"pane", focused->role}, {"paneID", focused->id}});
+                    persisted_changed();
+                    return {success({{"id", dest_s->id}}), std::nullopt, std::move(old_scratch)};
                 });
-                return ControlReply(std::move(future), [creation] { creation->cancelled = true; });
-            } catch (...) {
-                creations.erase(creation->id);
-                retirement.retire([permit = std::move(creation->permit)] {}, creation->completion);
-                throw;
-            }
         }
         if (cmd == "session.focus") {
             const bool split_was_visible = s->split_visible;
@@ -1852,12 +1841,12 @@ struct MuxState::Impl {
                         bool committed = false;
                         try {
                             {
-                                std::lock_guard lock(mutex);
+                                std::scoped_lock lock(mutex);
                                 if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
                             }
                             p = spawn_pane(sid, "overlay", cwd, command, creation->light, retired);
                             {
-                                std::lock_guard lock(mutex);
+                                std::scoped_lock lock(mutex);
                                 CreationCommitSample sample{*this};
                                 if (stopping || creation->cancelled) throw std::runtime_error("process creation cancelled");
                                 auto job_it = jobs.find(j->id);
@@ -1874,19 +1863,19 @@ struct MuxState::Impl {
                             }
                         } catch (const std::exception& error) {
                             response = failure(error.what());
-                            std::lock_guard lock(mutex);
+                            std::scoped_lock lock(mutex);
                             auto job_it = jobs.find(j->id);
                             if (job_it != jobs.end()) finish(j, {{"result", "cancelled"}, {"reason", error.what()}});
                         } catch (...) {
                             response = failure("process creation failed");
-                            std::lock_guard lock(mutex);
+                            std::scoped_lock lock(mutex);
                             auto job_it = jobs.find(j->id);
                             if (job_it != jobs.end()) finish(j, {{"result", "cancelled"}, {"reason", "process creation failed"}});
                         }
                         p.reset();
                         if (!committed) {
                             for (auto& owner : retired) owner.wait();
-                            std::lock_guard lock(mutex); creations.erase(creation->id);
+                            std::scoped_lock lock(mutex); creations.erase(creation->id);
                         }
                         retirement.retire([permit = std::move(creation->permit)] {}, creation->completion);
                         return response;
@@ -1947,10 +1936,10 @@ struct MuxState::Impl {
             for (auto& ws : w.workspaces) {
                 auto it = std::find_if(ws.sessions.begin(), ws.sessions.end(), [&](const auto& item) { return item->id == s->id; });
                 if (it != ws.sessions.end()) {
-                    if (new_index < 0 || new_index >= static_cast<int>(ws.sessions.size())) return failure("index out of bounds");
-                    auto session_ptr = *it;
+                    if (new_index < 0 || std::cmp_greater_equal(new_index, ws.sessions.size())) return failure("index out of bounds");
+                    auto session_ptr = std::move(*it);
                     ws.sessions.erase(it);
-                    ws.sessions.insert(ws.sessions.begin() + new_index, session_ptr);
+                    ws.sessions.insert(ws.sessions.begin() + new_index, std::move(session_ptr));
                     persisted_changed();
                     return success({{"id", s->id}, {"index", new_index}});
                 }
@@ -2010,7 +1999,7 @@ struct MuxState::Impl {
             for (auto& [id, job] : jobs) if (!job->done && !job->finishing && !job->opening_file && !job->file.empty() &&
                 job->args.value("follow", false) && Clock::now() - job->refreshed > std::chrono::milliseconds(250)) refresh_file(job);
             for (auto& w : windows) for (auto& ws : w.workspaces) for (auto& s : ws.sessions) {
-                for (auto p : {s->primary, s->split, s->scratch}) if (p && p->exited && !p->reported) {
+                for (const auto& p : {s->primary, s->split, s->scratch}) if (p && p->exited && !p->reported) {
                     p->reported = true; changed();
                     if (p == s->primary) events.publish("session.closed", s->id, {{"name", s->name}});
                 }
@@ -2032,5 +2021,5 @@ void MuxState::start() {
 Json MuxState::shutdown() { return impl_->shutdown(); }
 ControlReply MuxState::dispatch(const Json& request) { return impl_->dispatch(request); }
 void MuxState::tick() { impl_->tick(); }
-bool MuxState::should_stop() const { std::lock_guard lock(impl_->mutex); return impl_->stopping; }
+bool MuxState::should_stop() const { std::scoped_lock lock(impl_->mutex); return impl_->stopping; }
 }

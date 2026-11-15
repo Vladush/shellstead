@@ -104,6 +104,11 @@ Item {
                 if (!root.session.active && root.session.id) controller.command("session.select", {}, root.session.id)
                 if (!root.session.scratch && root.session.id) controller.command("session.focus", {pane: "left"}, root.session.id)
             }
+            onContextMenuRequested: (x, y) => {
+                terminalContextMenu.targetSurface = primary
+                const pt = primary.mapToItem(root, x, y)
+                terminalContextMenu.popup(root, pt.x, pt.y)
+            }
             onPaneIdChanged: if (!viewOnly && root.isActiveTile && visible) forceActiveFocus()
         }
         TerminalSurface {
@@ -118,6 +123,11 @@ Item {
             onActivated: {
                 if (!root.session.active && root.session.id) controller.command("session.select", {}, root.session.id)
                 if (root.session.id) controller.command("session.focus", {pane: "right"}, root.session.id)
+            }
+            onContextMenuRequested: (x, y) => {
+                terminalContextMenu.targetSurface = secondary
+                const pt = secondary.mapToItem(root, x, y)
+                terminalContextMenu.popup(root, pt.x, pt.y)
             }
         }
         onResizingChanged: if (!resizing && root.session.split && !root.viewOnly) {
@@ -300,6 +310,39 @@ Item {
                     }
                 }
             }
+        }
+    }
+    Menu {
+        id: terminalContextMenu
+        property var targetSurface: primary
+        MenuItem {
+            text: "Copy"
+            onTriggered: if (terminalContextMenu.targetSurface) terminalContextMenu.targetSurface.copy()
+        }
+        MenuItem {
+            text: "Paste"
+            enabled: !root.viewOnly
+            onTriggered: if (terminalContextMenu.targetSurface) terminalContextMenu.targetSurface.paste()
+        }
+        MenuItem {
+            text: "Select All Visible"
+            onTriggered: if (terminalContextMenu.targetSurface) terminalContextMenu.targetSurface.selectAllVisible()
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: "Split Right"
+            enabled: !root.viewOnly && !!root.session.id
+            onTriggered: controller.command("session.split", {mode: "open", axis: "vertical"}, root.session.id)
+        }
+        MenuItem {
+            text: "Split Down"
+            enabled: !root.viewOnly && !!root.session.id
+            onTriggered: controller.command("session.split", {mode: "open", axis: "horizontal"}, root.session.id)
+        }
+        MenuItem {
+            text: "Toggle Scratch"
+            enabled: !root.viewOnly && !!root.session.id
+            onTriggered: controller.command("session.scratch", {mode: "toggle"}, root.session.id)
         }
     }
 }

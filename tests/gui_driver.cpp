@@ -25,6 +25,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using shellstead::Json;
@@ -139,7 +140,7 @@ int main(int argc,char**argv) {
             struct Swaps {std::mutex mutex;std::vector<Clock::time_point> times;};
             auto swaps=std::make_shared<Swaps>();
             auto connection=QObject::connect(window,&QQuickWindow::frameSwapped,window,[swaps] {
-                std::lock_guard lock(swaps->mutex);swaps->times.push_back(Clock::now());
+                std::scoped_lock lock(swaps->mutex);swaps->times.push_back(Clock::now());
             },Qt::DirectConnection);
             // QTest::qWait services events in 10 ms steps. That caps this fixture
             // near 100 Hz even when the display and Bridge can deliver 120 Hz.
@@ -162,10 +163,10 @@ int main(int argc,char**argv) {
             };
             auto measureSwaps=[&](int warmupMs,int windowMs) {
                 runEvents(warmupMs);
-                {std::lock_guard lock(swaps->mutex);swaps->times.clear();}
+                {std::scoped_lock lock(swaps->mutex);swaps->times.clear();}
                 const auto began=Clock::now();runEvents(windowMs);
                 std::vector<double> intervals;std::size_t count = 0;
-                {std::lock_guard lock(swaps->mutex);count=swaps->times.size();
+                {std::scoped_lock lock(swaps->mutex);count=swaps->times.size();
                     for(std::size_t i=1;i<count;++i)intervals.push_back(std::chrono::duration<double,std::milli>(swaps->times[i]-swaps->times[i-1]).count());}
                 const auto seconds=std::chrono::duration<double>(Clock::now()-began).count();
                 return std::tuple<std::size_t,double,Json>{count,seconds,stats(std::move(intervals))};
@@ -185,11 +186,11 @@ int main(int argc,char**argv) {
                     waitFine([&]{return text().contains(QString::fromStdString("PERF_"+suffix));}, "perf merge timed out");
                     const auto applied=Clock::now();
                     std::size_t count = 0;
-                    {std::lock_guard lock(swaps->mutex);count=swaps->times.size();}
+                    {std::scoped_lock lock(swaps->mutex);count=swaps->times.size();}
                     window->update();
-                    waitFine([&]{std::lock_guard lock(swaps->mutex);return swaps->times.size()>count;}, "perf swap timed out");
+                    waitFine([&]{std::scoped_lock lock(swaps->mutex);return swaps->times.size()>count;}, "perf swap timed out");
                     Clock::time_point swap;
-                    {std::lock_guard lock(swaps->mutex);swap=swaps->times[count];}
+                    {std::scoped_lock lock(swaps->mutex);swap=swaps->times[count];}
                     if(i>=2) {
                         merged.push_back(std::chrono::duration<double,std::milli>(applied-began).count());
                         swapped.push_back(std::chrono::duration<double,std::milli>(swap-began).count());
@@ -594,7 +595,7 @@ int main(int argc,char**argv) {
                 if (!swarmTilesSettled()) return false;
                 std::vector<TerminalItem*> terms;
                 collectTerminals(window->contentItem(), terms);
-                if (static_cast<int>(terms.size()) < expected) return false;
+                if (std::cmp_less(terms.size(), expected)) return false;
                 for (const auto* term : terms) {
                     if (term->width() < 65.0 || term->height() < 40.0 ||
                         term->frame().isEmpty() ||

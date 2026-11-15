@@ -58,11 +58,11 @@ public:
         state_->changed.wait_for(lock, 5s, [&] { return state_->release_resize; });
     }
     void cancel_io() noexcept override {
-        std::lock_guard lock(state_->mutex);
+        std::scoped_lock lock(state_->mutex);
         state_->cancelled = true; state_->changed.notify_all();
     }
     void stop() noexcept override {
-        std::lock_guard lock(state_->mutex);
+        std::scoped_lock lock(state_->mutex);
         state_->invalid_stop |= state_->writing && !state_->write_left;
         state_->stopped = true;
     }
@@ -100,7 +100,7 @@ void lifecycle_serializes_resize_stop() {
     auto stop = std::async(std::launch::async, [&] { session.stop(); });
     require(stop.wait_for(30ms) == std::future_status::timeout, "stop overlapped an active backend resize");
     {
-        std::lock_guard lock(state->mutex);
+        std::scoped_lock lock(state->mutex);
         require(!state->stopped, "backend was destroyed during resize");
         state->release_resize = true; state->changed.notify_all();
     }
@@ -243,7 +243,7 @@ void concurrent_spawns_do_not_leak_fds(const std::string& executable) {
     std::string first_error;
     auto record_error = [&](const std::string& message) {
         failed = true;
-        std::lock_guard lock(error_mutex);
+        std::scoped_lock lock(error_mutex);
         if (first_error.empty()) first_error = message;
     };
 
@@ -261,7 +261,7 @@ void concurrent_spawns_do_not_leak_fds(const std::string& executable) {
                     options.cwd = directory;
                     options.argv = {executable, "--fixture", "sleep-brief", baseline_path.string()};
                     session.spawn(options, [&](int code) {
-                        std::lock_guard lock(exit_mutex);
+                        std::scoped_lock lock(exit_mutex);
                         exit_code = code;
                         exited = true;
                         exit_cv.notify_all();

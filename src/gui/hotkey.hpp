@@ -16,7 +16,7 @@ public:
     GlobalHotkey(GlobalHotkey&&) = delete;
     GlobalHotkey& operator=(GlobalHotkey&&) = delete;
     bool nativeEventFilter(const QByteArray&, void*, qintptr*) override;
-    bool registered() const { return registered_; }
+    [[nodiscard]] bool registered() const { return registered_; }
 signals:
     void unavailable(const QString& reason);
 private:

@@ -47,7 +47,7 @@ std::unique_ptr<IPtyProcess> make_pty_process();
 
 class PtySession {
 public:
-    enum class FrameFormat { Cells, Runs };
+    enum class FrameFormat : std::uint8_t { Cells, Runs };
     struct FrameCell {
         std::string text;
         std::uint32_t fg = 0;
@@ -74,8 +74,8 @@ public:
     bool write_input(std::string_view);
     bool key_input(const Json&);
     bool paste_input(std::string);
-    std::string dump_text(bool all = false) const;
-    Json frame(std::uint64_t since = 0, FrameFormat format = FrameFormat::Cells);
+    [[nodiscard]] std::string dump_text(bool all = false) const;
+    [[nodiscard]] Json frame(std::uint64_t since = 0, FrameFormat format = FrameFormat::Cells);
     void scroll(int rows);
     void set_theme(bool light);
     void resize(std::uint16_t, std::uint16_t);

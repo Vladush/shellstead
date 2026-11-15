@@ -1,6 +1,7 @@
 #include "shellstead/layout_store.hpp"
 #include <algorithm>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <thread>
 
@@ -15,7 +16,7 @@ std::shared_future<Json> ready(Json result) {
 }
 
 struct LayoutStore::Impl {
-    enum class Kind { save, clear };
+    enum class Kind : std::uint8_t { save, clear };
     struct Completion {
         std::promise<Json> promise;
         std::shared_future<Json> future = promise.get_future().share();
@@ -78,7 +79,7 @@ struct LayoutStore::Impl {
     }
 
     std::shared_future<Json> submit(Json layout) {
-        std::lock_guard lock(mutex);
+        std::scoped_lock lock(mutex);
         if (path.empty()) return ready(failure("layout persistence is not configured"));
         if (stopping) return ready(failure("layout persistence is stopped"));
         ++generation; dirty = true;
@@ -101,7 +102,7 @@ struct LayoutStore::Impl {
     }
 
     std::shared_future<Json> clear() {
-        std::lock_guard lock(mutex);
+        std::scoped_lock lock(mutex);
         if (path.empty()) return ready(failure("layout persistence is not configured"));
         if (stopping) return ready(failure("layout persistence is stopped"));
         cancel_pending("layout operation superseded by clear");
@@ -112,7 +113,7 @@ struct LayoutStore::Impl {
     }
 
     std::shared_future<Json> flush() {
-        std::lock_guard lock(mutex);
+        std::scoped_lock lock(mutex);
         if (path.empty()) return ready(failure("layout persistence is not configured"));
         if (stopping) return ready(failure("layout persistence is stopped"));
         if (!pending.empty()) {
@@ -129,7 +130,7 @@ struct LayoutStore::Impl {
     }
 
     Json status() const {
-        std::lock_guard lock(mutex);
+        std::scoped_lock lock(mutex);
         const auto retry = active ? active : (!pending.empty() ? pending.front() : nullptr);
         return {{"configured", !path.empty()}, {"path", path}, {"dirty", dirty},
             {"busy", bool(active)}, {"pending", dirty}, {"pendingCount", pending.size()}, {"stopped", stopped},
@@ -186,9 +187,9 @@ struct LayoutStore::Impl {
     }
 
     void stop(bool finish_pending) noexcept {
-        std::lock_guard shutdown_lock(shutdown_mutex);
+        std::scoped_lock shutdown_lock(shutdown_mutex);
         {
-            std::lock_guard lock(mutex);
+            std::scoped_lock lock(mutex);
             if (!stopping) {
                 stopping = true; drain = finish_pending;
                 if (!drain) cancel_pending("layout persistence stopped before completion");

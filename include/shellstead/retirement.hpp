@@ -19,7 +19,7 @@ public:
     RetirementQueue& operator=(RetirementQueue&&) = delete;
     std::shared_ptr<void> reserve();
     void retire(std::function<void()> cleanup, std::shared_ptr<std::promise<void>> completion);
-    std::uint64_t checkpoint() const;
+    [[nodiscard]] std::uint64_t checkpoint() const;
     // A successful close reply is delivered only after all retirements up to
     // this sequence finish, including out-of-order worker completion.
     std::shared_future<Json> after(std::uint64_t sequence, Json response);
@@ -28,7 +28,7 @@ public:
     std::shared_future<Json> after(std::vector<std::shared_future<void>> owners, Json response);
     void drain();
     void shutdown() noexcept;
-    Json status() const;
+    [[nodiscard]] Json status() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

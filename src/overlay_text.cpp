@@ -1,4 +1,5 @@
 #include "shellstead/overlay_text.hpp"
+#include "shellstead/protocol.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
@@ -34,18 +35,10 @@ FileTail read_tail(const std::filesystem::path& path, std::size_t limit = overla
         throw std::runtime_error("overlay file size unavailable");
     const auto size = static_cast<std::uintmax_t>(length.QuadPart);
 #else
-    struct File {
-        int fd = -1;
-        explicit File(int handle) : fd(handle) {}
-        ~File() { if (fd >= 0) ::close(fd); }
-        File(const File&) = delete;
-        File& operator=(const File&) = delete;
-        File(File&&) = delete;
-        File& operator=(File&&) = delete;
-    } file{::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)}; // NOLINT(cppcoreguidelines-pro-type-vararg)
-    if (file.fd < 0) throw std::runtime_error("overlay file cannot be opened");
+    const UniqueFd file(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (!file) throw std::runtime_error("overlay file cannot be opened");
     struct stat info{};
-    if (::fstat(file.fd, &info)) throw std::runtime_error("overlay file size unavailable");
+    if (::fstat(file.get(), &info)) throw std::runtime_error("overlay file size unavailable");
     if (!S_ISREG(info.st_mode)) throw std::runtime_error("overlay source must be a regular file");
     if (info.st_size < 0) throw std::runtime_error("overlay file size unavailable");
     const auto size = static_cast<std::uintmax_t>(info.st_size);
@@ -69,7 +62,7 @@ FileTail read_tail(const std::filesystem::path& path, std::size_t limit = overla
         if (!ReadFile(file.get(), target.data(), static_cast<DWORD>(target.size()), &count, nullptr))
             throw std::runtime_error("overlay file read failed");
 #else
-        const auto count = ::pread(file.fd, target.data(), target.size(),
+        const auto count = ::pread(file.get(), target.data(), target.size(),
             static_cast<off_t>(read_start + used));
         if (count < 0 && errno == EINTR) continue;
         if (count < 0) throw std::runtime_error("overlay file read failed");

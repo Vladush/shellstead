@@ -20,17 +20,16 @@ std::string random_hex(std::size_t count) {
     if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
         throw std::runtime_error("BCryptGenRandom failed");
 #else
-    int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
-    if (fd < 0) throw std::runtime_error("cannot open OS random source");
+    UniqueFd fd(::open("/dev/urandom", O_RDONLY | O_CLOEXEC)); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (!fd) throw std::runtime_error("cannot open OS random source");
     std::size_t offset = 0;
     while (offset < count) {
         const auto target = std::span<unsigned char>(bytes).subspan(offset);
-        auto n = ::read(fd, target.data(), target.size());
+        auto n = ::read(fd.get(), target.data(), target.size());
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { ::close(fd); throw std::runtime_error("OS random source failed"); }
+        if (n <= 0) throw std::runtime_error("OS random source failed");
         offset += static_cast<std::size_t>(n);
     }
-    ::close(fd);
 #endif
     constexpr std::string_view hex = "0123456789abcdef";
     std::string result; result.reserve(count * 2);
@@ -107,17 +106,17 @@ void write_private_file(const std::string& path, const std::string& contents) {
         DeleteFileW(win::wide(temp).c_str()); throw win::error("MoveFileEx(token)");
     }
 #else
-    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600); // NOLINT(cppcoreguidelines-pro-type-vararg)
-    if (fd < 0) throw std::runtime_error("cannot create token file");
+    UniqueFd fd(::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (!fd) throw std::runtime_error("cannot create token file");
     std::size_t offset = 0;
     while (offset < contents.size()) {
         const auto remaining = std::string_view(contents).substr(offset);
-        auto n = ::write(fd, remaining.data(), remaining.size());
+        auto n = ::write(fd.get(), remaining.data(), remaining.size());
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { ::close(fd); ::unlink(temp.c_str()); throw std::runtime_error("cannot write token file"); }
+        if (n <= 0) { fd.reset(); ::unlink(temp.c_str()); throw std::runtime_error("cannot write token file"); }
         offset += static_cast<std::size_t>(n);
     }
-    ::close(fd);
+    fd.reset();
     if (::rename(temp.c_str(), path.c_str()) < 0) { ::unlink(temp.c_str()); throw std::runtime_error("cannot install token file"); }
 #endif
 }

@@ -32,15 +32,15 @@ public:
     bool alternateRequest = false, earlyResponse = true;
     PortalBindings bindings;
     int creates = 0, binds = 0;
-    QString introspect(const QString&) const override { return {}; }
-    void signal(const QString& path, const QString& interface, const QString& member, const QVariantList& args) {
+    [[nodiscard]] QString introspect(const QString&) const override { return {}; }
+    void signal(const QString& path, const QString& interface, const QString& member, const QVariantList& args) const {
         auto message = QDBusMessage::createSignal(path, interface, member);
         message.setArguments(args); require(bus.send(message), "send fake portal signal");
     }
-    void respond(const QString& path, uint code, const QVariantMap& results) {
+    void respond(const QString& path, uint code, const QVariantMap& results) const {
         signal(path, QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Response"), {code, results});
     }
-    void key(const QString& path, const QString& id, bool down) {
+    void key(const QString& path, const QString& id, bool down) const {
         signal(desktop, shortcuts, down ? QStringLiteral("Activated") : QStringLiteral("Deactivated"),
             {QVariant::fromValue(QDBusObjectPath(path)), id, QVariant::fromValue(qulonglong{123}),
              QVariantMap{{QStringLiteral("activation_token"), QStringLiteral("fixture-token")}}});

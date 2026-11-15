@@ -23,14 +23,14 @@ struct Options {
         app->add_option("--window", window);
         if (surface) { app->add_option("--pane", pane); app->add_option("--pane-id", pane_id); }
     }
-    shellstead::Json args() const {
+    [[nodiscard]] shellstead::Json args() const {
         auto args = shellstead::Json::object();
         if (!window.empty()) args["window"] = window;
         if (!pane.empty()) args["pane"] = pane;
         if (!pane_id.empty()) args["paneID"] = pane_id;
         return args;
     }
-    std::pair<shellstead::Json, std::string> send(shellstead::Json request) const {
+    [[nodiscard]] std::pair<shellstead::Json, std::string> send(shellstead::Json request) const {
         auto endpoint = socket.empty() ? shellstead::default_socket() : socket;
         auto token_path = token_file;
         if (token_path.empty() && endpoint.starts_with("tcp://")) token_path = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
     if (auto result = extended_cli(argc, argv)) return *result;
     CLI::App app{"shellstead control CLI"};
     argv = app.ensure_utf8(argv);
-    app.footer("Generated protocol commands: shellsteadctl commands [--json]. Run any command with shellsteadctl rpc COMMAND --args JSON. Agent integration: shellsteadctl agent install.");
+    app.footer("Top-level subcommands: tree, session, workspace, window, quick, overlay, pick, ask, daemon stop, version, events, commands [--json], rpc COMMAND --args JSON, agent install.");
     app.require_subcommand(1); Options options;
     std::string command, text, state, after, run;
     std::vector<std::string> kinds;
@@ -126,8 +126,8 @@ int main(int argc, char** argv) {
             if (!response.at("ok").get<bool>()) return print_response(options, response, raw);
             const auto& batch = response.at("result").at("events");
             for (const auto& event : batch.at("items")) {
-                if (options.json) std::cout << event.dump() << std::endl;
-                else std::cout << event.at("seq") << " " << event.at("kind").get<std::string>() << " " << event.value("session", "") << std::endl;
+                if (options.json) std::cout << event.dump() << '\n' << std::flush;
+                else std::cout << event.at("seq") << " " << event.at("kind").get<std::string>() << " " << event.value("session", "") << '\n' << std::flush;
             }
             args["run"] = batch.at("run"); args["after"] = std::to_string(batch.at("next").get<std::uint64_t>()); request["args"] = args;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));

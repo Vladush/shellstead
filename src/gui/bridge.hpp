@@ -96,7 +96,7 @@ private:
     QSet<QString> ownedPanes_;
     qsizetype cacheBytes_ = 0;
     std::uint64_t nextGeneration_ = 0, cacheClock_ = 0; // GUI thread only
-    static constexpr qsizetype cacheEntryLimit_ = 32, cacheByteLimit_ = 16 * 1024 * 1024;
+    static constexpr qsizetype cacheEntryLimit_ = 32, cacheByteLimit_ = static_cast<qsizetype>(16) * 1024 * 1024;
     QString quickPane_, error_;
     bool quickVisible_ = false, connected_ = false, shuttingDown_ = false;
     std::uint64_t stateRevision_ = 0, activation_ = 0;

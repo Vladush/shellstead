@@ -4,6 +4,7 @@
 #include <QGuiApplication>
 #include <QStandardPaths>
 #include <QDir>
+#include <atomic>
 #ifdef SHELLSTEAD_HAVE_PORTAL
 #include "portal_shortcut.hpp"
 #endif
@@ -70,11 +71,11 @@ void GlobalHotkey::registerNative() {
     const auto key = XKeysymToKeycode(display, XK_grave);
     if (!key) { XCloseDisplay(display); return; }
     // A shortcut already owned by another app is a recoverable registration failure.
-    static bool grab_failed = false; grab_failed = false;
-    const auto previous = XSetErrorHandler(+[](Display*, XErrorEvent*) { grab_failed = true; return 0; });
+    static std::atomic<bool> grab_failed{false}; grab_failed.store(false, std::memory_order_relaxed);
+    const auto previous = XSetErrorHandler(+[](Display*, XErrorEvent*) { grab_failed.store(true, std::memory_order_relaxed); return 0; });
     for (auto mask : {0, LockMask, Mod2Mask, LockMask | Mod2Mask}) XGrabKey(display, key, ControlMask | mask, DefaultRootWindow(display), False, GrabModeAsync, GrabModeAsync);
     XSync(display, False); XSetErrorHandler(previous);
-    if (grab_failed) {
+    if (grab_failed.load(std::memory_order_relaxed)) {
         XUngrabKey(display, key, AnyModifier, DefaultRootWindow(display)); XFlush(display); XCloseDisplay(display); return;
     }
     platform_ = display;

@@ -28,14 +28,14 @@ struct Gate {
     std::filesystem::path path;
     unsigned entered = 0;
     bool released = true;
-    void arm(const std::filesystem::path& value) { std::lock_guard lock(mutex); path = value; entered = 0; released = false; }
+    void arm(const std::filesystem::path& value) { std::scoped_lock lock(mutex); path = value; entered = 0; released = false; }
     void read(const std::filesystem::path& value) {
         std::unique_lock lock(mutex);
         if (path != value || released) return;
         ++entered; changed.notify_all(); changed.wait(lock, [&] { return released; });
     }
-    bool started(unsigned count = 1) { std::lock_guard lock(mutex); return entered >= count; }
-    void release() { std::lock_guard lock(mutex); released = true; changed.notify_all(); }
+    bool started(unsigned count = 1) { std::scoped_lock lock(mutex); return entered >= count; }
+    void release() { std::scoped_lock lock(mutex); released = true; changed.notify_all(); }
 };
 struct Release {
     std::shared_ptr<Gate> gate;

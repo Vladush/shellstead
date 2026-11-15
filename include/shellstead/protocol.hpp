@@ -1,21 +1,47 @@
 #pragma once
-#include <concepts>
-#include <limits>
-#include <string_view>
-#include <nlohmann/json.hpp>
 #include <array>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
 #include <utility>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace shellstead {
+#ifndef _WIN32
+class UniqueFd {
+public:
+    UniqueFd() noexcept = default;
+    explicit UniqueFd(int fd) noexcept : fd_(fd) {}
+    ~UniqueFd() noexcept { reset(); }
+    UniqueFd(const UniqueFd&) = delete;
+    UniqueFd& operator=(const UniqueFd&) = delete;
+    UniqueFd(UniqueFd&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
+    UniqueFd& operator=(UniqueFd&& other) noexcept {
+        if (this != &other) reset(std::exchange(other.fd_, -1));
+        return *this;
+    }
+    [[nodiscard]] int get() const noexcept { return fd_; }
+    [[nodiscard]] explicit operator bool() const noexcept { return fd_ >= 0; }
+    int release() noexcept { return std::exchange(fd_, -1); }
+    void reset(int fd = -1) noexcept {
+        if (fd_ >= 0) ::close(fd_);
+        fd_ = fd;
+    }
+private:
+    int fd_ = -1;
+};
+#endif
 using Json = nlohmann::json;
 inline std::filesystem::path fs_path(std::string_view value) {
     return std::filesystem::path(std::u8string(value.begin(), value.end()));
@@ -23,8 +49,8 @@ inline std::filesystem::path fs_path(std::string_view value) {
 inline std::string fs_string(const std::filesystem::path& path) {
     const auto value = path.u8string(); return {value.begin(), value.end()};
 }
-inline constexpr std::size_t request_limit = 1024 * 1024;
-inline constexpr std::size_t response_limit = 64 * 1024 * 1024;
+inline constexpr std::size_t request_limit = 1024UZ * 1024UZ;
+inline constexpr std::size_t response_limit = 64UZ * 1024UZ * 1024UZ;
 inline Json success(Json result = Json::object()) { return {{"ok", true}, {"result", std::move(result)}}; }
 inline Json failure(std::string error) { return {{"ok", false}, {"error", std::move(error)}}; }
 std::string random_hex(std::size_t bytes);
@@ -42,7 +68,7 @@ public:
     static constexpr std::size_t capacity = 4096;
     explicit EventRingBuffer(std::string run = uuid()) : run_(std::move(run)) {}
     void publish(std::string kind, const std::string& session, Json payload = Json::object()) {
-        std::lock_guard lock(mutex_);
+        std::scoped_lock lock(mutex_);
         const auto seq = ++head_;
         Json event = {{"seq", seq}, {"ts", std::chrono::duration<double>(
             std::chrono::system_clock::now().time_since_epoch()).count()},
@@ -50,9 +76,9 @@ public:
         if (!session.empty()) event["session"] = session;
         ring_.at((seq - 1) % capacity) = std::move(event);
     }
-    Json read(const std::optional<std::pair<std::string, std::uint64_t>>& cursor,
+    [[nodiscard]] Json read(const std::optional<std::pair<std::string, std::uint64_t>>& cursor,
               const std::set<std::string>& kinds = {}, std::size_t limit = 100) const {
-        std::lock_guard lock(mutex_);
+        std::scoped_lock lock(mutex_);
         Json batch = {{"run", run_}, {"next", head_}, {"items", Json::array()}};
         auto error = [&](const char* message) {
             Json result = failure(message); result["result"] = {{"events", batch}}; return result;

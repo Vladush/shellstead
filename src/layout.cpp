@@ -73,6 +73,8 @@ void validate_layout(const Json& layout) {
             const auto& space = workspaces[si];
             const auto space_path = index_path(win_path + ".workspaces", si);
             object(space, space_path); name_field(space, space_path, true);
+            for (const char* key : {"flagged", "collapsed"}) bool_field(space, key, space_path);
+            for (const char* key : {"tint", "context", "info"}) string_field(space, key, space_path);
             const auto& sessions = array_field(space, "sessions", space_path);
             if (sessions.size() > 128 - session_count) invalid(space_path + ".sessions", "exceeds the total limit of 128 sessions");
             session_count += sessions.size();
@@ -91,8 +93,8 @@ void validate_layout(const Json& layout) {
                     if (cwd.empty() || !std::filesystem::is_directory(fs_path(cwd), ec))
                         invalid(path + ".cwd", "must name an existing directory" + (ec ? ": " + ec.message() : ""));
                 }
-                for (const char* key : {"command", "splitCommand", "scratchCommand"}) string_field(session, key, path);
-                for (const char* key : {"split", "splitVisible", "scratch"}) bool_field(session, key, path);
+                for (const char* key : {"command", "splitCommand", "scratchCommand", "tint", "context", "info"}) string_field(session, key, path);
+                for (const char* key : {"split", "splitVisible", "scratch", "flagged"}) bool_field(session, key, path);
                 if (session.contains("axis")) {
                     auto axis = string_field(session, "axis", path);
                     if (axis != "vertical" && axis != "horizontal") invalid(path + ".axis", "must be vertical or horizontal");

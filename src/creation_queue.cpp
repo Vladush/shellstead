@@ -36,8 +36,8 @@ struct CreationQueue::Impl {
         }
     }
     void shutdown() noexcept {
-        std::lock_guard shutdown_lock(shutdown_mutex);
-        { std::lock_guard lock(mutex); stopping = true; }
+        std::scoped_lock shutdown_lock(shutdown_mutex);
+        { std::scoped_lock lock(mutex); stopping = true; }
         for (auto& worker : workers) worker.request_stop();
         changed.notify_all();
         for (auto& worker : workers) if (worker.joinable()) worker.join();
@@ -49,7 +49,7 @@ std::shared_future<Json> CreationQueue::submit(std::function<Json()> work) {
     Impl::Task task{std::move(work), {}};
     auto future = task.completion.get_future().share();
     {
-        std::lock_guard lock(impl_->mutex);
+        std::scoped_lock lock(impl_->mutex);
         if (impl_->stopping) throw std::runtime_error("creation queue is stopping");
         if (impl_->pending.size() + impl_->active >= impl_->limit) throw std::runtime_error("creation capacity reached");
         impl_->pending.push_back(std::move(task));
@@ -58,7 +58,7 @@ std::shared_future<Json> CreationQueue::submit(std::function<Json()> work) {
 }
 void CreationQueue::shutdown() noexcept { impl_->shutdown(); }
 Json CreationQueue::status() const {
-    std::lock_guard lock(impl_->mutex);
+    std::scoped_lock lock(impl_->mutex);
     return {{"limit", impl_->limit}, {"queued", impl_->pending.size()}, {"active", impl_->active},
         {"outstanding", impl_->pending.size() + impl_->active}, {"stopping", impl_->stopping}};
 }
