@@ -10,3 +10,7 @@ __pycache__/
 # Local diagnostic output and editor snapshots.
 *.log
 .snapshots/
+
+# Local clangd compilation database symlink and index cache.
+/compile_commands.json
+/.cache/
