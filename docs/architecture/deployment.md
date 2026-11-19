@@ -33,9 +33,9 @@ flowchart TD
     end
 ```
 
-- The diagram shows the implemented deployment topology. The local Linux .deb bundles matching Qt 6.8.3 runtime libraries privately; native Kubuntu package-manager validation remains open. Source builds require Qt 6.8+ and matching private headers.
+- The Linux packages split the Chromium-free base terminal from the optional shellstead-webengine add-on. Distribution-Qt mode uses system libraries (tested with Qt 6.10.2); external-SDK mode bundles a matching private base Qt runtime. Actual package-manager install/upgrade/remove validation remains open. Source builds require Qt 6.8+ and matching private headers.
 - Wayland and XWayland sessions register Ctrl+` through PortalShortcut (org.freedesktop.host.portal.Registry plus org.freedesktop.portal.GlobalShortcuts) and apply XDG_ACTIVATION_TOKEN when activating the Quick Terminal; standalone X11 uses XGrabKey with QLockFile arbitrations across GUI instances. Standalone non-XWayland X11 validation remains open.
-- Current local tests cover native AF_UNIX, authenticated TCP, and isolated dbus-run-session portal protocol tests; desktop compositor hardware performance and standalone X11 checks are tracked separately.
+- Recorded Linux tests cover native AF_UNIX, authenticated TCP, isolated dbus-run-session portal protocol tests and physical KDE Wayland/XWayland GPU presentation. Live portal permission dialogs and standalone non-XWayland X11 remain open; validation.md separates dated results from current release gates.
 
 **Source:** [CMakeLists.txt](../../CMakeLists.txt), [src/gui/hotkey.cpp](../../src/gui/hotkey.cpp), [src/gui/portal_shortcut.cpp](../../src/gui/portal_shortcut.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/platform.cpp](../../src/platform.cpp), [docs/validation.md](../../docs/validation.md)
 

@@ -151,7 +151,7 @@ def index(catalog):
 
 def atlas(catalog, receipts):
     esc = html.escape
-    nav = ['<nav><strong>Shellstead</strong><p>Architecture atlas · prototype 0.5.0</p>',
+    nav = [f'<nav><strong>Shellstead</strong><p>Architecture atlas · prototype {esc(catalog["project_version"])}</p>',
            '<label for="filter">Find a view</label><input id="filter" type="search" placeholder="e.g. restore, PTY, Windows">']
     for key, title in SECTIONS.items():
         nav.append(f"<h3>{esc(title)}</h3>")
@@ -159,14 +159,16 @@ def atlas(catalog, receipts):
             if item["section"] == key:
                 nav.append(f'<a href="#{item["id"]}">{item["id"][:2]} · {esc(item["title"])}</a>')
     nav.append('</nav>')
-    main = ['<main><header><div class="eyebrow">Engineering reference · 08 November 2026</div>',
+    main = [f'<main><header><div class="eyebrow">Engineering reference · {esc(catalog["date"])}</div>',
        '<h1>A native terminal.<br>One persistent process owner.</h1>',
        '<p>The implemented Shellstead architecture, from system context to C++ ownership, threads and control flows. '
        'Every view links to source files and calls out its limits.</p>',
        '<div class="badges"><span class="badge">32 diagrams</span><span class="badge">All 4 C4 levels</span>'
        '<span class="badge">Offline SVG atlas</span><span class="badge">C++23 · Qt 6.8 · Ghostty</span></div></header>',
-       '<p class="callout"><strong>Status:</strong> milestones 1–4 have a working prototype. Protocol conformance, '
-       'native Windows/macOS execution, terminal polish, real-agent validation and production packaging remain open.</p>',
+       '<p class="callout"><strong>Status:</strong> milestones 1–4, protocol conformance fixtures, Wayland shortcut '
+       'integration and split Linux packages are implemented. Known runtime/UX defects, native Windows/macOS '
+       'execution, terminal interaction, real-agent validation, extended performance checks and package '
+       'install/upgrade validation remain open.</p>',
        '<p><a href="../remaining-work.md">Remaining work and acceptance gates</a> · '
        '<a href="../decisions.md">Architecture decisions</a> · <a href="../validation.md">Validation record</a> · '
        '<a href="../local-repository.md">Local Git setup</a></p>',
