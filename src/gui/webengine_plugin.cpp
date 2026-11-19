@@ -3,13 +3,16 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonObject>
+#include <QLatin1StringView>
 #include <QLibrary>
 #include <QPluginLoader>
 #include <QQmlEngine>
 #include <QStandardPaths>
+#include <QStringView>
 #include <QUrl>
 #include <QVersionNumber>
 #include <QtGlobal>
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <filesystem>
@@ -18,6 +21,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #elif defined(__APPLE__)
+#include <cstdint>
 #include <mach-o/dyld.h>
 #endif
 
@@ -59,22 +63,30 @@ QString executable_dir(const char* argv0) {
 }
 
 bool is_disabled_override(const QString& value) {
-    const QString normalized = value.trimmed().toLower();
-    return normalized == QStringLiteral("0") || normalized == QStringLiteral("off") ||
-           normalized == QStringLiteral("false") || normalized == QStringLiteral("no") ||
-           normalized == QStringLiteral("none") || normalized == QStringLiteral("disable") ||
-           normalized == QStringLiteral("disabled");
+    const QStringView trimmed = QStringView{value}.trimmed();
+    constexpr std::array<QLatin1StringView, 7> tokens{
+        QLatin1StringView{"0"}, QLatin1StringView{"off"}, QLatin1StringView{"false"},
+        QLatin1StringView{"no"}, QLatin1StringView{"none"}, QLatin1StringView{"disable"},
+        QLatin1StringView{"disabled"},
+    };
+    return std::ranges::any_of(tokens, [trimmed](QLatin1StringView token) {
+        return trimmed.compare(token, Qt::CaseInsensitive) == 0;
+    });
 }
 
 bool is_auto_override(const QString& value) {
     if (QFileInfo::exists(value)) {
         return false;
     }
-    const QString normalized = value.trimmed().toLower();
-    return normalized == QStringLiteral("auto") || normalized == QStringLiteral("on") ||
-           normalized == QStringLiteral("1") || normalized == QStringLiteral("true") ||
-           normalized == QStringLiteral("yes") || normalized == QStringLiteral("enable") ||
-           normalized == QStringLiteral("enabled");
+    const QStringView trimmed = QStringView{value}.trimmed();
+    constexpr std::array<QLatin1StringView, 7> tokens{
+        QLatin1StringView{"auto"}, QLatin1StringView{"on"}, QLatin1StringView{"1"},
+        QLatin1StringView{"true"}, QLatin1StringView{"yes"}, QLatin1StringView{"enable"},
+        QLatin1StringView{"enabled"},
+    };
+    return std::ranges::any_of(tokens, [trimmed](QLatin1StringView token) {
+        return trimmed.compare(token, Qt::CaseInsensitive) == 0;
+    });
 }
 
 QStringList plugin_filenames() {
@@ -88,10 +100,11 @@ QStringList plugin_filenames() {
 }
 
 QString resolve_module_in_dir(const QString& dir) {
+    const QDir pluginDir(dir);
     for (const QString& name : plugin_filenames()) {
-        const QString candidate = QDir(dir).filePath(name);
-        if (QFileInfo::exists(candidate) && QFileInfo(candidate).isFile()) {
-            return candidate;
+        const QFileInfo candidate(pluginDir, name);
+        if (candidate.isFile()) {
+            return candidate.filePath();
         }
     }
     return {};
@@ -107,11 +120,11 @@ void resolve_webengine_runtime_versions(QString* webEngineVersion, QString* chro
     }
     using VersionStringFn = const char* (*)();
 #ifdef _MSC_VER
-    const char* webEngineSym = "?qWebEngineVersion@@YAPEBDXZ";
-    const char* chromiumSym = "?qWebEngineChromiumVersion@@YAPEBDXZ";
+    constexpr const char* webEngineSym = "?qWebEngineVersion@@YAPEBDXZ";
+    constexpr const char* chromiumSym = "?qWebEngineChromiumVersion@@YAPEBDXZ";
 #else
-    const char* webEngineSym = "_Z17qWebEngineVersionv";
-    const char* chromiumSym = "_Z25qWebEngineChromiumVersionv";
+    constexpr const char* webEngineSym = "_Z17qWebEngineVersionv";
+    constexpr const char* chromiumSym = "_Z25qWebEngineChromiumVersionv";
 #endif
     if (webEngineVersion != nullptr) {
         if (QFunctionPointer fn = webEngineCoreLib.resolve(webEngineSym); fn != nullptr) {
@@ -136,10 +149,10 @@ WebEnginePluginStatus try_load_plugin_file(const QString& modulePath, const QStr
     status.pluginPath = modulePath;
     status.qtRuntimeVersion = QString::fromLatin1(qVersion());
 
-    const QString overlayPath = QDir(pluginDir).filePath(QStringLiteral("WebOverlay.qml"));
-    if (!QFileInfo::exists(overlayPath) || !QFileInfo(overlayPath).isReadable()) {
+    const QFileInfo overlayInfo(QDir(pluginDir), QStringLiteral("WebOverlay.qml"));
+    if (!overlayInfo.isFile() || !overlayInfo.isReadable()) {
         status.failed = true;
-        status.diagnostic = QStringLiteral("Missing WebOverlay.qml beside plugin: ") + overlayPath;
+        status.diagnostic = QStringLiteral("Missing WebOverlay.qml beside plugin: ") + overlayInfo.filePath();
         status.summary = format_webengine_summary(status);
         return status;
     }
@@ -195,7 +208,7 @@ WebEnginePluginStatus try_load_plugin_file(const QString& modulePath, const QStr
 
     status.available = true;
     status.versionMismatch = runtimeQtMismatch || pluginQtMismatch || pluginAppMismatch;
-    status.overlayUrl = QUrl::fromLocalFile(QFileInfo(overlayPath).absoluteFilePath()).toString();
+    status.overlayUrl = QUrl::fromLocalFile(overlayInfo.absoluteFilePath()).toString();
     status.loader = std::move(loader);
     status.summary = format_webengine_summary(status);
     return status;
