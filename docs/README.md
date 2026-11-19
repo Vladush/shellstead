@@ -1,7 +1,10 @@
 # Engineering documentation
 
 Start with [remaining work](remaining-work.md) for an honest release-gap assessment.
-The current code is a working prototype of milestones 1–4.
+The current code is a working prototype of milestones 1–4. The maintained overview
+and release-gap assessment were reconciled with the source on **2026-11-16**.
+Validation and decision records retain dated history; their earlier limits are
+superseded where later entries record implementation or test evidence.
 
 | Document | Purpose |
 |---|---|
