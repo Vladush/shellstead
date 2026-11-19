@@ -70,8 +70,8 @@
     },
     {
       "id": "14-startup-and-restore",
-      "source_config_sha256": "1970895cc8a2c11ff61bd17bac779666cf5004a0668a21db2de0e5b8baff656b",
-      "svg_sha256": "0586c35c3308d18202744a37af931d844aae6e2395dc6fb20cac0002f7e8f39d"
+      "source_config_sha256": "3c53137926ee6ca00c706f0713548fad79bc7f1a040d07d41df1f892d3d1043f",
+      "svg_sha256": "bf3669d10d36ef452656206f81b3c920d5c32fa69cb4e83c4b99d570ff6d1e87"
     },
     {
       "id": "15-keyboard-roundtrip",
@@ -150,8 +150,8 @@
     },
     {
       "id": "30-layout-schema",
-      "source_config_sha256": "5fd4351e1a305eaaab691102acbe9d500cd5a5e1ec2e135d0a8282ab7f969c68",
-      "svg_sha256": "0b69034d8578ad422b20b25628a74db4ccd1bf7a62077fce28c9cdea7abcba25"
+      "source_config_sha256": "b5488eece4a1e3ee4be00fc8ddc0e2565f5d2aa8ebc17a55572729c93f46b2ca",
+      "svg_sha256": "ea6e1bfbcbcecaa5666ed5117ca4dcee7ded9de3defba3a59e7602c71d1ed21f"
     },
     {
       "id": "31-daemon-shutdown",

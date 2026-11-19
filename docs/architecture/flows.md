@@ -21,7 +21,7 @@ flowchart TD
     allowed{"Local path and launch allowed?"}
     spawn["Start sibling shellstead-muxd detached"]
     restore{"Saved layout exists?"}
-    mode{"Explicit daemon restore mode?"}
+    mode{"Restore mode: explicit override, saved mode, then layout default"}
     validate["Read bounded file and validate entire layout"]
     commit["Publish complete staged tree; enqueue initial save"]
     failed["Fail startup; release staged PTYs; preserve source layout"]
@@ -39,15 +39,15 @@ flowchart TD
     restore -->|"No"| fresh --> commit
     restore -->|"Yes"| validate --> mode
     validate -->|"Invalid"| failed
-    mode -->|"layout, launcher default"| layout --> commit
-    mode -->|"commands, explicit"| commands --> commit
+    mode -->|"layout"| layout --> commit
+    mode -->|"commands"| commands --> commit
     layout -->|"Spawn failure"| failed
     commands -->|"Spawn failure"| failed
     fresh -->|"Spawn failure"| failed
     commit --> attach
 ```
 
-- The GUI launcher's restart default is layout mode. Command replay requires an explicitly started daemon with --restore-mode commands.
+- The GUI launcher passes the saved layout path without overriding its restoreMode. The default is layout when no mode is saved; a stored commands mode replays startup commands. An explicit daemon --restore-mode overrides the stored mode.
 - Mode 1 and Mode 2 create new session IDs/PIDs. Mode 3 preserves them only because the original daemon, PTYs and VT state still exist.
 - After the launch polling window, Bridge reports connection failures and retries. A remote TCP endpoint or --no-start never causes an automatic local daemon launch.
 - The complete v1 document is validated before spawn. Candidate PTYs are released on later failure; publication and initial autosave begin only after all spawns succeed. An initial write failure leaves the live daemon running with persistence diagnostics and retry.
@@ -128,10 +128,10 @@ sequenceDiagram
 ```
 
 - Capturing Ghostty damage does not consume another viewer's update: row revisions and cached cell rows are retained.
-- A new viewer or resize receives a complete grid. Glyph atlas changes upload the atlas; unchanged glyphs reuse it. Changed row vertex ranges are uploaded independently.
-- The capture loop targets 120 Hz; monitor refresh, JSON cost and GPU execution determine actual presentation. Sustained 120 FPS has not been measured.
+- A new viewer or resize receives a complete grid. The bounded 2048x2048 glyph atlas uses LRU slot eviction and partial dirty-tile uploads, falling back to a full upload for large dirty batches. A frame exceeding visible-glyph capacity uses fallback glyphs. Changed vertex rows upload independently.
+- The capture loop targets 120 Hz. Recorded Release KDE Wayland/XWayland single-pane presentation reached 117.3/119.0 swaps/s on a 120 Hz display; 16 scrolling Dashboard panes reached 37.0/38.0 swaps/s. These are workload-specific observations, not a universal 120 FPS guarantee.
 - Snapshot metadata and membership are copied at admission. Frame capture happens later with independent viewer cursors, outside the model lock; this is not a simultaneous snapshot of all PTY output.
-- The snapshot-metadata-cursor capability enables sinceRevision. A known unchanged metadata revision omits metadata; frame revisions remain independent. Legacy clients retain full metadata.
+- The snapshot-metadata-cursor capability enables sinceRevision. A known unchanged metadata revision omits metadata; frame revisions remain independent. snapshot-frame-runs enables compact frameFormat: runs rows. Legacy clients retain full metadata and cell frames.
 - Bridge advances each frame cursor only after a matching epoch/subscription response is applied. One pending Qt delivery backpressures capture, so daemon row revisions coalesce output without losing rows.
 
 **Source:** [src/pty_frame.cpp](../../src/pty_frame.cpp), [src/gui/bridge.cpp](../../src/gui/bridge.cpp), [src/gui/terminal_item.cpp](../../src/gui/terminal_item.cpp), [src/gui/terminal_renderer.cpp](../../src/gui/terminal_renderer.cpp), [src/pane_operations.cpp](../../src/pane_operations.cpp)
@@ -400,7 +400,7 @@ stateDiagram-v2
 
 - These are conceptual lifecycle states, not an enum in PtySession. The implementation uses running_, platform stopping flags and Pane::ExitState.
 - Explicit close or daemon destruction stops owned processes and releases terminal state. Hiding split/scratch or closing a GUI does neither.
-- POSIX cleanup signals the known shell/foreground process groups; it is not a general cgroup-based descendant supervisor.
+- POSIX cleanup retains a waitable direct child to pin session identity and terminates remaining owned-session processes, including leaderless groups; it is not a general cgroup-based descendant supervisor.
 - Final pane deletion is queued outside the model lock. Input cancellation precedes writer join. Owned-session cleanup is independent of shell exit; deliberately setsid-detached processes are excluded.
 
 **Source:** [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp), [src/mux.cpp](../../src/mux.cpp), [src/retirement.cpp](../../src/retirement.cpp)
@@ -501,6 +501,7 @@ flowchart TD
 
 - Order is --socket, SHELLSTEAD_SOCKET, SHELLSTEAD_STATE_DIR/shellstead.sock, then the OS default.
 - Linux without XDG_RUNTIME_DIR uses /tmp/shellstead-UID/shellstead.sock. macOS without HOME uses /tmp/shellstead/shellstead.sock. Windows requires LOCALAPPDATA or an explicit path.
-- The server accepts a single bounded frame, sends one response and closes; only deferred waits keep the response pending.
+- The server accepts a single bounded frame, sends one response and closes; deferred operations keep the response pending without occupying ordinary workers.
+- Client rpc() currently performs blocking connect before enabling nonblocking mode. The reply-read timeout and stop token do not bound connection setup or cancel request writes; this can delay Bridge worker shutdown and remains an open defect.
 
 **Source:** [src/platform.cpp](../../src/platform.cpp), [src/ipc_server.cpp](../../src/ipc_server.cpp), [src/shellsteadctl_main.cpp](../../src/shellsteadctl_main.cpp), [src/cli_extended.cpp](../../src/cli_extended.cpp), [README.md](../../README.md)

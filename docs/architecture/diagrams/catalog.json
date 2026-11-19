@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "date": "2026-11-09",
+  "date": "2026-11-16",
   "project_version": "0.5.0",
   "baseline_commit": "0c6fdbf",
   "diagrams": [
@@ -87,7 +87,7 @@
       "summary": "The GUI consumes daemon state and converts it into QML controls and GPU resources; it has no PTY process ownership.",
       "notes": [
         "Bridge performs blocking RPC on its own worker, then queues updates onto the Qt GUI thread. TerminalRenderer owns QRhi resources on the render thread.",
-        "The dashboard shows at most nine root sessions and marks their TerminalItem views read-only. Its previews do not resize daemon PTYs.",
+        "The dashboard shows at most 16 sessions, including companions, grouped by workspace. TerminalItem previews are read-only and do not resize daemon PTYs; tile controls select or close sessions.",
         "GlobalHotkey uses an exclusive QLockFile so at most one running GUI window holds the global Quick Terminal shortcut at a time; on Wayland and XWayland it delegates registration to PortalShortcut over org.freedesktop.portal.GlobalShortcuts."
       ],
       "sources": [
@@ -149,7 +149,7 @@
       "kind": "C4 level 4 / class diagram",
       "summary": "ControlReply is a variant by convention: either an immediate JSON response or a shared future plus a cancellation callback.",
       "notes": [
-        "A deferred reply occupies one worker until completion or disconnect. The four-job limit leaves capacity for ordinary requests under typical use, but it is not strict priority scheduling.",
+        "Eight ordinary workers handle requests; pending replies transfer to a default-64 deferred registry. The separate four-interactive-job limit does not limit ordinary session waits or reserve one worker per job.",
         "EventRingBuffer owns its mutex and run UUID. All cursor validation and filtered page scanning occur under that mutex.",
         "Deferred connections transfer from ordinary workers to one bounded monitor. Cancellation callbacks run outside transport locks and must enqueue expensive cleanup."
       ],
@@ -204,9 +204,9 @@
       "kind": "C4 deployment",
       "summary": "Linux runs separate GUI, daemon and CLI processes under one user. Debian/Ubuntu and source builds are primary targets; other distributions can use the same build.",
       "notes": [
-        "The diagram shows the implemented deployment topology. The local Linux .deb bundles matching Qt 6.8.3 runtime libraries privately; native Kubuntu package-manager validation remains open. Source builds require Qt 6.8+ and matching private headers.",
+        "The Linux packages split the Chromium-free base terminal from the optional shellstead-webengine add-on. Distribution-Qt mode uses system libraries (tested with Qt 6.10.2); external-SDK mode bundles a matching private base Qt runtime. Actual package-manager install/upgrade/remove validation remains open. Source builds require Qt 6.8+ and matching private headers.",
         "Wayland and XWayland sessions register Ctrl+` through PortalShortcut (org.freedesktop.host.portal.Registry plus org.freedesktop.portal.GlobalShortcuts) and apply XDG_ACTIVATION_TOKEN when activating the Quick Terminal; standalone X11 uses XGrabKey with QLockFile arbitrations across GUI instances. Standalone non-XWayland X11 validation remains open.",
-        "Current local tests cover native AF_UNIX, authenticated TCP, and isolated dbus-run-session portal protocol tests; desktop compositor hardware performance and standalone X11 checks are tracked separately."
+        "Recorded Linux tests cover native AF_UNIX, authenticated TCP, isolated dbus-run-session portal protocol tests and physical KDE Wayland/XWayland GPU presentation. Live portal permission dialogs and standalone non-XWayland X11 remain open; validation.md separates dated results from current release gates."
       ],
       "sources": [
         "CMakeLists.txt",
@@ -260,7 +260,7 @@
       "kind": "C4 dynamic / startup flow",
       "summary": "The GUI first probes an endpoint. A missing local daemon can be launched; an existing daemon is reused without recreating its sessions.",
       "notes": [
-        "The GUI launcher's restart default is layout mode. Command replay requires an explicitly started daemon with --restore-mode commands.",
+        "The GUI launcher passes the saved layout path without overriding its restoreMode. The default is layout when no mode is saved; a stored commands mode replays startup commands. An explicit daemon --restore-mode overrides the stored mode.",
         "Mode 1 and Mode 2 create new session IDs/PIDs. Mode 3 preserves them only because the original daemon, PTYs and VT state still exist.",
         "After the launch polling window, Bridge reports connection failures and retries. A remote TCP endpoint or --no-start never causes an automatic local daemon launch.",
         "The complete v1 document is validated before spawn. Candidate PTYs are released on later failure; publication and initial autosave begin only after all spawns succeed. An initial write failure leaves the live daemon running with persistence diagnostics and retry."
@@ -300,10 +300,10 @@
       "summary": "Dirty rows are captured once into a revisioned cache, then each viewer receives the rows newer than its own cursor.",
       "notes": [
         "Capturing Ghostty damage does not consume another viewer's update: row revisions and cached cell rows are retained.",
-        "A new viewer or resize receives a complete grid. Glyph atlas changes upload the atlas; unchanged glyphs reuse it. Changed row vertex ranges are uploaded independently.",
-        "The capture loop targets 120 Hz; monitor refresh, JSON cost and GPU execution determine actual presentation. Sustained 120 FPS has not been measured.",
+        "A new viewer or resize receives a complete grid. The bounded 2048x2048 glyph atlas uses LRU slot eviction and partial dirty-tile uploads, falling back to a full upload for large dirty batches. A frame exceeding visible-glyph capacity uses fallback glyphs. Changed vertex rows upload independently.",
+        "The capture loop targets 120 Hz. Recorded Release KDE Wayland/XWayland single-pane presentation reached 117.3/119.0 swaps/s on a 120 Hz display; 16 scrolling Dashboard panes reached 37.0/38.0 swaps/s. These are workload-specific observations, not a universal 120 FPS guarantee.",
         "Snapshot metadata and membership are copied at admission. Frame capture happens later with independent viewer cursors, outside the model lock; this is not a simultaneous snapshot of all PTY output.",
-        "The snapshot-metadata-cursor capability enables sinceRevision. A known unchanged metadata revision omits metadata; frame revisions remain independent. Legacy clients retain full metadata.",
+        "The snapshot-metadata-cursor capability enables sinceRevision. A known unchanged metadata revision omits metadata; frame revisions remain independent. snapshot-frame-runs enables compact frameFormat: runs rows. Legacy clients retain full metadata and cell frames.",
         "Bridge advances each frame cursor only after a matching epoch/subscription response is applied. One pending Qt delivery backpressures capture, so daemon row revisions coalesce output without losing rows."
       ],
       "sources": [
@@ -484,7 +484,7 @@
       "notes": [
         "These are conceptual lifecycle states, not an enum in PtySession. The implementation uses running_, platform stopping flags and Pane::ExitState.",
         "Explicit close or daemon destruction stops owned processes and releases terminal state. Hiding split/scratch or closing a GUI does neither.",
-        "POSIX cleanup signals the known shell/foreground process groups; it is not a general cgroup-based descendant supervisor.",
+        "POSIX cleanup retains a waitable direct child to pin session identity and terminates remaining owned-session processes, including leaderless groups; it is not a general cgroup-based descendant supervisor.",
         "Final pane deletion is queued outside the model lock. Input cancellation precedes writer join. Owned-session cleanup is independent of shell exit; deliberately setsid-detached processes are excluded."
       ],
       "sources": [
@@ -543,7 +543,7 @@
       "kind": "Build architecture",
       "summary": "CMake builds two core libraries, the mux library, four executables, and an optional standalone WebEngine startup plugin. Only the GUI and GUI test driver link Qt; Chromium/WebEngine is never linked into the base GUI binary.",
       "notes": [
-        "Ghostty, nlohmann/json and CLI11 are fetched at immutable commit pins; the archive does not vendor their source or the Qt SDK.",
+        "Ghostty, nlohmann/json and CLI11 are fetched at immutable commit pins; the repository does not vendor their source or the Qt SDK.",
         "The project uses nlohmann/json and CLI11, not the handoff's glaze starter. Real Ghostty headers replace the invented starter C ABI.",
         "Optional HTML/URL overlay support builds as a separate startup-loaded Qt plugin module (shellstead-webengine.so + WebOverlay.qml) packaged into shellstead-webengine on Linux, keeping the base shellstead binary and package Chromium-free.",
         "The optional documentation toolchain is separate from the terminal build."
@@ -567,12 +567,13 @@
       "kind": "Verification architecture",
       "summary": "Tests combine isolated fixtures with real daemon, CLI, PTY and GUI execution. Planned native-platform gates are drawn separately.",
       "notes": [
-        "Local Linux CTest passes 30/30 headless and 33/33 GUI-build tests (including cross-process GlobalShortcuts portal ownership takeover) on standard, Release and ASan+UBSan/LSan builds; TSan passes 32/32 excluding portal-shortcut, which exits 66 inside uninstrumented libQt6DBus/libdbus-1. C++ is instrumented; separately built Zig/Ghostty and Qt/GUI libraries are not.",
+        "Recorded Linux CTest results are 30/30 headless and 33/33 GUI-build tests on standard, Release and ASan+UBSan/LSan builds; TSan passed 32/32 excluding portal-shortcut, which reports a race in external Qt/D-Bus code. Project C++ is instrumented; separately built Zig/Ghostty and Qt libraries are not. The 2026-11-16 review reran Release CTest, 29 production clang-tidy units and Xvfb GUI smoke with WebEngine off, not sanitizers or hardware benchmarks.",
         "Windows cross-linking is earlier evidence only. Native Windows/macOS runtimes, standalone non-XWayland X11 and real coding-agent applications have not been exercised; native AF_UNIX and authenticated TCP were exercised locally.",
         "The GitHub Actions matrix exists in .github/workflows/ci.yml and runs clang-tidy Core Guidelines checks on Linux; remote CI has not run across platforms. See validation.md for exact test evidence and limits.",
         "Reliability tests cover layout validation, writer races/recovery, late spawn rollback, bounded UTF-8 file reads, forced serialization failures, blocked input cancellation, independent shell/foreground exit, retirement ordering and mixed blocking waits.",
         "Creation and snapshot suites cover staged spawn/rollback, close/move/shutdown races, snapshot metadata cursors, compact run-length frames, Ghostty/QVariant parity, GlyphAtlas LRU eviction, concurrent schema validation and PortalShortcut/QLockFile arbitration.",
-        "Mixed resource stress tests (50-round and 1,000-round sequential Release runs) verify exact quiescent FD/thread/child recovery on Linux. Release KDE Wayland/XWayland GPU measurements establish a 120 Hz single-pane swap budget (117.3/119.0 swaps/s), while 16 simultaneously scrolling Dashboard panes sustain 37.0/38.0 swaps/s with ~1.16 ms median control RPC; extended soaks remain open."
+        "Mixed resource stress tests (50-round and 1,000-round sequential Release runs) verify exact quiescent FD/thread/child recovery on Linux. Release KDE Wayland/XWayland GPU measurements establish a 120 Hz single-pane swap budget (117.3/119.0 swaps/s), while 16 simultaneously scrolling Dashboard panes sustain 37.0/38.0 swaps/s with ~1.16 ms median control RPC; extended soaks remain open.",
+        "Passing fixtures do not cover every failure path. The 2026-11-16 review reproduced PTY backpressure failure, persisted-string validation drift, unbounded RPC connect, hidden picker selection and toolbar overflow; these remain open in remaining-work.md."
       ],
       "sources": [
         "tests/event_ring.cpp",
@@ -613,7 +614,7 @@
       "kind": "Data model / class diagram",
       "summary": "Layout JSON version 1 stores reconstruction inputs. It is separate from live terminal memory and the event ring.",
       "notes": [
-        "The layout contains session IDs solely to remap companion parent relationships; restore creates new IDs. Window/workspace IDs, focused selection, Quick, overlays, status, scrollback and process memory are not saved.",
+        "The layout contains session IDs solely to remap companion parent relationships; restore creates new IDs. It stores restoreMode, workspace/session flags, tint, context and info, and pane reconstruction data. Window/workspace IDs, focused selection, Quick, overlays, status, scrollback, process memory and local font/theme/window/sidebar preferences are not saved.",
         "Mode 1 still retains recorded startup strings in the in-memory model so a later explicit Mode 2 can execute them.",
         "LayoutStore serializes private temporary-file replacement and deletion, with bounded coalescing and retries. Atomic visibility does not guarantee power-loss durability: POSIX file/directory fsync and Windows explicit FlushFileBuffers are not performed. Layout parsing is capped at 16 MiB and JSON depth 64."
       ],
@@ -662,7 +663,8 @@
       "notes": [
         "Order is --socket, SHELLSTEAD_SOCKET, SHELLSTEAD_STATE_DIR/shellstead.sock, then the OS default.",
         "Linux without XDG_RUNTIME_DIR uses /tmp/shellstead-UID/shellstead.sock. macOS without HOME uses /tmp/shellstead/shellstead.sock. Windows requires LOCALAPPDATA or an explicit path.",
-        "The server accepts a single bounded frame, sends one response and closes; only deferred waits keep the response pending."
+        "The server accepts a single bounded frame, sends one response and closes; deferred operations keep the response pending without occupying ordinary workers.",
+        "Client rpc() currently performs blocking connect before enabling nonblocking mode. The reply-read timeout and stop token do not bound connection setup or cancel request writes; this can delay Bridge worker shutdown and remains an open defect."
       ],
       "sources": [
         "src/platform.cpp",

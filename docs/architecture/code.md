@@ -219,7 +219,7 @@ classDiagram
     MuxState ..> EventRingBuffer : implementation owns
 ```
 
-- A deferred reply occupies one worker until completion or disconnect. The four-job limit leaves capacity for ordinary requests under typical use, but it is not strict priority scheduling.
+- Eight ordinary workers handle requests; pending replies transfer to a default-64 deferred registry. The separate four-interactive-job limit does not limit ordinary session waits or reserve one worker per job.
 - EventRingBuffer owns its mutex and run UUID. All cursor validation and filtered page scanning occur under that mutex.
 - Deferred connections transfer from ordinary workers to one bounded monitor. Cancellation callbacks run outside transport locks and must enqueue expensive cleanup.
 
@@ -415,6 +415,7 @@ classDiagram
     direction TB
     class LayoutDocument {
         +version = 1
+        +restoreMode
         +windows
     }
     class SavedWindow {
@@ -423,6 +424,11 @@ classDiagram
     }
     class SavedWorkspace {
         +name
+        +flagged
+        +collapsed
+        +tint
+        +context
+        +info
         +sessions
     }
     class SavedSession {
@@ -438,6 +444,10 @@ classDiagram
         +ratio
         +scratch
         +scratchCommand
+        +flagged
+        +tint
+        +context
+        +info
     }
     class LiveOnlyState {
         +PTY process memory
@@ -453,7 +463,7 @@ classDiagram
     LiveOnlyState ..> LayoutDocument : deliberately not serialized
 ```
 
-- The layout contains session IDs solely to remap companion parent relationships; restore creates new IDs. Window/workspace IDs, focused selection, Quick, overlays, status, scrollback and process memory are not saved.
+- The layout contains session IDs solely to remap companion parent relationships; restore creates new IDs. It stores restoreMode, workspace/session flags, tint, context and info, and pane reconstruction data. Window/workspace IDs, focused selection, Quick, overlays, status, scrollback, process memory and local font/theme/window/sidebar preferences are not saved.
 - Mode 1 still retains recorded startup strings in the in-memory model so a later explicit Mode 2 can execute them.
 - LayoutStore serializes private temporary-file replacement and deletion, with bounded coalescing and retries. Atomic visibility does not guarantee power-loss durability: POSIX file/directory fsync and Windows explicit FlushFileBuffers are not performed. Layout parsing is capped at 16 MiB and JSON depth 64.
 
