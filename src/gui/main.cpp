@@ -17,10 +17,12 @@
 #include <CLI/CLI.hpp>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <fstream>
 #include <iostream>
 #include <mutex>
 #include <span>
+#include <string>
 
 namespace {
 
@@ -76,8 +78,13 @@ int main(int argc, char** argv) {
     cli.add_option("--graphics", graphics)->check(CLI::IsMember({"auto", "vulkan", "opengl", "d3d11", "d3d12", "metal"}));
     CLI11_PARSE(cli, argc, argv);
     // CLI11 has consumed our options; Qt should not reinterpret them.
-    const std::span<char*> cli_args(argv, static_cast<std::size_t>(argc));
-    int qt_argc = 1; std::array<char*, 2> qt_argv{cli_args[0], nullptr};
+    const std::span<char*> cli_args(argv, argc > 0 ? static_cast<std::size_t>(argc) : 0U);
+    std::string fallback_program = "shellstead";
+    char* const program_name = (!cli_args.empty() && cli_args.front() != nullptr)
+        ? cli_args.front()
+        : fallback_program.data();
+    int qt_argc = 1;
+    std::array<char*, 2> qt_argv{program_name, nullptr};
     const ScopedQtMessageFilter qtMessageFilter;
     const QString cliWebengineOverride = no_webengine
         ? QStringLiteral("off")
@@ -86,7 +93,7 @@ int main(int argc, char** argv) {
         ? QStringLiteral("--no-webengine")
         : (!webengine_override.empty() ? QStringLiteral("--webengine") : QString{});
     const auto webenginePlugin = shellstead::load_webengine_plugin_before_application(
-        cli_args[0], cliWebengineOverride, cliWebengineFlag);
+        program_name, cliWebengineOverride, cliWebengineFlag);
     QApplication app(qt_argc, qt_argv.data()); app.setApplicationName("shellstead"); app.setOrganizationName("shellstead");
     app.setApplicationDisplayName("Shellstead");
     app.setApplicationVersion(SHELLSTEAD_FULL_VERSION);
@@ -111,7 +118,7 @@ int main(int argc, char** argv) {
             }
         }
         auto available = [&] {
-            try { shellstead::Json request = {{"cmd", "tree"}}; if (!token.empty()) request["token"] = token;
+            try { shellstead::Json request = {{"cmd", "tree"}}; if (!token.empty()) request.emplace("token", token);
                 return shellstead::Json::parse(shellstead::rpc(endpoint, request, 1)).value("ok", false); } catch (...) { return false; }
         };
         if (!available() && !no_start && !socket_path.starts_with("tcp://")) {

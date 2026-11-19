@@ -69,7 +69,7 @@ struct Peer {
         const bool metadata = !opt_in || args.at("sinceRevision") != revision || offered != revision;
         Json data = {{"revision", revision}, {"window", "window"}, {"frames", Json::array()}};
         if (opt_in) {
-            data["metadataIncluded"] = metadata;
+            data.emplace("metadataIncluded", metadata);
             if (args.at("sinceRevision") == 0) ++bootstrap_polls;
             if (!metadata) ++unchanged_polls;
         } else ++legacy_polls;
@@ -94,11 +94,11 @@ struct Peer {
                 {"cols", 1}, {"rows", 1}, {"full", frame.at("since") == 0},
                 {"lines", Json::array({std::move(line)})}, {"cursor", Json::object()}};
             if (use_runs) {
-                payload["frameFormat"] = "runs";
-                payload["defaultFg"] = 0xE4E9F2U;
-                payload["defaultBg"] = 0x10151EU;
+                payload.emplace("frameFormat", "runs");
+                payload.emplace("defaultFg", 0xE4E9F2U);
+                payload.emplace("defaultBg", 0x10151EU);
             }
-            data["frames"].push_back(std::move(payload));
+            data.at("frames").push_back(std::move(payload));
         }
         if (hold_next) {
             hold_next = false; entered = true; gate.notify_all(); gate.wait(lock, [&] { return released; });
@@ -169,8 +169,9 @@ void run(bool capable) {
         const auto latest = peer.inspect([](auto& p) { return ++p.revision; });
         peer.release();
         wait([&] { return !frames.empty(); }, "resubscribed full frame received");
-        require(frames[0][1].toMap().value("revision").toULongLong() == latest, "late full response cannot resurrect an old subscription");
-        require(frames[0][1].toMap().value("full").toBool(), "resubscription starts with a full frame");
+        const QVariantMap firstFrame = frames.at(0).at(1).toMap();
+        require(firstFrame.value("revision").toULongLong() == latest, "late full response cannot resurrect an old subscription");
+        require(firstFrame.value("full").toBool(), "resubscription starts with a full frame");
 
         peer.inspect([](auto& p) { p.hold_next = true; p.entered = false; p.released = false; });
         wait([&] { return peer.inspect([](auto& p) { return p.entered; }); }, "snapshot gate entered before GUI stall");
@@ -309,7 +310,7 @@ void test_dashboard_companions() {
         const bool opt_in = args.contains("sinceRevision");
         const bool metadata = !opt_in || args.at("sinceRevision") != peer.revision;
         Json data = {{"revision", peer.revision}, {"window", "window"}, {"frames", Json::array()}};
-        if (opt_in) data["metadataIncluded"] = metadata;
+        if (opt_in) data.emplace("metadataIncluded", metadata);
         if (metadata) {
             const Json companions = Json::array({
                 {{"id", "p2"}, {"name", "panel 2"}, {"parentID", "session"}, {"active", false}, {"companions", Json::array()}, {"surfaces", Json::array({{{"paneID", "pane-2"}}})}},
@@ -335,27 +336,33 @@ void test_dashboard_companions() {
     wait([&] { return bridge.connected() && !bridge.selectedSession().isEmpty(); }, "companion dashboard bootstrap");
     const auto dash = bridge.dashboard();
     require(dash.size() == 6, "dashboard must include all workspaces, root sessions, and companions");
-    require(dash[0].toMap().value(QStringLiteral("id")) == QStringLiteral("session") &&
-            dash[1].toMap().value(QStringLiteral("id")) == QStringLiteral("p2") &&
-            dash[2].toMap().value(QStringLiteral("id")) == QStringLiteral("p3") &&
-            dash[3].toMap().value(QStringLiteral("id")) == QStringLiteral("p4") &&
-            dash[4].toMap().value(QStringLiteral("id")) == QStringLiteral("s2") &&
-            dash[5].toMap().value(QStringLiteral("id")) == QStringLiteral("p5"),
+    const QVariantMap dash0 = dash.at(0).toMap();
+    const QVariantMap dash1 = dash.at(1).toMap();
+    const QVariantMap dash2 = dash.at(2).toMap();
+    const QVariantMap dash3 = dash.at(3).toMap();
+    const QVariantMap dash4 = dash.at(4).toMap();
+    const QVariantMap dash5 = dash.at(5).toMap();
+    require(dash0.value(QStringLiteral("id")) == QStringLiteral("session") &&
+            dash1.value(QStringLiteral("id")) == QStringLiteral("p2") &&
+            dash2.value(QStringLiteral("id")) == QStringLiteral("p3") &&
+            dash3.value(QStringLiteral("id")) == QStringLiteral("p4") &&
+            dash4.value(QStringLiteral("id")) == QStringLiteral("s2") &&
+            dash5.value(QStringLiteral("id")) == QStringLiteral("p5"),
         "dashboard entry ordering mismatch");
-    require(dash[0].toMap().value(QStringLiteral("workspaceID")) == QStringLiteral("workspace") &&
-            dash[0].toMap().value(QStringLiteral("workspaceName")) == QStringLiteral("ws-one") &&
-            dash[0].toMap().value(QStringLiteral("workspaceTint")) == QStringLiteral("#4a9eff") &&
-            dash[0].toMap().value(QStringLiteral("workspaceFlagged")).toBool() &&
-            dash[0].toMap().value(QStringLiteral("parentName")).toString().isEmpty(),
+    require(dash0.value(QStringLiteral("workspaceID")) == QStringLiteral("workspace") &&
+            dash0.value(QStringLiteral("workspaceName")) == QStringLiteral("ws-one") &&
+            dash0.value(QStringLiteral("workspaceTint")) == QStringLiteral("#4a9eff") &&
+            dash0.value(QStringLiteral("workspaceFlagged")).toBool() &&
+            dash0.value(QStringLiteral("parentName")).toString().isEmpty(),
         "dashboard root session missing workspace metadata");
-    require(dash[1].toMap().value(QStringLiteral("workspaceID")) == QStringLiteral("workspace") &&
-            dash[1].toMap().value(QStringLiteral("workspaceName")) == QStringLiteral("ws-one") &&
-            dash[1].toMap().value(QStringLiteral("parentName")) == QStringLiteral("shell"),
+    require(dash1.value(QStringLiteral("workspaceID")) == QStringLiteral("workspace") &&
+            dash1.value(QStringLiteral("workspaceName")) == QStringLiteral("ws-one") &&
+            dash1.value(QStringLiteral("parentName")) == QStringLiteral("shell"),
         "dashboard companion missing workspace or parent metadata");
-    require(dash[4].toMap().value(QStringLiteral("workspaceID")) == QStringLiteral("ws-two") &&
-            dash[4].toMap().value(QStringLiteral("workspaceName")) == QStringLiteral("ws-two") &&
-            dash[5].toMap().value(QStringLiteral("workspaceID")) == QStringLiteral("ws-two") &&
-            dash[5].toMap().value(QStringLiteral("parentName")) == QStringLiteral("shell-2"),
+    require(dash4.value(QStringLiteral("workspaceID")) == QStringLiteral("ws-two") &&
+            dash4.value(QStringLiteral("workspaceName")) == QStringLiteral("ws-two") &&
+            dash5.value(QStringLiteral("workspaceID")) == QStringLiteral("ws-two") &&
+            dash5.value(QStringLiteral("parentName")) == QStringLiteral("shell-2"),
         "dashboard second workspace metadata mismatch");
     require(bridge.selectedSession().value(QStringLiteral("id")) == QStringLiteral("p4"), "active companion selected");
     std::cout << "PASS: dashboard includes root sessions and companion panels\n";
