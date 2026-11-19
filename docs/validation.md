@@ -1,5 +1,30 @@
 # Validation record
 
+This is a dated evidence log. Earlier entries describe their own revisions and
+environments; they are not current claims that later implemented features or
+measurements are absent. Consult [remaining work](remaining-work.md) for current
+open defects and release gates.
+
+## Source review and regression checks — 2026-11-16
+
+Reviewed 0.5.0 at `a06ad8c` on Linux with the local GCC 15 / Qt 6.10.2 builds.
+Production code was unchanged by this review and the following documentation pass.
+
+| Check | Result and boundary |
+|---|---|
+| Release build | `cmake --build build-release --parallel 2`: up to date |
+| Release CTest | `ctest --test-dir build-release --output-on-failure --parallel 2`: **33/33 passed** in `21.17 s` with temporary socket access. The initial restricted run failed socket-dependent fixtures; the isolated rerun passed. |
+| Fresh static analysis | All **29 Linux production translation units** passed the repository's `.clang-tidy` configuration using `build-gui` compilation commands. This covers the configured checks, not all C++ Core Guidelines or platform branches. |
+| Rendered Qt GUI regression | `tests/gui_smoke.py` exercise and reconnect passed against Release daemon/CLI/driver under Xvfb, `QT_QPA_PLATFORM=xcb`, `QSG_RHI_BACKEND=opengl`, `LIBGL_ALWAYS_SOFTWARE=1`, and `--webengine off`. |
+| Additional failure-path probes | Temporary real Linux daemons/PTYs and a Qt driver reproduced PTY backpressure failure, an accepted name that prevents layout restore, unbounded RPC connection setup, off-screen picker selection and minimum-width toolbar overflow. See [D01–D05](remaining-work.md#confirmed-open-defects--2026-11-16). These are open defects, not passing regression tests or fixes. |
+| Documentation baseline | Architecture generator check passed for 32 diagrams and 7 generated documents, including source/render hashes and local links. Semantic contradictions still required manual source review. |
+| Documentation reconciliation | Updated maintained overviews, release gaps and atlas source notes; regenerated and visually checked startup/restore and persisted-layout diagrams. Architecture freshness/hash/link checks, the 93-command schema check, source branding and `git diff --check` passed. |
+
+This review did **not** rerun sanitizers, native Windows/macOS, hardware GPU
+benchmarks, packaging install/upgrade or WebEngine runtime checks. Results for
+those areas below remain evidence from their recorded dates and environments.
+The temporary defect probes are not committed regression tests.
+
 ## Control implementation — 2026-11-09
 
 Linux GCC 15.2 / Qt 6.8.3 builds passed with WebEngine enabled and with the GUI
@@ -157,10 +182,11 @@ cmake --build build-sanitize --parallel 2
 ASAN_OPTIONS=detect_leaks=0 ctest --test-dir build-sanitize --output-on-failure
 ```
 
-LeakSanitizer is disabled only because this runner cannot support its process
-inspection; this is not a leak-check pass. ThreadSanitizer was not run. Windows
-native stress testing, macOS runtime checks, actual-agent testing, deployment,
-performance measurements and full protocol conformance remain release gates.
+At this earlier baseline, LeakSanitizer was disabled because the runner could not
+support its process inspection; that execution was not a leak-check pass, and
+ThreadSanitizer was not run. Later entries record protocol conformance, packaging,
+sanitizer and performance evidence. Current native-platform and product gates are
+tracked in [remaining work](remaining-work.md).
 
 ## Architecture and repository pass — 2026-11-07
 

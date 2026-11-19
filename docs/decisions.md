@@ -1,9 +1,12 @@
 # Architecture decisions and trade-offs
 
-This record documents the implementation as it exists at prototype 0.4.0. It
-reconciles the starter handoff with the actual code; it does not imply that all
-release requirements have passed. See [the atlas](architecture/README.md) for the
-structure and [remaining work](remaining-work.md) for acceptance gates.
+This record tracks decisions from the original prototype through 0.5.0. It was
+reconciled with the source on **2026-11-16**. Dated updates preserve the evidence
+and limitations at that time; later entries supersede earlier validation gaps.
+In particular, the 13 November GPU measurements and portal implementation supersede
+earlier statements that those features or measurements were absent. See the
+[current overview](architecture.md), [atlas](architecture/README.md), and
+[remaining work](remaining-work.md) for current behavior and acceptance gates.
 
 ## ADR-01 — C++23 with a Qt Quick/QRhi presentation process
 
@@ -112,22 +115,27 @@ Sources: [mux domain](../src/mux.cpp), [session presentation](../src/gui/qml/Ses
 
 ## ADR-06 — Promise-backed jobs for interactive requests
 
-**Status:** implemented with a project-specific open/wait protocol.
+**Status:** implemented with promise-backed deferred replies; the original
+two-RPC CLI open/wait handoff has been superseded.
 
-Open creates a job, then the CLI issues a separate `shellstead.wait` RPC. A worker polls
-the future and socket, invoking cancellation on disconnect. GUI answers arrive as
-ordinary commands and validate the viewer/window relationship.
+The CLI sends `block: true` on the opening request for blocking pick/ask/overlay
+operations. The opening connection receives the final result and owns disconnect
+cancellation. Ordinary workers transfer pending replies to the completion monitor;
+they do not stay occupied until the user answers. A separate `shellstead.wait`
+remains supported for independently opened jobs. GUI answers arrive as ordinary
+commands and validate the viewer/window relationship.
 
 | Alternative | Benefit | Cost |
 |---|---|---|
 | Block the GUI thread until CLI interaction finishes | Minimal synchronization code | Frozen rendering/input and deadlock risk |
 | Poll result from the CLI | Simpler socket workers | Polling latency and weaker disconnect ownership |
-| Keep one streaming request connection for all interaction | More direct lifetime ownership | Requires another framing/handshake contract |
+| Keep a persistent streaming session for all commands | Reuse transport connections | Requires additional framing/lifetime handling beyond one deferred opening RPC |
 
-**Consequences:** the implementation has eight socket workers and at most four
-unresolved interactive jobs. Completed results retain only the latest 64 jobs.
-The open-to-wait interval remains an ownership gap; nonblocking jobs intentionally
-need explicit cancellation/result retrieval. Remote overlay streaming is
+**Consequences:** the implementation has eight ordinary socket workers, a default
+64 deferred-reply limit and at most four unresolved interactive jobs. Completed
+results retain only the latest 64 jobs. Nonblocking jobs intentionally need explicit
+cancellation/result retrieval; the blocking CLI no longer has an open-to-wait
+ownership gap. Remote overlay streaming is
 not implemented by this wait extension.
 
 Sources: [ControlReply](../include/shellstead/ipc.hpp), [worker loop](../src/ipc_server.cpp),
@@ -165,11 +173,14 @@ synchronize boundary transfers state to the renderer.
 **Alternative:** lock-free model snapshots, a single actor loop, or per-session
 actors can reduce contention but require a more explicit operation/lifetime model.
 
-**Consequences:** bounded queues reject excess work. Runtime spawn/initial VT setup, config reads and image probes
-still occur while the model mutex is held, so worker count does not guarantee low latency.
-Layout writes now run on a dedicated serialized worker outside the model lock.
-Final pane destruction runs on a separate bounded retirement service.
-Viewer frame-cache retirement and glyph-atlas capacity require long-running tests.
+**Consequences:** bounded queues reject excess work. Runtime spawn/initial VT setup,
+config/image reads and probes, live-pane operations, layout writes and final pane
+destruction run outside the model mutex on dedicated bounded workers. The dated
+updates below describe reservations, ownership fences and shutdown ordering. Pure
+model validation and metadata copies still hold the mutex. Viewer cache retirement
+and glyph-atlas eviction have bounded regression coverage; multi-hour workloads
+and native platforms still need evidence. Client connect/write cancellation and
+PTY write backpressure remain [known defects](remaining-work.md#confirmed-open-defects--2026-11-16).
 
 Sources: [daemon concurrency](architecture/runtime.md),
 [PTY writer](../src/pty_session.cpp), [Bridge worker](../src/gui/bridge.cpp).

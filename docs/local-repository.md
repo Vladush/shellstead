@@ -1,19 +1,20 @@
 # Local Git repository and handoff
 
-The requested project location is:
+The current local checkout (reviewed 2026-11-16) is:
 
     /home/vlad/Projects/shellstead
 
-The current working repository was restored in the execution workspace from the
-saved 0.4.1 Git bundle, then rebranded on branch `main`. The original four commits
-are preserved. No remote is configured and no push was made. Commit identity is
-supplied only to individual commit commands; global Git identity is unchanged.
+The original handoff repository was restored in an execution workspace from a
+saved 0.4.1 Git bundle, then rebranded on branch `main`, preserving the original
+four commits. At that handoff, no remote was configured or push made, and commit
+identity was supplied per command without changing global Git identity.
 
-The user's computer is not mounted here. Importing the portable Git bundle on
-that computer is what creates the repository at the default destination above.
-The plain source export is also included for browsing.
+That handoff predated the current local checkout. The bundle/import instructions
+below are for moving an exported revision to another machine or a new destination;
+they are not required to use this existing repository. Exported archives also
+include a plain source tree for browsing.
 
-## Install the repository on the intended machine
+## Import an exported repository on another machine
 
 Extract shellstead-repository.zip into a temporary directory, then run the included
 installer from that directory:
@@ -57,7 +58,7 @@ to obtain the actual Git repository.
 | Repository branch | main |
 | External remote | None |
 
-The delivery's DELIVERY.json records the final commit and bundle checksum.
+Each exported delivery's DELIVERY.json records its commit and bundle checksum.
 Source, tests, hook templates, shaders, CI and documentation are versioned.
 Downloaded SDKs, build directories, node_modules, runtime tokens, user configuration,
 local test homes and binaries are excluded. Dependencies are fetched from the

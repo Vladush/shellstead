@@ -2,7 +2,7 @@
 
 C++23 terminal prototype with a native Qt 6.8 QRhi interface, real Ghostty VT cells,
 POSIX `forkpty` / Windows ConPTY, a detached PTY daemon, and a dedicated control CLI.
-Milestones 2–4 extend the original headless milestone; this archive includes the
+Milestones 2–4 extend the original headless milestone; this repository includes the
 complete source, shaders, hook installer, tests, and three-platform CI workflow.
 
 **Implemented:** workspace/session/companion sidebar with agent status colors;
@@ -46,10 +46,9 @@ repository. Start with [what remains](docs/remaining-work.md), the
 C4 levels, class diagrams, deployment, concurrency and runtime flows.
 [Architecture decisions](docs/decisions.md) record the implemented trade-offs.
 
-The import defaults to `/home/vlad/Projects/shellstead`. Development and testing
-occurred in the execution workspace; the user's computer was not mounted here.
-The portable Git bundle preserves the complete history for import into that same
-path locally. See [local repository setup](docs/local-repository.md).
+The current local checkout is `/home/vlad/Projects/shellstead`. The optional portable
+Git bundle preserves history for importing a revision on another machine. See
+[local repository setup and original handoff provenance](docs/local-repository.md).
 
 ## Build
 
@@ -57,7 +56,9 @@ Requirements: CMake 3.28+, C++23, Git, Zig 0.17.x (tested 0.17.1), Python 3.11+ 
 hooks/tests. GUI: Qt **6.8 or newer**, with Core, Gui, Quick, QuickControls2,
 ShaderTools, and private Gui development headers. Qt Test is needed when building
 the GUI test driver. Use one matching Qt SDK: QRhi's private headers are version
-specific. GCC 14.2 and Qt 6.8.3 were used for Linux validation.
+specific. Earlier Linux validation used GCC 14.2 and Qt 6.8.3; the current local
+Linux builds use GCC 15 and Qt 6.10.2. See the dated [validation record](docs/validation.md)
+for the toolchains and scope of each run.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON \
@@ -155,8 +156,9 @@ Overlays execute an explicit command in `/bin/sh -c` or Windows `cmd.exe /D /S /
 A blocking overlay returns its exit code. Picker/prompt cancellation exits with 130.
 `session overlay open COMMAND` returns immediately; add `--block` to wait.
 `pick` and `ask` block by default; `--no-block` returns a job ID for `result`/`cancel`.
-Disconnecting the blocking wait connection cancels its job. Up to four interactive
-jobs may wait simultaneously, leaving normal control requests responsive.
+For blocking commands, the opening connection stays open until completion;
+disconnecting it cancels its job. Up to four interactive jobs may wait simultaneously,
+leaving normal control requests responsive.
 
 For a second event read, pass the returned `result.events.run` and `.next` using
 `--run UUID --after SEQUENCE`. `events` without `read` continuously prints events.
@@ -169,8 +171,11 @@ size, Ctrl+Shift+Q quit. Mouse: double-click word selection, middle-click primar
 paste, right-click context menu (Copy, Paste, Select All Visible, Split Right,
 Split Down, Toggle Scratch). Copy/paste: Ctrl+Shift+C/V, Command+C/V on macOS.
 Quick Terminal has a native Win32 global hotkey, a Carbon macOS implementation,
-and an optional X11 grab. Wayland currently has the focused application shortcut
-only. Colliding/unavailable global registrations are reported. The dashboard scales
+an optional standalone X11 grab, and a Wayland `GlobalShortcuts` portal integration
+(also used under XWayland in a Wayland session). A `QLockFile` gives one GUI process
+ownership of the global shortcut; another GUI can take over when that owner exits.
+Colliding/unavailable registrations are reported. Live compositor permission prompts
+and native Windows/macOS/standalone X11 behavior still need validation. The dashboard scales
 existing grids and never sends input or resizes their PTYs.
 
 ## Restore modes
@@ -179,7 +184,8 @@ existing grids and never sends input or resizes their PTYs.
   background jobs, terminal modes, scrollback and visible grid remain in that process.
 * **Layout (Mode 1):** after the daemon stops, start it with a saved `--layout-file`
   and `--restore-mode layout`. Rebuilds workspaces/sessions/companions/splits with fresh
-  shells. This is the GUI launcher's default on daemon restart.
+  shells. The GUI launcher uses the saved `restoreMode`, defaulting to `layout`
+  when none is stored; an explicit daemon `--restore-mode` overrides it.
 * **Commands (Mode 2):** manually launch `shellstead-muxd --restore-mode commands` with the
   same layout path to rerun recorded **startup commands**. It does not capture and
   replay arbitrary interactive shell history.
@@ -200,7 +206,7 @@ It preserves unrelated config, backs up changes, and is idempotent. `--root PATH
 selects an alternate agent home. The current OpenCode TUI adapter is the default;
 `--opencode v1` selects the legacy server plugin. See [hook details](docs/hooks.md)
 for supported APIs, version boundaries and installation locations. Tests use
-isolated homes; no real agent configuration was changed while building this archive.
+isolated homes; fixture results do not establish compatibility with real agent versions.
 
 ## TCP bridge and tests
 
@@ -223,5 +229,6 @@ python tests/gui_smoke.py --daemon build/shellstead-muxd --cli build/shellsteadc
 ```
 
 It drives real QML controls and restarts the GUI against the same real PTY daemon.
-Linux CI uses Xvfb/Mesa. Qt development libraries must be discoverable at runtime;
-this source archive is not a deployed application bundle or installer.
+Linux CI uses Xvfb/Mesa. Source builds need their matching Qt runtime libraries and
+plugins available. The separate Linux packages provide deployment wiring; Windows
+and macOS application bundles remain release work.
