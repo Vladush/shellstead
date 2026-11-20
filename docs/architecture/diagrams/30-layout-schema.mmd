@@ -3,10 +3,14 @@ classDiagram
     class LayoutDocument {
         +version = 1
         +restoreMode
+        +selectedWindow
         +windows
     }
     class SavedWindow {
         +name
+        +selected
+        +ui.fontSize
+        +ui.theme
         +workspaces
     }
     class SavedWorkspace {
@@ -36,6 +40,23 @@ classDiagram
         +context
         +info
     }
+    class GuiLayoutDocument {
+        +version = 1
+        +window.width/height/x/y
+        +window.maximized/fullscreen
+        +sidebarVisible
+        +sidebarPreferredWidth
+        +lastMultiPanelSwarmMode
+        +swarms
+    }
+    class SavedSwarmState {
+        +rootId / workspaceName / rootName
+        +workspaceIndex / rootIndex
+        +mode
+        +leadId / leadName
+        +hiddenIds / hiddenNames
+        +layout weights & mainRatio
+    }
     class LiveOnlyState {
         +PTY process memory
         +Ghostty grid and scrollback
@@ -47,5 +68,7 @@ classDiagram
     SavedWindow "1" *-- "1..*" SavedWorkspace
     SavedWorkspace "1" *-- "0..*" SavedSession
     SavedSession "0..*" --> "0..1" SavedSession : saved parent ID
+    GuiLayoutDocument "1" *-- "0..*" SavedSwarmState
+    SavedSwarmState ..> SavedSession : matches by ID or workspace+name
     LiveOnlyState ..> LayoutDocument : deliberately not serialized
 

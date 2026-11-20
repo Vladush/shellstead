@@ -36,22 +36,22 @@
     {
       "id": "07-model-classes",
       "source_config_sha256": "a1df58eb4b92c8d4e18e20831786b7e45c1e10c51f415b156be986effdb0febf",
-      "svg_sha256": "ceb85bba039454de7035e65531b266ad0e4bad26325487b8b46ae30ab33a0689"
+      "svg_sha256": "05bd03a8053dd1ba19ebc196d92c97ce2131f80c36c97002f9252aab06739f80"
     },
     {
       "id": "08-control-classes",
       "source_config_sha256": "87712680e2139eca73dd3a7b562fd6cecde4a2a015267ad6fe4189b48f0fcc5d",
-      "svg_sha256": "d068584520d6abff1b562fb14dbd9d6ebaad19b8f52aa8f80f815273ab568e07"
+      "svg_sha256": "939ba6eff5f14f39db272297e8ead82db3ee1bea5ac6983cc38627dd880b6165"
     },
     {
       "id": "09-pty-classes",
       "source_config_sha256": "42ea1f66246ac76964a8ad156a0d6edb635b1074a5884d290bef18387b3a48fe",
-      "svg_sha256": "9ba6fe491244cbeafa381e0bf6a2d870baa09510ba3a8ac34f26548af0641453"
+      "svg_sha256": "1c6f6473a33da62270834ba531cfad51fade300bc9065511d6d6bd4928de3ea6"
     },
     {
       "id": "10-gui-classes",
       "source_config_sha256": "d90a1eb23bb32e6dc92fe9dbd739a9fee5a187a2f97677e67abb044206329255",
-      "svg_sha256": "6ed46b8a881a248a0c37fa0db422c6b1b8b7a5b9064a74b7c761794191f2f0e8"
+      "svg_sha256": "54683b36e7e0514d16e684a01d3e2357cdcdb6766b324d29a5537ac5bcc1ed08"
     },
     {
       "id": "11-linux-deployment",
@@ -91,7 +91,7 @@
     {
       "id": "18-overlay-lifecycle",
       "source_config_sha256": "192d37a6cbeee516d477eca62ad496bbe21452223b0265e438a0a221231336ea",
-      "svg_sha256": "11831ef021204bb27342744b83f4694f45e7a5713d5a74921115d7842e71245a"
+      "svg_sha256": "c58666431beb1116b0b39e52866a041db2da3ca66c6f76b550cf64ea024650da"
     },
     {
       "id": "19-event-polling",
@@ -150,8 +150,8 @@
     },
     {
       "id": "30-layout-schema",
-      "source_config_sha256": "b5488eece4a1e3ee4be00fc8ddc0e2565f5d2aa8ebc17a55572729c93f46b2ca",
-      "svg_sha256": "ea6e1bfbcbcecaa5666ed5117ca4dcee7ded9de3defba3a59e7602c71d1ed21f"
+      "source_config_sha256": "7804e52bf1e8e3e7e81074b4d889881cdcb8b0cb13a286bce19732af3f733a49",
+      "svg_sha256": "33531cddfb86416fe1c6dceadf03010e962801bf46018e9f5878820553ce5ccc"
     },
     {
       "id": "31-daemon-shutdown",

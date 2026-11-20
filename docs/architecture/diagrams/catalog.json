@@ -612,17 +612,21 @@
       "title": "Persisted layout schema",
       "section": "code",
       "kind": "Data model / class diagram",
-      "summary": "Layout JSON version 1 stores reconstruction inputs. It is separate from live terminal memory and the event ring.",
+      "summary": "Daemon layout JSON v1 and local GUI layout JSON v1 store workspace reconstruction inputs and presentation geometry separately from live terminal memory and the event ring.",
       "notes": [
-        "The layout contains session IDs solely to remap companion parent relationships; restore creates new IDs. It stores restoreMode, workspace/session flags, tint, context and info, and pane reconstruction data. Window/workspace IDs, focused selection, Quick, overlays, status, scrollback, process memory and local font/theme/window/sidebar preferences are not saved.",
-        "Mode 1 still retains recorded startup strings in the in-memory model so a later explicit Mode 2 can execute them.",
-        "LayoutStore serializes private temporary-file replacement and deletion, with bounded coalescing and retries. Atomic visibility does not guarantee power-loss durability: POSIX file/directory fsync and Windows explicit FlushFileBuffers are not performed. Layout parsing is capped at 16 MiB and JSON depth 64."
+        "Daemon layout.json (v1) stores restoreMode, selectedWindow, per-window selected session ID and ui (fontSize, theme), workspace/session flags, tint, context and info, and pane reconstruction data. Stored session IDs remap companion parents and active selection during restore, which assigns fresh runtime IDs.",
+        "Local GUI gui-layout.json (v1, stored next to the daemon socket or token file via QSaveFile with 1 MiB read cap and strict sanitization) remembers window size/position/maximized/fullscreen state, sidebar visibility and width, last preferred multi-panel swarm mode, and per-root swarm mode, custom resized weights, lead panel and hidden panels. On live reconnect it matches by exact root/companion ID; after daemon restart it remaps by workspace/session name and positional fallback.",
+        "Mode 1 still retains recorded startup strings in the in-memory model so a later explicit Mode 2 can execute them. Live statuses, Quick, overlays, scrollback and process memory are deliberately not serialized.",
+        "LayoutStore serializes private temporary-file replacement and deletion, with bounded coalescing and retries. Atomic visibility does not guarantee power-loss durability: POSIX file/directory fsync and Windows explicit FlushFileBuffers are not performed. Daemon layout parsing is capped at 16 MiB and JSON depth 64."
       ],
       "sources": [
         "src/mux.cpp",
         "src/platform.cpp",
         "src/layout.cpp",
-        "src/layout_store.cpp"
+        "src/layout_store.cpp",
+        "src/gui/gui_layout_store.hpp",
+        "src/gui/gui_layout_store.cpp",
+        "src/gui/qml/Main.qml"
       ]
     },
     {
