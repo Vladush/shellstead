@@ -254,8 +254,12 @@ struct MuxState::Impl {
         w.selected = s->id; if (focus_window) { selected_window = w.id; ++w.activation; }
         for (const auto& ws : w.workspaces) for (const auto& candidate : ws.sessions)
             if (candidate == s) w.active_workspace = ws.id;
-        if (different) events.publish("session.selected", s->id, {{"window", w.id}});
-        changed();
+        if (different) {
+            events.publish("session.selected", s->id, {{"window", w.id}});
+            persisted_changed();
+        } else {
+            changed();
+        }
     }
     void close_session(Window& w, const std::shared_ptr<Session>& s) {
         auto capture = [](const std::shared_ptr<Session>& item) -> Json {
@@ -419,10 +423,13 @@ struct MuxState::Impl {
     }
     // Startup and the remaining runtime pane paths still use the synchronous
     // wrapper. Creation workers use spawn_pane with only immutable input.
-    std::shared_ptr<Pane> spawn(const std::string& sid, const std::string& role, const std::string& cwd, const std::string& command = {}) {
-        bool light = false;
-        for (const auto& win : windows) for (const auto& ws : win.workspaces) for (const auto& s : ws.sessions)
-            if (s->id == sid) light = win.ui.at("theme") == "light";
+    std::shared_ptr<Pane> spawn(const std::string& sid, const std::string& role, const std::string& cwd,
+                                const std::string& command = {}, std::optional<bool> explicit_light = std::nullopt) {
+        bool light = explicit_light.value_or(false);
+        if (!explicit_light.has_value()) {
+            for (const auto& win : windows) for (const auto& ws : win.workspaces) for (const auto& s : ws.sessions)
+                if (s->id == sid) light = win.ui.at("theme") == "light";
+        }
         std::vector<std::shared_future<void>> staged;
         try { return spawn_pane(sid, role, cwd, command, light, staged); }
         catch (...) {
@@ -914,8 +921,13 @@ struct MuxState::Impl {
     }
     Json layout_snapshot() const {
         Json saved = {{"version", 1}, {"restoreMode", options.restore_mode}, {"windows", Json::array()}};
-        for (const auto& w : windows) {
-            Json win = {{"name", w.name}, {"workspaces", Json::array()}};
+        for (std::size_t wi = 0; wi < windows.size(); ++wi) {
+            const auto& w = windows.at(wi);
+            if (w.id == selected_window) saved.emplace("selectedWindow", wi);
+            Json win = {{"name", w.name},
+                        {"ui", {{"fontSize", w.ui.at("fontSize")}, {"theme", w.ui.at("theme")}}},
+                        {"workspaces", Json::array()}};
+            if (!w.selected.empty()) win.emplace("selected", w.selected);
             for (const auto& ws : w.workspaces) {
                 Json space = {{"name", ws.name}, {"sessions", Json::array()}};
                 if (ws.flagged) space["flagged"] = true;
@@ -968,6 +980,12 @@ struct MuxState::Impl {
         std::vector<Window> candidate;
         if (!saved.is_null()) for (const auto& saved_w : saved.at("windows")) {
             candidate.emplace_back(); auto& w = candidate.back(); w.name = saved_w.value("name", "shellstead");
+            if (const auto ui_it = saved_w.find("ui"); ui_it != saved_w.end() && ui_it->is_object()) {
+                if (ui_it->contains("fontSize")) w.ui.at("fontSize") = ui_it->at("fontSize");
+                if (ui_it->contains("theme")) w.ui.at("theme") = ui_it->at("theme");
+            }
+            const bool light = w.ui.at("theme") == "light";
+            std::map<std::string, std::pair<std::string, std::string>> window_sessions;
             for (const auto& saved_ws : saved_w.at("workspaces")) {
                 w.workspaces.push_back({uuid(), saved_ws.at("name"), {},
                     saved_ws.value("flagged", false), saved_ws.value("collapsed", false),
@@ -981,28 +999,37 @@ struct MuxState::Impl {
                     s->tint = saved_s.value("tint", "");
                     s->context = saved_s.value("context", "");
                     s->info = saved_s.value("info", "");
-                    s->primary = spawn(s->id, "left", s->cwd, mode == "commands" ? saved_s.value("command", "") : "");
+                    s->primary = spawn(s->id, "left", s->cwd, mode == "commands" ? saved_s.value("command", "") : "", light);
                     s->primary->command = saved_s.value("command", "");
                     if (saved_s.value("split", false)) {
-                        s->split = spawn(s->id, "right", s->cwd, mode == "commands" ? saved_s.value("splitCommand", "") : "");
+                        s->split = spawn(s->id, "right", s->cwd, mode == "commands" ? saved_s.value("splitCommand", "") : "", light);
                         s->split_visible = saved_s.value("splitVisible", true);
                         s->axis = saved_s.value("axis", "vertical"); s->ratio = saved_s.value("ratio", .5);
                         s->split->command = saved_s.value("splitCommand", "");
                     }
                     if (saved_s.value("scratch", false)) {
-                        s->scratch = spawn(s->id, "scratch", s->cwd, mode == "commands" ? saved_s.value("scratchCommand", "") : "");
+                        s->scratch = spawn(s->id, "scratch", s->cwd, mode == "commands" ? saved_s.value("scratchCommand", "") : "", light);
                         s->scratch->command = saved_s.value("scratchCommand", "");
                     }
-                    ids.emplace(saved_s.at("id").get<std::string>(), s->id);
+                    const auto saved_id = saved_s.at("id").get<std::string>();
+                    ids.emplace(saved_id, s->id);
+                    window_sessions.emplace(saved_id, std::pair<std::string, std::string>{s->id, ws.id});
                     ws.sessions.push_back(s);
                     if (!saved_s.value("noSelect", false)) { w.selected = s->id; w.active_workspace = ws.id; }
                 }
                 for (std::size_t i = 0; i < ws.sessions.size(); ++i) {
-                    const auto parent = saved_ws.at("sessions")[i].value("parent", std::string{});
-                    if (!parent.empty()) ws.sessions[i]->parent = ids.at(parent);
+                    const auto parent = saved_ws.at("sessions").at(i).value("parent", std::string{});
+                    if (!parent.empty()) ws.sessions.at(i)->parent = ids.at(parent);
+                }
+            }
+            if (const auto sel = saved_w.value("selected", std::string{}); !sel.empty()) {
+                if (const auto found = window_sessions.find(sel); found != window_sessions.end()) {
+                    w.selected = found->second.first;
+                    w.active_workspace = found->second.second;
                 }
             }
             if (w.workspaces.empty()) w.workspaces.push_back({uuid(), "default", {}, false, false, {}, {}, {}, {}});
+            if (w.active_workspace.empty()) w.active_workspace = w.workspaces.front().id;
         }
         if (candidate.empty()) {
             candidate.emplace_back(); auto& w = candidate.back();
@@ -1011,9 +1038,17 @@ struct MuxState::Impl {
             s->primary = spawn(s->id, "left", s->cwd);
             w.workspaces.front().sessions.push_back(s); w.selected = s->id; w.active_workspace = w.workspaces.front().id;
         }
+        std::size_t selected_window_index = 0;
+        if (!saved.is_null()) {
+            if (const auto sw = saved.find("selectedWindow"); sw != saved.end() && sw->is_number_integer()) {
+                const auto index = sw->get<std::int64_t>();
+                if (index >= 0 && static_cast<std::size_t>(index) < candidate.size())
+                    selected_window_index = static_cast<std::size_t>(index);
+            }
+        }
         std::scoped_lock lock(mutex);
         windows = std::move(candidate); options.restore_mode = mode;
-        selected_window = windows.front().id; initialized = true;
+        selected_window = windows.at(selected_window_index).id; initialized = true;
         events.publish("app.launched", "");
         for (const auto& w : windows) for (const auto& ws : w.workspaces) for (const auto& s : ws.sessions)
             events.publish("session.created", s->id, {{"name", s->name}});
@@ -1282,8 +1317,12 @@ struct MuxState::Impl {
             hierarchy["window"] = w.id; return success({{"tree", hierarchy}});
         }
         if (cmd.starts_with("font.")) {
-            int size = w.ui.at("fontSize"); size = cmd == "font.reset" ? 14 : std::clamp(size + (cmd == "font.inc" ? 1 : -1), 6, 72);
-            w.ui["fontSize"] = size; ++w.ui_generation; changed(); return success({{"fontSize", size}});
+            const int prev = w.ui.at("fontSize");
+            const int size = cmd == "font.reset" ? 14 : std::clamp(prev + (cmd == "font.inc" ? 1 : -1), 6, 72);
+            w.ui.at("fontSize") = size;
+            if (size != prev) { ++w.ui_generation; persisted_changed(); }
+            else changed();
+            return success({{"fontSize", size}});
         }
         auto apply_theme = [&](const Json& ui, Json response) {
             std::vector<std::shared_ptr<Pane>> owners;
@@ -1295,9 +1334,12 @@ struct MuxState::Impl {
                 for (const auto& p : owners) p->terminal.set_theme(light);
                 return response;
             }, false);
+            const bool layout_ui_changed = w.ui.at("theme") != ui.at("theme") || w.ui.at("fontSize") != ui.at("fontSize");
             if (w.ui.at("theme") != ui.at("theme")) ++w.creation_generation;
             if (w.ui != ui) ++w.ui_generation;
-            w.ui = ui; changed(); return reply;
+            w.ui = ui;
+            if (layout_ui_changed) persisted_changed(); else changed();
+            return reply;
         };
         if (cmd == "theme.set") { auto ui = w.ui; ui["theme"] = args.at("name"); return apply_theme(ui, success({{"theme", ui.at("theme")}})); }
         if (cmd == "config.reload") {
@@ -1384,7 +1426,9 @@ struct MuxState::Impl {
             auto win_target = w.id;
             auto it = std::find_if(windows.begin(), windows.end(), [&](const auto& win) { return win.id == win_target || win.id.starts_with(win_target); });
             if (it == windows.end()) return failure("window not found");
-            selected_window = it->id; ++it->activation; changed();
+            const bool different = selected_window != it->id;
+            selected_window = it->id; ++it->activation;
+            if (different) persisted_changed(); else changed();
             return success({{"id", it->id}});
         }
         if (cmd == "window.close") {
@@ -1420,9 +1464,16 @@ struct MuxState::Impl {
         }
         if (cmd == "workspace.select") {
             auto& ws = workspace(w, target);
+            const auto prev_selected = w.selected;
+            const auto prev_workspace = w.active_workspace;
             w.active_workspace = ws.id;
-            if (!ws.sessions.empty()) select(w, ws.sessions.front()); else w.selected.clear();
-            changed();
+            if (!ws.sessions.empty()) {
+                select(w, ws.sessions.front());
+            } else {
+                w.selected.clear();
+                if (prev_selected != w.selected || prev_workspace != w.active_workspace) persisted_changed();
+                else changed();
+            }
             return success({{"id", ws.id}});
         }
         if (cmd == "workspace.rename") {

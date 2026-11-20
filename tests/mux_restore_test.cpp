@@ -290,6 +290,61 @@ void restore_mode_roundtrip() {
     }
     std::cout << "PASS: layout/commands restore preserves all startup commands and explicit overrides\n";
 }
+
+void selection_and_ui_roundtrip() {
+    TemporaryDirectory temporary;
+    auto options = options_for(temporary);
+    const auto layout_path = temporary.path / "layout.json";
+    {
+        shellstead::MuxState state(options);
+        state.start();
+        const auto ws2 = call(state, {{"cmd", "workspace.new"}, {"args", {{"name", "ops"}}}}).at("result").at("id").get<std::string>();
+        const auto s1 = call(state, {{"cmd", "tree"}}).at("result").at("tree")
+            .at("workspaces").at(0).at("sessions").at(0).at("id").get<std::string>();
+        call(state, {{"cmd", "session.rename"}, {"target", s1}, {"args", {{"name", "first-shell"}}}});
+        const auto s2 = call(state, {{"cmd", "session.new"}, {"args", {{"workspace", ws2}, {"name", "ops-shell"}}}})
+            .at("result").at("id").get<std::string>();
+        const auto s3 = call(state, {{"cmd", "session.new"}, {"args", {{"workspace", ws2}, {"name", "trailing-shell"}}}})
+            .at("result").at("id").get<std::string>();
+        require(s3 != s2, "distinct sessions expected");
+        // Select a non-last session and customize font/theme; these must persist automatically on tick.
+        call(state, {{"cmd", "session.select"}, {"target", s1}});
+        call(state, {{"cmd", "font.inc"}});
+        call(state, {{"cmd", "font.inc"}});
+        call(state, {{"cmd", "theme.set"}, {"args", {{"name", "light"}}}});
+        state.tick();
+        eventually([&] {
+            state.tick();
+            const auto status = persistence(state);
+            return !status.at("pending").get<bool>() &&
+                   status.at("persistedGeneration").get<std::uint64_t>() >= 2 &&
+                   status.at("generation") == status.at("persistedGeneration") &&
+                   std::filesystem::is_regular_file(layout_path);
+        }, "selection and ui persistence");
+        const auto persisted = Json::parse(read(layout_path));
+        require(persisted.at("selectedWindow") == 0, "persisted selectedWindow mismatch");
+        const auto& saved_win = persisted.at("windows").at(0);
+        require(saved_win.at("workspaces").size() == 2, "persisted workspaces count mismatch");
+        require(saved_win.at("selected") == s1, "persisted selected session mismatch");
+        require(saved_win.at("ui").at("fontSize") == 16, "persisted fontSize mismatch");
+        require(saved_win.at("ui").at("theme") == "light", "persisted theme mismatch");
+        require(state.shutdown().at("error").get<std::string>().empty(), "selection/ui roundtrip first shutdown");
+    }
+    {
+        shellstead::MuxState state(options);
+        state.start();
+        const auto client = call(state, {{"cmd", "shellstead.attach"}}).at("result").at("client").get<std::string>();
+        const auto snap = call(state, {{"cmd", "shellstead.snapshot"}, {"args", {{"client", client}}}}).at("result");
+        require(snap.at("ui").at("fontSize") == 16, "restored fontSize mismatch");
+        require(snap.at("ui").at("theme") == "light", "restored theme mismatch");
+        const auto& ws0 = snap.at("tree").at("workspaces").at(0);
+        require(ws0.at("active").get<bool>(), "restored active workspace mismatch");
+        require(ws0.at("sessions").at(0).at("active").get<bool>(), "restored selected session mismatch");
+        require(ws0.at("sessions").at(0).at("name") == "first-shell", "restored selected session name mismatch");
+        require(state.shutdown().at("error").get<std::string>().empty(), "selection/ui roundtrip second shutdown");
+    }
+    std::cout << "PASS: selected window/session and ui font/theme survive daemon restart\n";
+}
 }
 
 int main() {
@@ -298,6 +353,7 @@ int main() {
         fallback_cwd_validation();
         initial_save_failure();
         restore_mode_roundtrip();
+        selection_and_ui_roundtrip();
     } catch (const std::exception& error) {
         std::cerr << "mux restore test: " << error.what() << '\n';
         return EXIT_FAILURE;
