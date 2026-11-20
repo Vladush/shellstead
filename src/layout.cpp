@@ -61,16 +61,40 @@ void validate_layout(const Json& layout) {
     }
     const auto& windows = array_field(layout, "windows", root);
     if (windows.size() > 8) invalid("layout.windows", "exceeds the limit of 8 windows");
+    if (const auto selected_window = layout.find("selectedWindow"); selected_window != layout.end()) {
+        if (!selected_window->is_number_integer())
+            invalid("layout.selectedWindow", "must be an integer window index");
+        const auto index = selected_window->get<std::int64_t>();
+        if (index < 0 || static_cast<std::size_t>(index) >= windows.size())
+            invalid("layout.selectedWindow", "must index an entry in layout.windows");
+    }
     std::set<std::string> all_ids;
     std::size_t session_count = 0;
     for (std::size_t wi = 0; wi < windows.size(); ++wi) {
-        const auto& win = windows[wi];
+        const auto& win = windows.at(wi);
         const auto win_path = index_path("layout.windows", wi);
         object(win, win_path); name_field(win, win_path);
+        if (const auto ui_it = win.find("ui"); ui_it != win.end()) {
+            const auto ui_path = win_path + ".ui";
+            object(*ui_it, ui_path);
+            if (const auto font_it = ui_it->find("fontSize"); font_it != ui_it->end()) {
+                if (!font_it->is_number_integer())
+                    invalid(ui_path + ".fontSize", "must be an integer between 6 and 72");
+                const auto size = font_it->get<std::int64_t>();
+                if (size < 6 || size > 72)
+                    invalid(ui_path + ".fontSize", "must be between 6 and 72");
+            }
+            if (ui_it->contains("theme")) {
+                const auto theme = string_field(*ui_it, "theme", ui_path);
+                if (theme != "dark" && theme != "light")
+                    invalid(ui_path + ".theme", "must be dark or light");
+            }
+        }
+        std::set<std::string> window_ids;
         const auto& workspaces = array_field(win, "workspaces", win_path);
         if (workspaces.size() > 32) invalid(win_path + ".workspaces", "exceeds the limit of 32 workspaces per window");
         for (std::size_t si = 0; si < workspaces.size(); ++si) {
-            const auto& space = workspaces[si];
+            const auto& space = workspaces.at(si);
             const auto space_path = index_path(win_path + ".workspaces", si);
             object(space, space_path); name_field(space, space_path, true);
             for (const char* key : {"flagged", "collapsed"}) bool_field(space, key, space_path);
@@ -80,12 +104,13 @@ void validate_layout(const Json& layout) {
             session_count += sessions.size();
             std::map<std::string, std::string> parents;
             for (std::size_t i = 0; i < sessions.size(); ++i) {
-                const auto& session = sessions[i];
+                const auto& session = sessions.at(i);
                 const auto path = index_path(space_path + ".sessions", i);
                 object(session, path); name_field(session, path);
                 auto id = string_field(session, "id", path, true);
                 if (id.empty()) invalid(path + ".id", "must not be empty");
                 if (!all_ids.insert(id).second) invalid(path + ".id", "duplicates another session ID");
+                window_ids.insert(id);
                 parents.emplace(id, string_field(session, "parent", path));
                 if (session.contains("cwd")) {
                     auto cwd = string_field(session, "cwd", path);
@@ -111,7 +136,7 @@ void validate_layout(const Json& layout) {
                 bool_field(session, "noSelect", path);
             }
             for (std::size_t i = 0; i < sessions.size(); ++i) {
-                const auto& session = sessions[i];
+                const auto& session = sessions.at(i);
                 const auto id = session.at("id").get<std::string>();
                 const auto& parent = parents.at(id);
                 if (parent.empty()) continue;
@@ -120,6 +145,11 @@ void validate_layout(const Json& layout) {
                 if (found == parents.end()) invalid(path, "must reference a session in the same workspace");
                 if (parent == id || !found->second.empty()) invalid(path, "must reference a root session (cycles and nested companions are not supported)");
             }
+        }
+        if (win.contains("selected")) {
+            const auto selected = string_field(win, "selected", win_path);
+            if (!selected.empty() && !window_ids.contains(selected))
+                invalid(win_path + ".selected", "must reference a session in the same window");
         }
     }
 }

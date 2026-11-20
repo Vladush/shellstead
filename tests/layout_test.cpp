@@ -101,16 +101,30 @@ void schema_tests(const std::filesystem::path& cwd) {
     bad([](auto& j) { sessions(j)[1]["axis"] = "diagonal"; }, "axis must be vertical or horizontal");
     bad([](auto& j) { j["restoreMode"] = "live"; }, "restoreMode must be layout or commands");
     bad([](auto& j) { j["restoreMode"] = 1; }, "restoreMode must be a string");
+    for (auto sw : {Json(-1), Json(1), Json("0"), Json(true), Json(0.5)})
+        bad([&](auto& j) { j["selectedWindow"] = sw; }, "layout.selectedWindow");
+    bad([](auto& j) { j["windows"][0]["selected"] = 123; }, "windows[0].selected must be a string");
+    bad([](auto& j) { j["windows"][0]["selected"] = "missing"; }, "windows[0].selected must reference a session in the same window");
+    bad([](auto& j) { j["windows"][0]["ui"] = "dark"; }, "windows[0].ui must be an object");
+    for (auto font : {Json(5), Json(73), Json("14"), Json(14.5), Json(false)})
+        bad([&](auto& j) { j["windows"][0]["ui"] = {{"fontSize", font}}; }, "windows[0].ui.fontSize");
+    for (auto theme : {Json("solarized"), Json(1), Json(false)})
+        bad([&](auto& j) { j["windows"][0]["ui"] = {{"theme", theme}}; }, "windows[0].ui.theme");
 
     // Empty trees and omitted default fields remain valid v1 inputs.
     shellstead::validate_layout({{"version", 1}, {"windows", Json::array()}});
+    rejects([] { shellstead::validate_layout({{"version", 1}, {"selectedWindow", 0}, {"windows", Json::array()}}); },
+            "layout.selectedWindow");
     shellstead::validate_layout({{"version", 1}, {"windows", Json::array({{{"workspaces", Json::array()}}})}});
     auto minimal = good;
     minimal.erase("restoreMode"); minimal["windows"][0].erase("name");
     sessions(minimal) = Json::array({{{"id", "minimal"}}});
     minimal["futureMetadata"] = {{"accepted", true}};
     shellstead::validate_layout(minimal);
+    good["selectedWindow"] = 0;
     good["restoreMode"] = "commands";
+    good["windows"][0]["selected"] = "root";
+    good["windows"][0]["ui"] = {{"fontSize", 18}, {"theme", "light"}};
     good["windows"][0]["workspaces"][0]["flagged"] = true;
     good["windows"][0]["workspaces"][0]["collapsed"] = true;
     good["windows"][0]["workspaces"][0]["tint"] = "#123456";
