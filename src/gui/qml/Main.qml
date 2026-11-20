@@ -10,7 +10,42 @@ ApplicationWindow {
     width: 1280; height: 820; minimumWidth: 760; minimumHeight: 460
     visible: true
     title: controller.windowName && controller.windowName !== "shellstead" ? "Shellstead — " + controller.windowName : "Shellstead"
-    onClosing: function(close) { close.accepted = true; controller.quit() }
+    onClosing: function(close) { app.persistGuiLayout(); close.accepted = true; controller.quit() }
+    onWidthChanged: {
+        if (!app.guiLayoutReady) return
+        if (app.visibility === Window.Windowed && app.width >= app.minimumWidth) app.lastNormalWidth = Math.round(app.width)
+        app.scheduleGuiLayoutSave()
+    }
+    onHeightChanged: {
+        if (!app.guiLayoutReady) return
+        if (app.visibility === Window.Windowed && app.height >= app.minimumHeight) app.lastNormalHeight = Math.round(app.height)
+        app.scheduleGuiLayoutSave()
+    }
+    onXChanged: {
+        if (!app.guiLayoutReady || !controller.supportsWindowPositioning) return
+        if (app.visibility === Window.Windowed) { app.lastNormalX = Math.round(app.x); app.hasNormalPos = true }
+        app.scheduleGuiLayoutSave()
+    }
+    onYChanged: {
+        if (!app.guiLayoutReady || !controller.supportsWindowPositioning) return
+        if (app.visibility === Window.Windowed) { app.lastNormalY = Math.round(app.y); app.hasNormalPos = true }
+        app.scheduleGuiLayoutSave()
+    }
+    onVisibilityChanged: {
+        if (!app.guiLayoutReady) return
+        if (app.visibility === Window.Windowed) {
+            if (app.width >= app.minimumWidth) app.lastNormalWidth = Math.round(app.width)
+            if (app.height >= app.minimumHeight) app.lastNormalHeight = Math.round(app.height)
+            if (controller.supportsWindowPositioning) {
+                app.lastNormalX = Math.round(app.x)
+                app.lastNormalY = Math.round(app.y)
+                app.hasNormalPos = true
+            }
+        }
+        app.scheduleGuiLayoutSave()
+    }
+    Component.onCompleted: app.restoreGuiLayout()
+    Component.onDestruction: app.persistGuiLayout()
     color: bgColor
     palette.window: bgColor; palette.windowText: textColor
     palette.base: isLight ? "#ffffff" : "#1c2532"; palette.text: textColor; palette.button: isLight ? "#dce3ec" : "#253143"
@@ -27,6 +62,7 @@ ApplicationWindow {
     readonly property string brandColor: isLight ? "#157a55" : "#6dd6ad"
     readonly property string brandHoverColor: isLight ? "#1e996b" : "#8df0c9"
     property bool sidebarVisible: true
+    onSidebarVisibleChanged: app.scheduleGuiLayoutSave()
     property bool dashboardVisible: false
     property bool prevAppliedServerDashboard: false
     property int pendingDashboardCommands: 0
@@ -36,9 +72,274 @@ ApplicationWindow {
     property var swarmLeads: ({})
     property var swarmHidden: ({})
     property int sidebarPreferredWidth: 246
+    onSidebarPreferredWidthChanged: app.scheduleGuiLayoutSave()
+    property string lastMultiPanelSwarmMode: "main-stack"
+    onLastMultiPanelSwarmModeChanged: app.scheduleGuiLayoutSave()
+    property var savedGuiLayout: ({})
+    property bool guiLayoutReady: false
+    property bool swarmsHydrated: false
+    property int lastNormalWidth: 1280
+    property int lastNormalHeight: 820
+    property int lastNormalX: 0
+    property int lastNormalY: 0
+    property bool hasNormalPos: false
     property var swarmLayouts: ({})
     property var overlayRects: ({})
     property int overlayRectVersion: 0
+    Timer {
+        id: guiLayoutSaveTimer
+        interval: 250
+        repeat: false
+        onTriggered: app.persistGuiLayout()
+    }
+    function scheduleGuiLayoutSave() {
+        if (app.guiLayoutReady) guiLayoutSaveTimer.restart()
+    }
+    function restoreGuiLayout() {
+        app.lastNormalWidth = Math.round(app.width)
+        app.lastNormalHeight = Math.round(app.height)
+        const saved = controller.loadGuiLayout() || ({})
+        app.savedGuiLayout = saved
+        if (saved.lastMultiPanelSwarmMode) app.lastMultiPanelSwarmMode = saved.lastMultiPanelSwarmMode
+        if (saved.sidebarVisible !== undefined) app.sidebarVisible = !!saved.sidebarVisible
+        if (saved.sidebarPreferredWidth !== undefined) app.sidebarPreferredWidth = Math.round(saved.sidebarPreferredWidth)
+        if (saved.window) {
+            const win = saved.window
+            const desktopW = (app.screen && app.screen.desktopAvailableWidth > 0) ? app.screen.desktopAvailableWidth : 0
+            const desktopH = (app.screen && app.screen.desktopAvailableHeight > 0) ? app.screen.desktopAvailableHeight : 0
+            const maxW = desktopW > 0 ? Math.max(app.minimumWidth, desktopW) : 16384
+            const maxH = desktopH > 0 ? Math.max(app.minimumHeight, desktopH) : 16384
+            if (win.width !== undefined) {
+                const w = Math.max(app.minimumWidth, Math.min(maxW, Math.round(win.width)))
+                app.lastNormalWidth = w
+                app.width = w
+            }
+            if (win.height !== undefined) {
+                const h = Math.max(app.minimumHeight, Math.min(maxH, Math.round(win.height)))
+                app.lastNormalHeight = h
+                app.height = h
+            }
+            if (controller.supportsWindowPositioning && win.x !== undefined && win.y !== undefined) {
+                const wx = Math.round(win.x)
+                const wy = Math.round(win.y)
+                app.lastNormalX = wx
+                app.lastNormalY = wy
+                app.hasNormalPos = true
+                app.x = wx
+                app.y = wy
+            }
+            if (win.fullscreen === true) app.visibility = Window.FullScreen
+            else if (win.maximized === true) app.visibility = Window.Maximized
+        }
+        app.guiLayoutReady = true
+        if (controller.workspaces && controller.workspaces.length > 0) app.hydrateSwarmsFromSaved()
+    }
+    function hydrateSwarmsFromSaved() {
+        if (!app.guiLayoutReady || app.swarmsHydrated) return
+        const spaces = controller.workspaces || []
+        if (!spaces.length) return
+        const entries = (app.savedGuiLayout && app.savedGuiLayout.swarms) ? app.savedGuiLayout.swarms : []
+        if (!entries.length) {
+            app.swarmsHydrated = true
+            return
+        }
+        const roots = []
+        for (let wi = 0; wi < spaces.length; ++wi) {
+            const ws = spaces[wi]
+            const sessions = ws.sessions || []
+            for (let ri = 0; ri < sessions.length; ++ri) {
+                const r = sessions[ri]
+                if (r && r.id) {
+                    roots.push({
+                        wsIndex: wi,
+                        wsName: ws.name || "",
+                        rootIndex: ri,
+                        root: r,
+                        claimed: false
+                    })
+                }
+            }
+        }
+        const nextModes = Object.assign({}, app.swarmModes)
+        const nextLayouts = Object.assign({}, app.swarmLayouts)
+        const nextLeads = Object.assign({}, app.swarmLeads)
+        const nextHidden = Object.assign({}, app.swarmHidden)
+        for (let ei = 0; ei < entries.length; ++ei) {
+            const entry = entries[ei]
+            if (!entry) continue
+            let match = null
+            if (entry.rootId) {
+                for (let i = 0; i < roots.length; ++i) {
+                    if (!roots[i].claimed && roots[i].root.id === entry.rootId) { match = roots[i]; break }
+                }
+            }
+            if (!match && entry.rootName) {
+                let bestScore = -1
+                for (let i = 0; i < roots.length; ++i) {
+                    if (roots[i].claimed) continue
+                    if (roots[i].root.name !== entry.rootName) continue
+                    if (entry.workspaceName && roots[i].wsName !== entry.workspaceName) continue
+                    let score = 1
+                    if (entry.workspaceIndex !== undefined && roots[i].wsIndex === entry.workspaceIndex) score += 2
+                    if (entry.rootIndex !== undefined && roots[i].rootIndex === entry.rootIndex) score += 1
+                    if (score > bestScore) { bestScore = score; match = roots[i] }
+                }
+            }
+            if (!match && entry.workspaceIndex !== undefined && entry.rootIndex !== undefined) {
+                for (let i = 0; i < roots.length; ++i) {
+                    if (!roots[i].claimed && roots[i].wsIndex === entry.workspaceIndex && roots[i].rootIndex === entry.rootIndex) {
+                        match = roots[i]
+                        break
+                    }
+                }
+            }
+            if (!match) continue
+            match.claimed = true
+            const targetRoot = match.root
+            if (entry.mode && entry.mode !== "solo") nextModes[targetRoot.id] = entry.mode
+            if (entry.layout) {
+                const rawLayout = entry.layout
+                nextLayouts[targetRoot.id] = {
+                    mainRatio: rawLayout.mainRatio !== undefined ? rawLayout.mainRatio : 0.55,
+                    stackWeights: (rawLayout.stackWeights || []).slice(),
+                    colWeights: (rawLayout.colWeights || []).slice(),
+                    rowWeights: (rawLayout.rowWeights || []).slice(),
+                    gridAxis: rawLayout.gridAxis || "auto",
+                    rowColWeights: app.cloneMatrix(rawLayout.rowColWeights),
+                    colRowWeights: app.cloneMatrix(rawLayout.colRowWeights)
+                }
+            }
+            const companions = targetRoot.companions || []
+            const allTiles = [targetRoot].concat(companions)
+            if (entry.leadId || entry.leadName) {
+                let leadTile = null
+                if (entry.leadId) {
+                    for (let j = 0; j < allTiles.length; ++j) {
+                        if (allTiles[j].id === entry.leadId) { leadTile = allTiles[j]; break }
+                    }
+                }
+                if (!leadTile && entry.leadName) {
+                    for (let j = 0; j < allTiles.length; ++j) {
+                        if (allTiles[j].name === entry.leadName) { leadTile = allTiles[j]; break }
+                    }
+                }
+                if (leadTile && leadTile.id !== targetRoot.id) nextLeads[targetRoot.id] = leadTile.id
+            }
+            const hiddenIds = entry.hiddenIds || []
+            const hiddenNames = entry.hiddenNames || []
+            let matchedById = false
+            for (let j = 0; j < companions.length; ++j) {
+                if (hiddenIds.indexOf(companions[j].id) >= 0) {
+                    nextHidden[companions[j].id] = true
+                    matchedById = true
+                }
+            }
+            if (!matchedById && hiddenNames.length) {
+                const remainingNames = hiddenNames.slice()
+                for (let j = 0; j < companions.length; ++j) {
+                    const idx = remainingNames.indexOf(companions[j].name || "")
+                    if (idx >= 0) {
+                        nextHidden[companions[j].id] = true
+                        remainingNames.splice(idx, 1)
+                    }
+                }
+            }
+        }
+        app.swarmModes = nextModes
+        app.swarmLayouts = nextLayouts
+        app.swarmLeads = nextLeads
+        app.swarmHidden = nextHidden
+        app.swarmsHydrated = true
+    }
+    function buildGuiLayoutSnapshot() {
+        const isFullscreen = app.visibility === Window.FullScreen
+        const isMaximized = app.visibility === Window.Maximized
+        const winWidth = (!isFullscreen && !isMaximized && app.width >= app.minimumWidth) ? Math.round(app.width) : app.lastNormalWidth
+        const winHeight = (!isFullscreen && !isMaximized && app.height >= app.minimumHeight) ? Math.round(app.height) : app.lastNormalHeight
+        const winObj = {
+            width: winWidth,
+            height: winHeight,
+            maximized: isMaximized,
+            fullscreen: isFullscreen
+        }
+        if (controller.supportsWindowPositioning) {
+            if (!isFullscreen && !isMaximized) {
+                winObj.x = Math.round(app.x)
+                winObj.y = Math.round(app.y)
+            } else if (app.hasNormalPos) {
+                winObj.x = app.lastNormalX
+                winObj.y = app.lastNormalY
+            }
+        }
+        let swarms = []
+        if (!app.swarmsHydrated) {
+            swarms = (app.savedGuiLayout && app.savedGuiLayout.swarms) ? app.savedGuiLayout.swarms : []
+        } else {
+            const spaces = controller.workspaces || []
+            for (let wi = 0; wi < spaces.length; ++wi) {
+                const ws = spaces[wi]
+                const sessions = ws.sessions || []
+                for (let ri = 0; ri < sessions.length; ++ri) {
+                    const root = sessions[ri]
+                    if (!root || !root.id) continue
+                    const mode = app.swarmModeFor(root.id, app.swarmModes)
+                    const layout = app.swarmLayouts[root.id]
+                    const leadId = app.swarmLeads[root.id] || ""
+                    const companions = root.companions || []
+                    let leadName = ""
+                    if (leadId) {
+                        if (root.id === leadId) leadName = root.name || ""
+                        else {
+                            for (let ci = 0; ci < companions.length; ++ci) {
+                                if (companions[ci].id === leadId) { leadName = companions[ci].name || ""; break }
+                            }
+                        }
+                    }
+                    const hiddenIds = []
+                    const hiddenNames = []
+                    for (let ci = 0; ci < companions.length; ++ci) {
+                        if (app.swarmHidden[companions[ci].id]) {
+                            hiddenIds.push(companions[ci].id)
+                            if (companions[ci].name) hiddenNames.push(companions[ci].name)
+                        }
+                    }
+                    const hasCustom = !!(layout && !app.isSwarmLayoutDefault(layout))
+                    if (mode === "solo" && !hasCustom && !leadId && !hiddenIds.length) continue
+                    const entry = {
+                        rootId: root.id,
+                        workspaceName: ws.name || "",
+                        rootName: root.name || "",
+                        workspaceIndex: wi,
+                        rootIndex: ri,
+                        mode: mode
+                    }
+                    if (leadId) {
+                        entry.leadId = leadId
+                        if (leadName) entry.leadName = leadName
+                    }
+                    if (hiddenIds.length) {
+                        entry.hiddenIds = hiddenIds
+                        if (hiddenNames.length) entry.hiddenNames = hiddenNames
+                    }
+                    if (hasCustom) entry.layout = app.cloneSwarmLayout(root.id)
+                    swarms.push(entry)
+                }
+            }
+        }
+        return {
+            version: 1,
+            window: winObj,
+            sidebarVisible: !!app.sidebarVisible,
+            sidebarPreferredWidth: Math.round(app.sidebarPreferredWidth),
+            lastMultiPanelSwarmMode: app.lastMultiPanelSwarmMode || "main-stack",
+            swarms: swarms
+        }
+    }
+    function persistGuiLayout() {
+        if (!app.guiLayoutReady) return
+        guiLayoutSaveTimer.stop()
+        controller.saveGuiLayout(app.buildGuiLayoutSnapshot())
+    }
     readonly property var currentRootSession: app.rootSessionFor(controller.selectedSession, controller.workspaces)
     readonly property string currentSwarmMode: app.swarmModeFor(currentRootSession.id || "", app.swarmModes)
     readonly property var currentSwarmTiles: app.swarmTilesFor(currentRootSession, app.swarmLeads, app.swarmHidden)
@@ -178,6 +479,7 @@ ApplicationWindow {
         const next = Object.assign({}, app.swarmLayouts)
         next[rootId] = updated
         app.swarmLayouts = next
+        app.scheduleGuiLayoutSave()
     }
     function commitSwarmLayout(rootId, updated) {
         if (!rootId) return
@@ -277,6 +579,7 @@ ApplicationWindow {
         const next = Object.assign({}, app.swarmLayouts)
         delete next[rootId]
         app.swarmLayouts = next
+        app.scheduleGuiLayoutSave()
     }
     function finishSwarmGridPlan(tiles, handles) {
         const handleMap = ({})
@@ -629,6 +932,8 @@ ApplicationWindow {
         const next = Object.assign({}, app.swarmModes)
         next[rootId] = mode
         app.swarmModes = next
+        if (mode && mode !== "solo") app.lastMultiPanelSwarmMode = mode
+        app.scheduleGuiLayoutSave()
         Qt.callLater(app.focusTerminal)
     }
     function promoteSwarmTile(rootId, sessionId) {
@@ -636,6 +941,7 @@ ApplicationWindow {
         const next = Object.assign({}, app.swarmLeads)
         next[rootId] = sessionId
         app.swarmLeads = next
+        app.scheduleGuiLayoutSave()
     }
     function setTileHidden(sessionId, hidden) {
         if (!sessionId) return
@@ -643,6 +949,7 @@ ApplicationWindow {
         if (hidden) next[sessionId] = true
         else delete next[sessionId]
         app.swarmHidden = next
+        app.scheduleGuiLayoutSave()
     }
     function hasHiddenCompanions(root, hiddenMap) {
         if (!root || !root.companions) return false
@@ -659,6 +966,7 @@ ApplicationWindow {
         const list = root.companions || []
         for (let i = 0; i < list.length; ++i) delete next[list[i].id]
         app.swarmHidden = next
+        app.scheduleGuiLayoutSave()
     }
     function swarmTilesFor(root, leadsMap, hiddenMap) {
         if (!root || !root.id) return []
@@ -715,7 +1023,7 @@ ApplicationWindow {
         if (!root || !root.id) return
         app.setDashboardVisible(false)
         if (app.swarmModeFor(root.id, app.swarmModes) === "solo") {
-            app.setSwarmMode(root.id, "main-stack")
+            app.setSwarmMode(root.id, app.lastMultiPanelSwarmMode || "main-stack")
         }
         app.unhideAllTiles(root)
         const panelNum = (root.companions || []).length + 2
@@ -766,6 +1074,9 @@ ApplicationWindow {
     }
     Connections {
         target: controller
+        function onWindowClosedRequested() {
+            app.persistGuiLayout()
+        }
         function onCommandFinished(commandName, response) {
             if (commandName === "dashboard.control" && app.pendingDashboardCommands > 0) {
                 app.pendingDashboardCommands -= 1
@@ -817,6 +1128,9 @@ ApplicationWindow {
                 }
             }
             app.lastServerGeom = nextGeom
+            if (!app.swarmsHydrated && controller.workspaces && controller.workspaces.length > 0) {
+                app.hydrateSwarmsFromSaved()
+            }
         }
     }
     Shortcut { sequence: "Ctrl+J"; onActivated: controller.command("session.scratch", {mode: "toggle"}) }
@@ -832,7 +1146,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+="; onActivated: controller.command("font.inc", {}) }
     Shortcut { sequence: "Ctrl+-"; onActivated: controller.command("font.dec", {}) }
     Shortcut { sequence: "Ctrl+0"; onActivated: controller.command("font.reset", {}) }
-    Shortcut { sequence: "Ctrl+Shift+Q"; onActivated: controller.quit() }
+    Shortcut { sequence: "Ctrl+Shift+Q"; onActivated: { app.persistGuiLayout(); controller.quit() } }
     header: ToolBar {
         background: Rectangle { color: app.chromeColor; border.color: app.borderColor }
         RowLayout {
@@ -910,7 +1224,7 @@ ApplicationWindow {
             ToolButton { text: "Scratch"; checkable: true; checked: !!controller.selectedSession.scratch; onClicked: controller.command("session.scratch", {mode: "toggle"}) }
             ToolButton { text: "Quick"; onClicked: controller.toggleQuick() }
             ToolButton { objectName: "dashboardButton"; text: "Dashboard"; checkable: true; checked: app.dashboardVisible; onClicked: app.setDashboardVisible(!app.dashboardVisible) }
-            ToolButton { objectName: "quitButton"; text: "Quit"; onClicked: controller.quit() }
+            ToolButton { objectName: "quitButton"; text: "Quit"; onClicked: { app.persistGuiLayout(); controller.quit() } }
         }
     }
     Item {
@@ -1898,7 +2212,7 @@ ApplicationWindow {
             onTriggered: {
                 app.setDashboardVisible(false)
                 const rId = sessionMenu.rootId || sessionMenu.sessionId
-                if (app.swarmModeFor(rId, app.swarmModes) === "solo") app.setSwarmMode(rId, "main-stack")
+                if (app.swarmModeFor(rId, app.swarmModes) === "solo") app.setSwarmMode(rId, app.lastMultiPanelSwarmMode || "main-stack")
                 controller.command("session.companion.new", {name: "panel"}, rId)
             }
         }
@@ -1911,7 +2225,7 @@ ApplicationWindow {
                 const rId = sessionMenu.rootId || sessionMenu.sessionId
                 app.setTileHidden(sessionMenu.sessionId, false)
                 app.promoteSwarmTile(rId, sessionMenu.sessionId)
-                if (app.swarmModeFor(rId, app.swarmModes) === "solo") app.setSwarmMode(rId, "main-stack")
+                if (app.swarmModeFor(rId, app.swarmModes) === "solo") app.setSwarmMode(rId, app.lastMultiPanelSwarmMode || "main-stack")
                 controller.command("session.select", {}, sessionMenu.sessionId)
             }
         }
