@@ -1,4 +1,5 @@
 #include "bridge.hpp"
+#include "gui_layout_store.hpp"
 #include "shellstead/ipc.hpp"
 #include "shellstead/protocol_schema.hpp"
 #include <QAction>
@@ -164,7 +165,8 @@ qsizetype jsonEncodedBytes(const Json& value) noexcept {
 Bridge::Bridge(std::string endpoint, std::string token, std::string window,
                bool webengineEnabled, QString webOverlayUrl,
                QString webengineStatus, QString webengineVersion,
-               bool webengineVersionMismatch, bool webengineFailed, QObject* parent)
+               bool webengineVersionMismatch, bool webengineFailed,
+               QString guiLayoutPath, QObject* parent)
     : QObject(parent), endpoint_(std::move(endpoint)), token_(std::move(token)), window_(std::move(window)),
       platform_(QGuiApplication::platformName().toStdString()),
       webOverlayUrl_(std::move(webOverlayUrl)),
@@ -172,6 +174,7 @@ Bridge::Bridge(std::string endpoint, std::string token, std::string window,
                            ? (webengineEnabled ? QStringLiteral("Loaded") : QStringLiteral("Unavailable"))
                            : std::move(webengineStatus)),
       webengineVersion_(std::move(webengineVersion)),
+      guiLayoutPath_(std::move(guiLayoutPath)),
       webengineEnabled_(webengineEnabled),
       webengineVersionMismatch_(webengineVersionMismatch),
       webengineFailed_(webengineFailed) {
@@ -220,6 +223,13 @@ void Bridge::answer(const QString& id, const QString& choice, const QString& tex
     command("shellstead.answer", {{"id", choice}, {"text", text}, {"cancel", cancel}}, id);
 }
 QString Bridge::fileUrl(const QString& path) const { return QUrl::fromLocalFile(path).toString(); }
+QVariantMap Bridge::loadGuiLayout() const {
+    return shellstead::load_gui_layout(guiLayoutPath_);
+}
+void Bridge::saveGuiLayout(const QVariantMap& state) {
+    if (guiLayoutPath_.isEmpty()) return;
+    shellstead::save_gui_layout(guiLayoutPath_, state);
+}
 void Bridge::toggleQuick() { command("quick", {{"mode", "toggle"}}); }
 void Bridge::quit() { emit windowClosedRequested(); }
 void Bridge::shutdownAndQuit() {
