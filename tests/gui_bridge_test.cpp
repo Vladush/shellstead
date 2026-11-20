@@ -1,5 +1,6 @@
 // Real Bridge worker and Qt event queue against a strict older/newer wire peer.
 #include "bridge.hpp"
+#include "gui_layout_store.hpp"
 #include "webengine_plugin.hpp"
 #include "window_activation.hpp"
 #include "shellstead/ipc.hpp"
@@ -10,7 +11,9 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QSignalSpy>
+#include <cmath>
 #include <condition_variable>
+#include <fstream>
 #include <iostream>
 
 namespace {
@@ -452,9 +455,122 @@ void test_webengine_status_and_overrides() {
             "Bridge WebEngine Q_PROPERTY accessors mismatch");
     std::cout << "PASS: WebEngine status formatting, CLI override precedence, and Bridge properties verified\n";
 }
+
+void test_gui_layout_store() {
+    using namespace shellstead;
+    QTemporaryDir temp;
+    require(temp.isValid(), "create temp dir for gui layout store test");
+    const std::filesystem::path tempPath = fs_path(temp.path().toStdString());
+    const QString unixLayout = default_gui_layout_path("/tmp/shellstead/mux.sock");
+    require(unixLayout == QStringLiteral("/tmp/shellstead/mux.sock.gui-layout.json"),
+            "default_gui_layout_path unix socket mismatch");
+    const QString tcpLayout = default_gui_layout_path(
+        "tcp://127.0.0.1:12345", fs_string(tempPath / "shellstead.token"));
+    require(tcpLayout == QString::fromStdString(fs_string(tempPath / "shellstead.gui-layout.json")),
+            "default_gui_layout_path tcp token dir mismatch");
+
+    const QString storePath = QString::fromStdString(fs_string(tempPath / "nested" / "gui-layout.json"));
+    require(load_gui_layout(storePath).isEmpty(), "missing layout file must return empty map");
+
+    QVariantMap raw;
+    raw.insert(QStringLiteral("window"), QVariantMap{
+        {QStringLiteral("width"), 1120},
+        {QStringLiteral("height"), 740},
+        {QStringLiteral("x"), 90},
+        {QStringLiteral("y"), 60},
+        {QStringLiteral("maximized"), false},
+        {QStringLiteral("fullscreen"), false}
+    });
+    raw.insert(QStringLiteral("sidebarVisible"), false);
+    raw.insert(QStringLiteral("sidebarPreferredWidth"), 310);
+    raw.insert(QStringLiteral("lastMultiPanelSwarmMode"), QStringLiteral("grid"));
+    QVariantList rowColMatrix;
+    rowColMatrix.append(QVariant::fromValue(QVariantList{0.25, 0.75}));
+    rowColMatrix.append(QVariant::fromValue(QVariantList{0.6, 0.4}));
+    raw.insert(QStringLiteral("swarms"), QVariantList{
+        QVariantMap{
+            {QStringLiteral("rootId"), QStringLiteral("root-1")},
+            {QStringLiteral("workspaceName"), QStringLiteral("ops")},
+            {QStringLiteral("rootName"), QStringLiteral("shell")},
+            {QStringLiteral("workspaceIndex"), 1},
+            {QStringLiteral("rootIndex"), 0},
+            {QStringLiteral("mode"), QStringLiteral("grid")},
+            {QStringLiteral("leadId"), QStringLiteral("comp-1")},
+            {QStringLiteral("leadName"), QStringLiteral("watcher")},
+            {QStringLiteral("hiddenIds"), QVariantList{QStringLiteral("comp-2")}},
+            {QStringLiteral("hiddenNames"), QVariantList{QStringLiteral("metrics")}},
+            {QStringLiteral("layout"), QVariantMap{
+                {QStringLiteral("mainRatio"), 0.62},
+                {QStringLiteral("colWeights"), QVariantList{2.0, 3.0}},
+                {QStringLiteral("gridAxis"), QStringLiteral("rows")},
+                {QStringLiteral("rowColWeights"), rowColMatrix}
+            }}
+        },
+        QVariantMap{
+            {QStringLiteral("rootId"), QStringLiteral("default-only")},
+            {QStringLiteral("mode"), QStringLiteral("solo")}
+        }
+    });
+
+    Bridge layoutBridge("unix:///nonexistent-shellstead-layout-test.sock", "", "window",
+                        false, {}, {}, {}, false, false, storePath);
+    layoutBridge.saveGuiLayout(raw);
+    const QVariantMap loaded = layoutBridge.loadGuiLayout();
+    require(loaded.value(QStringLiteral("version")).toInt() == 1, "gui layout version mismatch");
+    require(!loaded.value(QStringLiteral("sidebarVisible")).toBool(), "gui layout sidebarVisible mismatch");
+    require(loaded.value(QStringLiteral("sidebarPreferredWidth")).toInt() == 310, "gui layout sidebarPreferredWidth mismatch");
+    require(loaded.value(QStringLiteral("lastMultiPanelSwarmMode")).toString() == QStringLiteral("grid"),
+            "gui layout lastMultiPanelSwarmMode mismatch");
+    const QVariantMap loadedWin = loaded.value(QStringLiteral("window")).toMap();
+    require(loadedWin.value(QStringLiteral("width")).toInt() == 1120 &&
+            loadedWin.value(QStringLiteral("height")).toInt() == 740 &&
+            loadedWin.value(QStringLiteral("x")).toInt() == 90 &&
+            loadedWin.value(QStringLiteral("y")).toInt() == 60,
+            "gui layout window geometry mismatch");
+    const QVariantList swarms = loaded.value(QStringLiteral("swarms")).toList();
+    require(swarms.size() == 1, "default-only solo entry should be pruned");
+    const QVariantMap swarm0 = swarms.front().toMap();
+    require(swarm0.value(QStringLiteral("mode")).toString() == QStringLiteral("grid") &&
+            swarm0.value(QStringLiteral("leadName")).toString() == QStringLiteral("watcher") &&
+            swarm0.value(QStringLiteral("hiddenNames")).toList().size() == 1,
+            "gui layout swarm entry mismatch");
+    const QVariantMap swarmLayout = swarm0.value(QStringLiteral("layout")).toMap();
+    const QVariantList colWeights = swarmLayout.value(QStringLiteral("colWeights")).toList();
+    require(colWeights.size() == 2 && std::abs(colWeights.front().toDouble() - 0.4) < 0.001,
+            "gui layout colWeights normalization mismatch");
+    const QVariantList loadedMatrix = swarmLayout.value(QStringLiteral("rowColWeights")).toList();
+    require(loadedMatrix.size() == 2 && loadedMatrix.front().toList().size() == 2 &&
+            std::abs(loadedMatrix.front().toList().front().toDouble() - 0.25) < 0.001,
+            "gui layout rowColWeights matrix roundtrip mismatch");
+
+    // Out-of-range values clamp cleanly and bad modes/types drop cleanly.
+    const QVariantMap clamped = sanitize_gui_layout(QVariantMap{
+        {QStringLiteral("window"), QVariantMap{{QStringLiteral("width"), 100}, {QStringLiteral("height"), 99999}}},
+        {QStringLiteral("sidebarPreferredWidth"), 50},
+        {QStringLiteral("lastMultiPanelSwarmMode"), QStringLiteral("solo")}
+    });
+    require(clamped.value(QStringLiteral("window")).toMap().value(QStringLiteral("width")).toInt() == 760 &&
+            clamped.value(QStringLiteral("window")).toMap().value(QStringLiteral("height")).toInt() == 16384 &&
+            clamped.value(QStringLiteral("sidebarPreferredWidth")).toInt() == 180 &&
+            !clamped.contains(QStringLiteral("lastMultiPanelSwarmMode")),
+            "gui layout sanitization clamping mismatch");
+
+    // Corrupt or unsupported version files return an empty map rather than crashing.
+    {
+        std::ofstream corrupt(fs_path(storePath.toStdString()), std::ios::binary);
+        corrupt << "{not-json";
+    }
+    require(load_gui_layout(storePath).isEmpty(), "corrupt gui layout JSON must return empty map");
+    {
+        std::ofstream future(fs_path(storePath.toStdString()), std::ios::binary);
+        future << R"({"version":2,"sidebarVisible":false})";
+    }
+    require(load_gui_layout(storePath).isEmpty(), "unsupported gui layout version must return empty map");
+    std::cout << "PASS: GUI layout store roundtrip, sanitization, and corrupt-file fallback verified\n";
+}
 }
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); test_webengine_status_and_overrides(); }
+    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); test_webengine_status_and_overrides(); test_gui_layout_store(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
