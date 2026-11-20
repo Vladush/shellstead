@@ -1,4 +1,5 @@
 #include "bridge.hpp"
+#include "gui_layout_store.hpp"
 #include "hotkey.hpp"
 #include "terminal_item.hpp"
 #include "webengine_plugin.hpp"
@@ -142,9 +143,10 @@ int main(int argc, char** argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         }
+        const QString guiLayoutPath = shellstead::default_gui_layout_path(socket_path, token_file);
         Bridge bridge(endpoint, token, window, webenginePlugin.available, webenginePlugin.overlayUrl,
                       webenginePlugin.summary, webenginePlugin.webEngineVersion,
-                      webenginePlugin.versionMismatch, webenginePlugin.failed);
+                      webenginePlugin.versionMismatch, webenginePlugin.failed, guiLayoutPath);
         QObject::connect(&bridge, &Bridge::windowClosedRequested, &app, &QCoreApplication::quit);
         QObject::connect(&bridge, &Bridge::commandFinished, &app, [&](const QString& command, const QVariantMap& response) {
             if (command != "window.new") return;

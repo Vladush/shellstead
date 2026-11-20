@@ -33,12 +33,13 @@ class Bridge : public QObject {
     Q_PROPERTY(QString webengineStatus READ webengineStatus CONSTANT)
     Q_PROPERTY(QString webengineVersion READ webengineVersion CONSTANT)
     Q_PROPERTY(QString webOverlayUrl READ webOverlayUrl CONSTANT)
+    Q_PROPERTY(bool supportsWindowPositioning READ supportsWindowPositioning CONSTANT)
 public:
     Bridge(std::string endpoint, std::string token, std::string window,
            bool webengineEnabled = false, QString webOverlayUrl = {},
            QString webengineStatus = {}, QString webengineVersion = {},
            bool webengineVersionMismatch = false, bool webengineFailed = false,
-           QObject* parent = nullptr);
+           QString guiLayoutPath = {}, QObject* parent = nullptr);
     ~Bridge() override;
     Bridge(const Bridge&) = delete;
     Bridge& operator=(const Bridge&) = delete;
@@ -61,12 +62,15 @@ public:
     QString webengineStatus() const { return webengineStatus_; }
     QString webengineVersion() const { return webengineVersion_; }
     QString webOverlayUrl() const { return webOverlayUrl_; }
+    bool supportsWindowPositioning() const { return !platform_.starts_with("wayland"); }
     Q_INVOKABLE void command(const QString& name, const QVariantMap& args = {}, const QString& target = "active");
     Q_INVOKABLE void answer(const QString& id, const QString& choice, const QString& text, bool cancel = false);
     Q_INVOKABLE void toggleQuick();
     Q_INVOKABLE void quit();
     Q_INVOKABLE void shutdownAndQuit();
     Q_INVOKABLE QString fileUrl(const QString& path) const;
+    Q_INVOKABLE QVariantMap loadGuiLayout() const;
+    Q_INVOKABLE void saveGuiLayout(const QVariantMap& state);
     void addSurface(const QString& id);
     void removeSurface(const QString& id);
     QVariantMap cachedFrame(const QString& id) const { return cache_.value(id).frame; }
@@ -113,7 +117,7 @@ private:
     qsizetype cacheBytes_ = 0;
     std::uint64_t nextGeneration_ = 0, cacheClock_ = 0; // GUI thread only
     static constexpr qsizetype cacheEntryLimit_ = 32, cacheByteLimit_ = static_cast<qsizetype>(16) * 1024 * 1024;
-    QString quickPane_, error_, webOverlayUrl_, webengineStatus_, webengineVersion_;
+    QString quickPane_, error_, webOverlayUrl_, webengineStatus_, webengineVersion_, guiLayoutPath_;
     bool webengineEnabled_ = false, webengineVersionMismatch_ = false, webengineFailed_ = false;
     bool quickVisible_ = false, connected_ = false, shuttingDown_ = false;
     std::uint64_t stateRevision_ = 0, activation_ = 0;

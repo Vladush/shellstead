@@ -113,6 +113,7 @@ if(SHELLSTEAD_BUILD_GUI)
     target_link_libraries(shellstead_hotkey PUBLIC Qt6::Core Qt6::Gui)
     shellstead_configure_target(shellstead_hotkey)
     qt_add_executable(shellstead src/gui/main.cpp src/gui/bridge.cpp src/gui/bridge.hpp src/gui/window_activation.hpp
+        src/gui/gui_layout_store.cpp src/gui/gui_layout_store.hpp
         src/gui/webengine_plugin.cpp src/gui/webengine_plugin.hpp
         src/gui/terminal_item.cpp src/gui/terminal_item.hpp src/gui/terminal_renderer.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp src/gui/frame_runs.hpp)
     set_target_properties(shellstead PROPERTIES AUTOMOC ON)
@@ -199,7 +200,7 @@ if(SHELLSTEAD_BUILD_GUI)
             add_test(NAME portal-shortcut COMMAND "${DBUS_RUN_SESSION_EXECUTABLE}" -- $<TARGET_FILE:portal-shortcut-test>)
             set_tests_properties(portal-shortcut PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
         endif()
-        qt_add_executable(gui-bridge-test tests/gui_bridge_test.cpp src/gui/bridge.cpp src/gui/bridge.hpp src/gui/webengine_plugin.cpp src/gui/webengine_plugin.hpp src/gui/window_activation.hpp)
+        qt_add_executable(gui-bridge-test tests/gui_bridge_test.cpp src/gui/bridge.cpp src/gui/bridge.hpp src/gui/gui_layout_store.cpp src/gui/gui_layout_store.hpp src/gui/webengine_plugin.cpp src/gui/webengine_plugin.hpp src/gui/window_activation.hpp)
         set_target_properties(gui-bridge-test PROPERTIES AUTOMOC ON)
         target_include_directories(gui-bridge-test PRIVATE src/gui)
         target_link_libraries(gui-bridge-test PRIVATE shellstead_control Qt6::Core Qt6::Gui Qt6::Qml Qt6::Widgets Qt6::Test)
@@ -213,6 +214,7 @@ if(SHELLSTEAD_BUILD_GUI)
     set_tests_properties(glyph-atlas PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
         set_tests_properties(gui-bridge PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
         qt_add_executable(gui-driver tests/gui_driver.cpp src/gui/bridge.cpp src/gui/bridge.hpp
+            src/gui/gui_layout_store.cpp src/gui/gui_layout_store.hpp
             src/gui/webengine_plugin.cpp src/gui/webengine_plugin.hpp
             src/gui/terminal_item.cpp src/gui/terminal_item.hpp src/gui/terminal_renderer.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp src/gui/frame_runs.hpp)
         set_target_properties(gui-driver PROPERTIES AUTOMOC ON)
