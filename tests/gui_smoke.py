@@ -71,3 +71,29 @@ with tempfile.TemporaryDirectory(prefix='shellstead-gui-') as d:
     finally:
         if web_server:web_server.shutdown();web_server.server_close()
         host.stop()
+
+with tempfile.TemporaryDirectory(prefix='shellstead-gui-layout-') as layout_dir:
+    host=Host(a.daemon,a.cli,layout_dir,a.tcp_only)
+    try:
+        ws_ops=host.command('workspace','new','ops')['result']['id']
+        ops_root=host.command('session','new','--workspace',ws_ops,'--name','ops-root')['result']['id']
+        host.command('session','companion','new','--name','watcher','--no-select','--target',ops_root)
+        host.command('session','companion','new','--name','metrics','--no-select','--target',ops_root)
+        ws_tail=host.command('workspace','new','tail')['result']['id']
+        host.command('session','new','--workspace',ws_tail,'--name','trailing-shell')
+        def run_layout_gui(mode, label):
+            result=subprocess.run([str(Path(a.driver).resolve()),host.endpoint,str(host.token_path),str(out/label),mode],
+                                  capture_output=True,text=True,timeout=60,env=gui_env)
+            (out/(label+'.log')).write_text(result.stdout+result.stderr)
+            assert result.returncode==0,(label,result.returncode,result.stdout,result.stderr)
+            assert 'QML' not in result.stderr and 'Cannot assign' not in result.stderr,result.stderr
+            print(result.stdout.strip())
+        run_layout_gui('persist-setup','persist-setup')
+        run_layout_gui('persist-verify','persist-reconnect')
+        # Restart the daemon from scratch to verify full layout restoration across regenerated UUIDs.
+        host.stop()
+        host=Host(a.daemon,a.cli,layout_dir,a.tcp_only)
+        run_layout_gui('persist-verify','persist-restart')
+        print('PASS: full GUI and workspace layout persists across both live reconnect and full daemon restart')
+    finally:
+        host.stop()

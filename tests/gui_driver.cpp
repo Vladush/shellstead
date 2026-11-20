@@ -1,5 +1,6 @@
 // Native Qt integration driver: real QML controls, input events and QRhi rendering.
 #include "bridge.hpp"
+#include "gui_layout_store.hpp"
 #include "terminal_item.hpp"
 #include "webengine_plugin.hpp"
 #include "shellstead/ipc.hpp"
@@ -10,6 +11,7 @@
 #include <QQuickWindow>
 #include <QTest>
 #include <QClipboard>
+#include <QFile>
 #include <QScreen>
 #include <QSignalSpy>
 #include <QEventLoop>
@@ -90,9 +92,10 @@ int main(int argc,char**argv) {
     int count=1; std::array<char*, 2> qt_argv{args[0], nullptr}; QApplication app(count,qt_argv.data());QApplication::setApplicationVersion(SHELLSTEAD_FULL_VERSION);QQuickStyle::setStyle("Fusion");
     qmlRegisterType<TerminalItem>("Shellstead",1,0,"TerminalSurface");
     qmlRegisterUncreatableType<Bridge>("Shellstead",1,0,"Bridge","Provided by application");
+    const QString guiLayoutPath = shellstead::default_gui_layout_path(endpoint, args.subspan(2, 1).front());
     Bridge bridge(endpoint,token,"",webenginePlugin.available,webenginePlugin.overlayUrl,
                   webenginePlugin.summary,webenginePlugin.webEngineVersion,
-                  webenginePlugin.versionMismatch,webenginePlugin.failed);QQmlApplicationEngine engine;
+                  webenginePlugin.versionMismatch,webenginePlugin.failed,guiLayoutPath);QQmlApplicationEngine engine;
     shellstead::configure_webengine_qml_engine(engine, webenginePlugin);
     engine.rootContext()->setContextProperty("controller",&bridge);
     engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));if(engine.rootObjects().isEmpty())return 3;
@@ -141,6 +144,122 @@ int main(int argc,char**argv) {
     try {
         wait([&]{return bridge.connected()&&!bridge.selectedSession().isEmpty();},"GUI did not attach");
         require(QTest::qWaitForWindowExposed(window),"window not exposed");window->requestActivate();
+        if (mode == "persist-setup" || mode == "persist-verify") {
+            auto findByName = [&](const QString& targetName) -> QString {
+                for (const auto& wsVar : bridge.workspaces()) {
+                    const auto ws = wsVar.toMap();
+                    for (const auto& sVar : ws.value(QStringLiteral("sessions")).toList()) {
+                        const auto s = sVar.toMap();
+                        if (s.value(QStringLiteral("name")).toString() == targetName)
+                            return s.value(QStringLiteral("id")).toString();
+                        for (const auto& cVar : s.value(QStringLiteral("companions")).toList()) {
+                            const auto c = cVar.toMap();
+                            if (c.value(QStringLiteral("name")).toString() == targetName)
+                                return c.value(QStringLiteral("id")).toString();
+                        }
+                    }
+                }
+                return {};
+            };
+            if (mode == "persist-setup") {
+                wait([&]{auto t=qobject_cast<TerminalItem*>(find("primaryTerminal"));return t&&!t->frame().isEmpty();},"persist-setup primary terminal missing");
+                window->resize(1040, 700);
+                wait([&]{return std::abs(window->width() - 1040) <= 4 && std::abs(window->height() - 700) <= 4;},"persist-setup resize failed");
+                drag("sidebarSplitHandle", 64, 0);
+                wait([&]{return window->property("sidebarPreferredWidth").toInt() >= 290;},"persist-setup sidebar widen failed");
+                click("sidebarButton");
+                wait([&]{return !window->property("sidebarVisible").toBool();},"persist-setup sidebar hide failed");
+                rpc("theme.set", {{"name", "light"}});
+                rpc("font.inc");
+                wait([&]{
+                    return bridge.ui().value(QStringLiteral("theme")).toString() == QStringLiteral("light") &&
+                           bridge.ui().value(QStringLiteral("fontSize")).toInt() == 15;
+                },"persist-setup theme/font did not apply");
+                const QString opsRootId = findByName(QStringLiteral("ops-root"));
+                const QString watcherId = findByName(QStringLiteral("watcher"));
+                const QString metricsId = findByName(QStringLiteral("metrics"));
+                require(!opsRootId.isEmpty() && !watcherId.isEmpty() && !metricsId.isEmpty(),
+                        "persist-setup expected ops-root, watcher, and metrics sessions");
+                rpc("session.select", {}, opsRootId.toStdString());
+                wait([&]{return bridge.selectedSession().value(QStringLiteral("id")).toString() == opsRootId;},"persist-setup select ops-root failed");
+                click("swarmLayoutButton");
+                wait([&]{return find("swarmLayoutMenu") && find("swarmLayoutMenu")->property("visible").toBool();},"persist-setup layout menu failed");
+                click("layoutMenuGrid");
+                wait([&]{
+                    return window->property("currentSwarmMode").toString() == QStringLiteral("grid") &&
+                           window->property("swarmActive").toBool() &&
+                           window->property("currentSwarmTiles").toList().size() == 3;
+                },"persist-setup grid mode failed");
+                const std::string promoteWatcher = "swarmPromote-" + watcherId.toStdString();
+                wait([&]{auto* item = qobject_cast<QQuickItem*>(find(promoteWatcher.c_str())); return item && item->isVisible();},"persist-setup promote watcher button missing");
+                click(promoteWatcher.c_str());
+                wait([&]{
+                    const auto tiles = window->property("currentSwarmTiles").toList();
+                    return !tiles.isEmpty() && tiles.front().toMap().value(QStringLiteral("name")).toString() == QStringLiteral("watcher");
+                },"persist-setup promote watcher failed");
+                const std::string hideMetrics = "swarmHide-" + metricsId.toStdString();
+                wait([&]{auto* item = qobject_cast<QQuickItem*>(find(hideMetrics.c_str())); return item && item->isVisible();},"persist-setup hide metrics button missing");
+                click(hideMetrics.c_str());
+                wait([&]{return window->property("currentSwarmTiles").toList().size() == 2;},"persist-setup hide metrics failed");
+                wait([&]{auto* handle = qobject_cast<QQuickItem*>(find("swarmColHandle-0")); return handle && handle->isVisible() && handle->height() > 20.0;},"persist-setup grid col handle missing");
+                drag("swarmColHandle-0", -70, 0);
+                wait([&]{
+                    const auto layouts = window->property("swarmLayouts").toMap();
+                    const auto weights = layouts.value(opsRootId).toMap().value(QStringLiteral("colWeights")).toList();
+                    return weights.size() == 2 && weights.front().toDouble() < 0.45;
+                },"persist-setup custom grid column resize failed");
+                QSignalSpy closedSpy(&bridge, &Bridge::windowClosedRequested);
+                click("quitButton");
+                require(closedSpy.count() == 1, "persist-setup quit did not fire");
+                require(QFile::exists(guiLayoutPath), "persist-setup did not write gui-layout.json");
+                wait([&]{
+                    const auto st = rpc("version").at("persistence");
+                    return !st.at("pending").get<bool>() &&
+                           st.at("generation") == st.at("persistedGeneration");
+                },"persist-setup daemon layout did not flush");
+                std::cout << "PASS: layout persistence setup saved GUI and daemon layout\n";
+                return 0;
+            }
+            wait([&]{return window->property("swarmsHydrated").toBool();},"persist-verify swarms did not hydrate");
+            wait([&]{
+                std::vector<TerminalItem*> terms;
+                collectTerminals(window->contentItem(), terms);
+                return terms.size() == 2 &&
+                       std::all_of(terms.begin(), terms.end(), [](const TerminalItem* t) { return !t->frame().isEmpty(); });
+            },"persist-verify restored swarm terminals did not render");
+            require(std::abs(window->width() - 1040) <= 20 && std::abs(window->height() - 700) <= 20,
+                    "persist-verify window size was not restored");
+            require(!window->property("sidebarVisible").toBool(), "persist-verify sidebarVisible was not restored");
+            require(window->property("sidebarPreferredWidth").toInt() >= 290, "persist-verify sidebarPreferredWidth was not restored");
+            require(bridge.ui().value(QStringLiteral("theme")).toString() == QStringLiteral("light"), "persist-verify theme was not restored");
+            require(bridge.ui().value(QStringLiteral("fontSize")).toInt() == 15, "persist-verify fontSize was not restored");
+            require(bridge.selectedSession().value(QStringLiteral("name")).toString() == QStringLiteral("watcher"),
+                    "persist-verify active session was not restored");
+            require(window->property("currentRootSession").toMap().value(QStringLiteral("name")).toString() == QStringLiteral("ops-root"),
+                    "persist-verify current root session was not restored");
+            require(bridge.selectedSession().value(QStringLiteral("workspaceName")).toString() == QStringLiteral("ops"),
+                    "persist-verify active workspace was not restored");
+            require(window->property("currentSwarmMode").toString() == QStringLiteral("grid"),
+                    "persist-verify swarm mode was not restored");
+            require(window->property("lastMultiPanelSwarmMode").toString() == QStringLiteral("grid"),
+                    "persist-verify lastMultiPanelSwarmMode was not restored");
+            require(window->property("swarmActive").toBool(), "persist-verify swarmActive was not restored");
+            const auto tiles = window->property("currentSwarmTiles").toList();
+            require(tiles.size() == 2, "persist-verify hidden companion count mismatch");
+            require(tiles.front().toMap().value(QStringLiteral("name")).toString() == QStringLiteral("watcher"),
+                    "persist-verify promoted lead tile was not restored");
+            require(std::none_of(tiles.begin(), tiles.end(), [](const QVariant& entry) {
+                return entry.toMap().value(QStringLiteral("name")).toString() == QStringLiteral("metrics");
+            }), "persist-verify hidden companion metrics reappeared");
+            const QString currentRootId = window->property("currentRootSession").toMap().value(QStringLiteral("id")).toString();
+            const auto restoredWeights = window->property("swarmLayouts").toMap()
+                .value(currentRootId).toMap().value(QStringLiteral("colWeights")).toList();
+            require(restoredWeights.size() == 2 && restoredWeights.front().toDouble() < 0.45,
+                    "persist-verify custom swarm colWeights were not restored");
+            require(window->grabWindow().save(QString::fromStdString(screenshot + ".png")), "persist-verify screenshot failed");
+            std::cout << "PASS: full GUI and workspace layout restored (" << screenshot << ")\n";
+            return 0;
+        }
         wait([&]{auto t=qobject_cast<TerminalItem*>(find("primaryTerminal"));return t&&!t->frame().isEmpty();},"terminal frame missing");
         auto terminal=qobject_cast<TerminalItem*>(find("primaryTerminal"));
         terminal->forceActiveFocus();
