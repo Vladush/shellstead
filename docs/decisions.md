@@ -514,3 +514,36 @@ alongside idle-power telemetry and extended multi-hour soaks.
 Sources: [`gui_performance.py`](../tests/gui_performance.py),
 [`gui_driver.cpp`](../tests/gui_driver.cpp),
 [`remaining-work.md`](remaining-work.md), [validation](validation.md).
+
+## Full GUI and workspace layout persistence — 2026-11-19
+
+**Status:** implemented and verified on Linux (headless, Qt offscreen, and XCB Xvfb across both live GUI reconnect and full daemon restart).
+
+To remember the user's last layout across both GUI reconnects (Mode 3) and full daemon
+restarts (Mode 1/2) without bloating the daemon control protocol or introducing a new QML
+runtime dependency (`QtCore.Settings`), persistence is split along ownership boundaries:
+
+- **Daemon layout (`<socket>.layout.json`, backward-compatible v1 extension):** persists
+  optional root `selectedWindow`, per-window `selected` session ID, and per-window `ui`
+  (`fontSize`, `theme`). Selection, font, and theme commands mark the layout dirty so
+  `LayoutStore` persists them automatically; `MuxState::start()` restores font/theme
+  before spawning panes (so restored PTYs immediately inherit the saved theme) and maps
+  `selected` to the newly generated session/workspace IDs.
+- **Local GUI layout (`<socket>.gui-layout.json` / `<token_dir>/shellstead.gui-layout.json`,
+  v1):** managed in C++ by [`gui_layout_store.cpp`](../src/gui/gui_layout_store.cpp) via
+  `QSaveFile` atomic writes (`0600` on POSIX), `1 MiB` read cap, and strict field
+  clamping/sanitization. It stores window size/position/maximized/fullscreen state
+  (omitting client-side positioning on Wayland), `sidebarVisible`,
+  `sidebarPreferredWidth`, `lastMultiPanelSwarmMode`, and per-root swarm state (`mode`,
+  custom resized `layout` weights/ratio, `leadId`/`leadName`, `hiddenIds`/`hiddenNames`).
+  On startup [`Main.qml`](../src/gui/qml/Main.qml) restores window/sidebar geometry
+  immediately and hydrates swarm state once the workspace tree arrives — matching by
+  exact session UUID on live reconnect and remapping by `(workspaceName, rootName)` /
+  `(workspaceIndex, rootIndex)` and companion names after daemon restarts.
+
+Sources: [`layout.cpp`](../src/layout.cpp), [`mux.cpp`](../src/mux.cpp),
+[`gui_layout_store.hpp`](../src/gui/gui_layout_store.hpp),
+[`gui_layout_store.cpp`](../src/gui/gui_layout_store.cpp),
+[`bridge.hpp`](../src/gui/bridge.hpp), [`bridge.cpp`](../src/gui/bridge.cpp),
+[`main.cpp`](../src/gui/main.cpp), [`Main.qml`](../src/gui/qml/Main.qml),
+[validation](validation.md).

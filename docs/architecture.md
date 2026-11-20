@@ -121,15 +121,21 @@ Lifecycle mapping remains advisory: different agent versions, child agents and
 permission automation may produce different event order.
 
 Live persistence retains PTY and Ghostty owners in the daemon. It does not serialize
-arbitrary process memory or survive daemon death. Layout files contain a versioned
-window/workspace/session tree, working directories, companion parent relationships,
-split existence/visibility/axis/ratio, scratch existence, explicit startup commands,
-and workspace/session flags, tint, context and info. They do not store live statuses,
-Quick, overlays, scrollback, selected panes, font/theme preferences or local QML
-window/sidebar geometry. Writes use a private temporary file
+arbitrary process memory or survive daemon death. Daemon layout files (`<socket>.layout.json`,
+version 1) store the window/workspace/session tree, `selectedWindow`, per-window
+`selected` session ID and `ui` (`fontSize`, `theme`), working directories, companion
+parent relationships, split existence/visibility/axis/ratio, scratch existence, explicit
+startup commands, and workspace/session flags, tint, context and info. A companion local
+GUI layout store (`<socket>.gui-layout.json`, version 1, written atomically with
+`QSaveFile`) remembers window size/position/maximized/fullscreen state, sidebar visibility
+and width, last multi-panel swarm mode, and per-root swarm layout state (mode, custom
+resized panel weights, promoted lead panel, and hidden panels), matching by exact session
+ID on live GUI reconnect and remapping by workspace/session name and position across
+daemon restarts. Neither file stores live statuses, Quick, overlays, scrollback, or
+process memory. Daemon writes use a private temporary file
 and atomic replacement. Mode 1 recreates fresh shells; Mode 2 deliberately reexecutes
 saved startup commands. Both disk modes create new IDs/PIDs; stored session IDs
-only reconnect companion relationships. GUI reconnect is Mode 3 and preserves
+reconnect companion relationships and active selection. GUI reconnect is Mode 3 and preserves
 the original daemon-owned IDs/PIDs. The saved restore mode is used unless an
 explicit daemon option overrides it. Runtime and restore string validation still
 differ: an accepted NUL-containing name can make a saved layout unreadable on the
