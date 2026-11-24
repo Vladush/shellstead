@@ -50,19 +50,30 @@ int main() {
         }
     });
     workers.clear();
-    // Compare the optimized registry predicates with the original regex
-    // semantics, including every byte, embedded NULs and line terminators.
+    // Compare the optimized registry predicates with regex semantics across all
+    // non-NUL bytes and line terminators; single-line identifiers explicitly forbid NUL.
     for (const auto* pattern : {"^[^\\r\\n\\t]+$", "^(#[0-9a-fA-F]{6})?$", "^[0-9]+$"}) {
         const std::regex original(pattern);
         std::vector<std::string> values = {"", "123", "#aB09fF", "#123456\n", "λ😀", "999\n"};
-        for (int byte = 0; byte < 256; ++byte) {
+        for (int byte = 1; byte < 256; ++byte) {
             values.emplace_back(1, static_cast<char>(byte));
             values.push_back("before" + std::string(1, static_cast<char>(byte)) + "after");
         }
         for (const auto& value : values)
             if (shellstead::schema_pattern_matches(value, pattern) != std::regex_search(value, original)) ++failures;
+        if (shellstead::schema_pattern_matches(std::string(1, '\0'), pattern)) ++failures;
+        if (shellstead::schema_pattern_matches(std::string("before\0after", 12), pattern)) ++failures;
     }
     if (shellstead::schema_pattern_matches("text", "[")) ++failures;
+    if (shellstead::validate_request({{"cmd", "session.rename"}, {"target", "active"}, {"args", {{"name", std::string("a\0b", 3)}}}}).ok) ++failures;
+    if (shellstead::validate_request({{"cmd", "window.new"}, {"args", {{"name", std::string("w\0x", 3)}}}}).ok) ++failures;
+    bool depth_rejected = false;
+    try {
+        (void)shellstead::parse_json_bounded(std::string(66, '[') + std::string(66, ']'));
+    } catch (const std::exception&) {
+        depth_rejected = true;
+    }
+    if (!depth_rejected) ++failures;
     if (failures) { std::cerr << failures << " validation failures\n"; return 1; }
     std::cout << "PASS: concurrent cold validation, name/color rejection and pattern search semantics\n";
 }

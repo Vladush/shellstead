@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <istream>
 #include <limits>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -51,6 +52,34 @@ inline std::string fs_string(const std::filesystem::path& path) {
 }
 inline constexpr std::size_t request_limit = 1024UZ * 1024UZ;
 inline constexpr std::size_t response_limit = 64UZ * 1024UZ * 1024UZ;
+inline constexpr std::size_t max_persisted_string_length = 65536UZ;
+inline constexpr int max_json_depth = 64;
+
+[[nodiscard]] inline bool contains_nul(std::string_view text) noexcept {
+    return text.find('\0') != std::string_view::npos;
+}
+
+[[nodiscard]] inline Json parse_json_bounded(std::string_view input, int max_depth = max_json_depth) {
+    auto callback = [max_depth](int depth, Json::parse_event_t, Json&) -> bool {
+        if (depth > max_depth) throw std::runtime_error("JSON nesting depth exceeded");
+        return true;
+    };
+    return Json::parse(input.begin(), input.end(), callback);
+}
+
+[[nodiscard]] inline std::string read_bounded_stream(std::istream& in, std::size_t limit) {
+    std::string out;
+    std::array<char, 8192> chunk{};
+    while (in) {
+        in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        const auto count = static_cast<std::size_t>(in.gcount());
+        if (count > limit - out.size()) throw std::runtime_error("input exceeds maximum size");
+        out.append(chunk.data(), count);
+    }
+    if (!in.eof()) throw std::runtime_error("failed reading input stream");
+    return out;
+}
+
 inline Json success(Json result = Json::object()) { return {{"ok", true}, {"result", std::move(result)}}; }
 inline Json failure(std::string error) { return {{"ok", false}, {"error", std::move(error)}}; }
 std::string random_hex(std::size_t bytes);
