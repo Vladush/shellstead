@@ -345,6 +345,32 @@ void selection_and_ui_roundtrip() {
     }
     std::cout << "PASS: selected window/session and ui font/theme survive daemon restart\n";
 }
+
+void validation_and_restore_clear() {
+    TemporaryDirectory temporary;
+    auto options = options_for(temporary);
+    const auto layout_path = temporary.path / "layout.json";
+    shellstead::MuxState state(options);
+    state.start();
+    const auto sid = call(state, {{"cmd", "tree"}}).at("result").at("tree")
+        .at("workspaces").at(0).at("sessions").at(0).at("id").get<std::string>();
+    call(state, {{"cmd", "session.rename"}, {"target", sid}, {"args", {{"name", std::string("bad\0name", 8)}}}}, false);
+    call(state, {{"cmd", "window.new"}, {"args", {{"name", std::string("bad\0win", 7)}}}}, false);
+    call(state, {{"cmd", "session.info"}, {"target", sid}, {"args", {{"text", std::string("bad\0info", 8)}}}}, false);
+    call(state, {{"cmd", "session.new"}, {"args", {{"cwd", shellstead::fs_string(temporary.path) + std::string("\0bad", 4)}}}}, false);
+    call(state, {{"cmd", "restore.capture"}});
+    require(std::filesystem::is_regular_file(layout_path), "restore.capture did not write layout");
+    call(state, {{"cmd", "restore.clear"}});
+    require(!std::filesystem::exists(layout_path), "restore.clear did not remove layout");
+    call(state, {{"cmd", "session.rename"}, {"target", sid}, {"args", {{"name", "after-clear"}}}});
+    eventually([&] {
+        state.tick();
+        const auto status = persistence(state);
+        return !status.at("pending").get<bool>() && std::filesystem::is_regular_file(layout_path);
+    }, "layout persistence after restore.clear");
+    require(state.shutdown().at("error").get<std::string>().empty(), "shutdown after restore.clear");
+    std::cout << "PASS: D02 persisted NUL validation and restore.clear recovery verified\n";
+}
 }
 
 int main() {
@@ -354,6 +380,7 @@ int main() {
         initial_save_failure();
         restore_mode_roundtrip();
         selection_and_ui_roundtrip();
+        validation_and_restore_clear();
     } catch (const std::exception& error) {
         std::cerr << "mux restore test: " << error.what() << '\n';
         return EXIT_FAILURE;

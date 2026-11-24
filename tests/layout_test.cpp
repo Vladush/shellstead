@@ -95,6 +95,9 @@ void schema_tests(const std::filesystem::path& cwd) {
     for (const std::string& name : std::vector<std::string>{"", "line\nbreak", "line\rbreak", "tab\tbreak", std::string(257, 'x')})
         bad([&](auto& j) { sessions(j)[1]["name"] = name; }, "name must be nonempty, single-line");
     bad([](auto& j) { sessions(j)[1]["command"] = std::string("bad\0command", 11); }, "must not contain NUL bytes");
+    bad([](auto& j) { sessions(j)[1]["info"] = std::string(shellstead::max_persisted_string_length + 1, 'a'); }, "exceeds maximum length");
+    bad([](auto& j) { j["windows"][0]["workspaces"][0]["tint"] = "not-a-color"; }, "must be a #RRGGBB hex color");
+    bad([](auto& j) { sessions(j)[1]["tint"] = "#12345z"; }, "must be a #RRGGBB hex color");
     for (auto ratio : {Json("0.5"), Json(nullptr), Json(false), Json(.049), Json(.951),
                        Json(std::numeric_limits<double>::infinity()), Json(std::numeric_limits<double>::quiet_NaN())})
         bad([&](auto& j) { sessions(j)[1]["ratio"] = ratio; }, ".ratio must be");

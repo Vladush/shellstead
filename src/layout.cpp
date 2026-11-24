@@ -1,4 +1,5 @@
 #include "shellstead/layout.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <fstream>
@@ -32,8 +33,19 @@ std::string string_field(const Json& value, const char* key, const std::string& 
     }
     if (!found->is_string()) invalid(path + "." + key, "must be a string");
     auto result = found->get<std::string>();
-    if (result.find('\0') != std::string::npos) invalid(path + "." + key, "must not contain NUL bytes");
+    if (contains_nul(result)) invalid(path + "." + key, "must not contain NUL bytes");
+    if (result.size() > max_persisted_string_length) invalid(path + "." + key, "exceeds maximum length");
     return result;
+}
+void hex_color_field(const Json& value, const char* key, const std::string& path) {
+    const auto color = string_field(value, key, path);
+    if (color.empty()) return;
+    if (color.size() != 7 || color.front() != '#' ||
+        !std::all_of(std::next(color.begin()), color.end(), [](unsigned char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        })) {
+        invalid(path + "." + key, "must be a #RRGGBB hex color");
+    }
 }
 void name_field(const Json& value, const std::string& path, bool required = false) {
     auto name = string_field(value, "name", path, required);
@@ -98,7 +110,8 @@ void validate_layout(const Json& layout) {
             const auto space_path = index_path(win_path + ".workspaces", si);
             object(space, space_path); name_field(space, space_path, true);
             for (const char* key : {"flagged", "collapsed"}) bool_field(space, key, space_path);
-            for (const char* key : {"tint", "context", "info"}) string_field(space, key, space_path);
+            hex_color_field(space, "tint", space_path);
+            for (const char* key : {"context", "info"}) string_field(space, key, space_path);
             const auto& sessions = array_field(space, "sessions", space_path);
             if (sessions.size() > 128 - session_count) invalid(space_path + ".sessions", "exceeds the total limit of 128 sessions");
             session_count += sessions.size();
@@ -118,7 +131,8 @@ void validate_layout(const Json& layout) {
                     if (cwd.empty() || !std::filesystem::is_directory(fs_path(cwd), ec))
                         invalid(path + ".cwd", "must name an existing directory" + (ec ? ": " + ec.message() : ""));
                 }
-                for (const char* key : {"command", "splitCommand", "scratchCommand", "tint", "context", "info"}) string_field(session, key, path);
+                for (const char* key : {"command", "splitCommand", "scratchCommand", "context", "info"}) string_field(session, key, path);
+                hex_color_field(session, "tint", path);
                 for (const char* key : {"split", "splitVisible", "scratch", "flagged"}) bool_field(session, key, path);
                 if (session.contains("axis")) {
                     auto axis = string_field(session, "axis", path);
