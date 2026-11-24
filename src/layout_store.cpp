@@ -50,7 +50,9 @@ struct LayoutStore::Impl {
     Impl(std::string value, Options config) : path(std::move(value)), options(std::move(config)) {
         if (!options.writer) options.writer = write_private_file;
         if (!options.remover) options.remover = [](const std::string& file) {
-            std::filesystem::remove(fs_path(file));
+            std::error_code ec;
+            std::filesystem::remove(fs_path(file), ec);
+            if (ec) throw std::runtime_error("cannot remove layout file: " + ec.message());
         };
         options.retry_initial = std::max(options.retry_initial, std::chrono::milliseconds(1));
         options.retry_max = std::max(options.retry_max, options.retry_initial);

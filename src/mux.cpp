@@ -34,8 +34,13 @@ std::uint64_t parse_sequence(std::string_view s) {
 }
 std::string plain_name(const Json& args, const char* key, const std::string& fallback) {
     auto value = args.value(key, fallback);
-    if (value.empty() || value.size() > 256 || value.find_first_of("\r\n\t") != std::string::npos)
+    if (value.empty() || value.size() > 256 || contains_nul(value) || value.find_first_of("\r\n\t") != std::string::npos)
         throw std::runtime_error(std::string(key) + " must be nonempty, single-line text (max 256 bytes)");
+    return value;
+}
+std::string persisted_text(std::string value, std::string_view field) {
+    if (contains_nul(value)) throw std::runtime_error(std::string(field) + " must not contain NUL bytes");
+    if (value.size() > max_persisted_string_length) throw std::runtime_error(std::string(field) + " exceeds maximum length");
     return value;
 }
 }
@@ -391,7 +396,12 @@ struct MuxState::Impl {
     }
     std::shared_ptr<Pane> spawn_pane(const std::string& sid, const std::string& role, const std::string& cwd,
             const std::string& command, bool light, std::vector<std::shared_future<void>>& staged) {
-        if (!std::filesystem::is_directory(fs_path(cwd))) throw std::runtime_error("working directory does not exist");
+        if (contains_nul(cwd)) throw std::runtime_error("working directory must not contain NUL bytes");
+        if (cwd.size() > max_persisted_string_length) throw std::runtime_error("working directory exceeds maximum length");
+        if (contains_nul(command) || command.size() > max_persisted_string_length)
+            throw std::runtime_error("command must not contain NUL bytes or exceed maximum length");
+        std::error_code ec;
+        if (!std::filesystem::is_directory(fs_path(cwd), ec)) throw std::runtime_error("working directory does not exist");
         auto permit = retirement.reserve();
         auto owned = std::make_shared<Pane>();
         auto pane = std::shared_ptr<Pane>(owned.get(), [this, owned, permit](Pane*) mutable {
@@ -452,6 +462,10 @@ struct MuxState::Impl {
         for (auto& launch : launches) {
             launch["name"] = plain_name(launch, "name", "shell");
             if (!launch.contains("cwd")) launch["cwd"] = options.cwd;
+            launch["cwd"] = persisted_text(launch.at("cwd").get<std::string>(), "cwd");
+            for (const char* key : {"command", "splitCommand", "scratchCommand", "context", "info"}) {
+                if (launch.contains(key)) launch[key] = persisted_text(launch.at(key).get<std::string>(), key);
+            }
             if (!launch.contains("id")) launch["id"] = uuid();
         }
         auto creation = std::make_shared<Creation>();
@@ -596,8 +610,9 @@ struct MuxState::Impl {
                             {"theme", {{"type", "string"}, {"enum", {"dark", "light"}}}}}}};
                         if (!schema_matches(prep.config, schema)) throw std::runtime_error("invalid UI configuration");
                     } else {
-                        auto absolute = std::filesystem::absolute(path);
-                        if (!std::filesystem::is_regular_file(absolute)) throw std::runtime_error("image file not found");
+                        std::error_code ec;
+                        auto absolute = std::filesystem::absolute(path, ec);
+                        if (ec || !std::filesystem::is_regular_file(absolute, ec)) throw std::runtime_error("image file not found");
                         prep.verified_image_path = fs_string(absolute);
                     }
                     ControlReply reply{Json{}};
@@ -728,6 +743,7 @@ struct MuxState::Impl {
     void complete_job(const std::shared_ptr<Job>& j) {
         if (j->done) return;
         j->done = true; j->finishing = false; j->result = std::move(j->pending_result);
+        j->content.clear(); j->content.shrink_to_fit(); j->args = Json{};
         j->promise.set_value(job_response(j)); completed.push_back(j->id); changed();
         while (completed.size() > 64) { jobs.erase(completed.front()); completed.pop_front(); }
     }
@@ -966,16 +982,18 @@ struct MuxState::Impl {
         // stay local until every spawn succeeds; unwinding cannot save them.
         Json saved;
         auto mode = options.restore_mode;
-        if (!options.layout_file.empty() && std::filesystem::exists(fs_path(options.layout_file))) {
+        std::error_code ec;
+        if (!options.layout_file.empty() && std::filesystem::exists(fs_path(options.layout_file), ec)) {
             saved = read_layout(fs_path(options.layout_file));
             if (!options.restore_mode_explicit) mode = saved.value("restoreMode", mode);
         }
+        if (ec) throw std::runtime_error("cannot inspect layout file: " + ec.message());
         if (mode != "layout" && mode != "commands") throw std::runtime_error("invalid restore mode");
         bool needs_default_cwd = saved.is_null() || saved.at("windows").empty();
         if (!saved.is_null()) for (const auto& win : saved.at("windows"))
             for (const auto& ws : win.at("workspaces")) for (const auto& s : ws.at("sessions"))
                 needs_default_cwd = needs_default_cwd || !s.contains("cwd");
-        if (needs_default_cwd && !std::filesystem::is_directory(fs_path(options.cwd)))
+        if (needs_default_cwd && (contains_nul(options.cwd) || !std::filesystem::is_directory(fs_path(options.cwd), ec)))
             throw std::runtime_error("default working directory does not exist");
         std::vector<Window> candidate;
         if (!saved.is_null()) for (const auto& saved_w : saved.at("windows")) {
@@ -1056,16 +1074,19 @@ struct MuxState::Impl {
     }
     Json shutdown() {
         std::vector<std::function<void()>> cancellations;
+        std::map<std::string, std::shared_ptr<Waiter>> pending_waiters;
         {
             std::scoped_lock lock(mutex);
             if (initialized) save_layout();
             stopping = true;
             for (const auto& [id, creation] : creations) creation->cancelled = true;
             cancellations = cancel_pending_requests();
+            pending_waiters.swap(waiters);
             std::vector<std::shared_ptr<Job>> file_jobs;
             for (auto& [id, job] : jobs) if (!job->done && (job->opening_file || job->read_ticket || !job->file.empty())) file_jobs.push_back(job);
             for (auto& job : file_jobs) finish(job, {{"result", "cancelled"}, {"reason", "daemon-stopped"}});
         }
+        for (auto& [id, waiter] : pending_waiters) waiter->promise.set_value(failure("daemon stopped"));
         for (auto& cancel : cancellations) cancel();
         // No model lock across filesystem work or the worker join. The worker
         // attempts pending data once, including an immediate final retry.
@@ -1158,8 +1179,10 @@ struct MuxState::Impl {
         if (cmd == "restore.capture" || cmd == "restore.clear") {
             if (options.layout_file.empty()) return failure("layout persistence is not configured");
             auto snapshot = layout_snapshot();
-            auto completion = cmd == "restore.capture" ? layout_store.submit(snapshot) : layout_store.clear();
-            last_layout = std::move(snapshot); layout_dirty = false;
+            const bool is_capture = cmd == "restore.capture";
+            auto completion = is_capture ? layout_store.submit(snapshot) : layout_store.clear();
+            last_layout = is_capture ? std::move(snapshot) : Json{};
+            layout_dirty = false;
             return ControlReply(std::move(completion), {});
         }
         if (cmd == "theme.list") return success({{"themes", Json::array({"dark", "light"})}});
@@ -1245,6 +1268,7 @@ struct MuxState::Impl {
         if (!prep.complete && (cmd == "config.reload" || (cmd == "session.overlay.open" && args.contains("image"))))
             return preprocess_file(w, cmd, request, args, target);
         if (cmd == "shellstead.attach") {
+            if (clients.size() >= 128) return failure("too many attached clients");
             const auto id = uuid();
             clients[id] = {w.id, args.value("platform", ""), args.value("webengine", false)};
             return success({{"client", id}, {"window", w.id}, {"protocol", 1}});
@@ -1449,7 +1473,7 @@ struct MuxState::Impl {
             return success({{"id", closed_id}});
         }
         if (cmd == "window.new") {
-            return launch_sessions(nullptr, nullptr, Json::array({Json::object()}), true, false, {}, args.value("name", "shellstead"));
+            return launch_sessions(nullptr, nullptr, Json::array({Json::object()}), true, false, {}, plain_name(args, "name", "shellstead"));
         }
         if (cmd == "workspace.list") {
             Json list = Json::array();
@@ -1523,8 +1547,8 @@ struct MuxState::Impl {
             auto& ws = workspace(w, target);
             if (cmd == "workspace.flag") ws.flagged = args.at("value");
             if (cmd == "workspace.tint") ws.tint = args.value("color", "");
-            if (cmd == "workspace.context") ws.context = args.at("text");
-            if (cmd == "workspace.info") ws.info = args.at("text");
+            if (cmd == "workspace.context") ws.context = persisted_text(args.at("text").get<std::string>(), "context");
+            if (cmd == "workspace.info") ws.info = persisted_text(args.at("text").get<std::string>(), "info");
             if (cmd == "workspace.collapse" || cmd == "workspace.expand") ws.collapsed = cmd == "workspace.collapse";
             if (cmd == "workspace.filter") ws.filter = args.at("query");
             if (cmd == "workspace.filter") changed(); else persisted_changed();
@@ -1703,8 +1727,10 @@ struct MuxState::Impl {
             for (auto& item : moving) { to.sessions.push_back(item);
                 for (auto& [id, job] : jobs) if (job->session == item->id) job->window = destination.id; }
             std::erase_if(from->sessions, [&](const auto& item) { return item == s || item->parent == s->id; });
-            if (&w != &destination && std::any_of(moving.begin(), moving.end(), [&](const auto& item) { return item->id == w.selected; })) {
-                w.selected.clear(); for (auto& ws : w.workspaces) if (!ws.sessions.empty()) { select(w, ws.sessions.front(), false); break; }
+            const bool moved_selected = std::any_of(moving.begin(), moving.end(), [&](const auto& item) { return item->id == w.selected; });
+            if (moved_selected) {
+                if (&w == &destination) w.active_workspace = to.id;
+                else { w.selected.clear(); for (auto& ws : w.workspaces) if (!ws.sessions.empty()) { select(w, ws.sessions.front(), false); break; } }
             }
             persisted_changed(); return success({{"id", s->id}, {"workspace", to.id}, {"window", destination.id}});
         }
@@ -1733,8 +1759,8 @@ struct MuxState::Impl {
         if (cmd == "session.flag" || cmd == "session.tint" || cmd == "session.context" || cmd == "session.info") {
             if (cmd == "session.flag") s->flagged = args.at("value");
             if (cmd == "session.tint") s->tint = args.at("color");
-            if (cmd == "session.context") s->context = args.at("text");
-            if (cmd == "session.info") s->info = args.at("text");
+            if (cmd == "session.context") s->context = persisted_text(args.at("text").get<std::string>(), "context");
+            if (cmd == "session.info") s->info = persisted_text(args.at("text").get<std::string>(), "info");
             persisted_changed(); return success({{"id", s->id}});
         }
         if (cmd.starts_with("session.hud.")) {
@@ -1831,7 +1857,7 @@ struct MuxState::Impl {
             creation->window = w.id;
             creation->generation = w.creation_generation;
             creation->light = w.ui.at("theme") == "light";
-            const auto command = args.value("command", std::string{});
+            const auto command = persisted_text(args.value("command", std::string{}), "command");
             return submit_pane_creation(std::move(creation), s->id, "scratch", s->cwd, command,
                 [this](Window&, const std::shared_ptr<Session>& dest_s, const std::shared_ptr<Pane>& p, const Creation&) -> PaneCommitResult {
                     auto old_scratch = dest_s->scratch;

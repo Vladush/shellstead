@@ -46,21 +46,32 @@ int main(int argc, char** argv) {
                     {"deferredLimit", server_options.max_deferred_requests}};
             return reply;
         });
-        server.start();
-        if (tcp_only) options.child_endpoint = "tcp://127.0.0.1:" + std::to_string(server.tcp_port());
-        state = std::make_unique<shellstead::MuxState>(options); state->start(); ready = true;
         std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
 #ifndef _WIN32
         std::signal(SIGHUP, SIG_IGN);
+        std::signal(SIGPIPE, SIG_IGN);
 #endif
+        server.start();
+        if (tcp_only) options.child_endpoint = "tcp://127.0.0.1:" + std::to_string(server.tcp_port());
+        state = std::make_unique<shellstead::MuxState>(options); state->start(); ready = true;
         shellstead::Json info = {{"ready", true}, {"socket", options.child_endpoint}, {"tcp_port", server.tcp_port()}, {"protocol", 1}};
         if (!ready_file.empty()) shellstead::write_private_file(ready_file, info.dump() + "\n");
         std::cout << info.dump() << '\n' << std::flush;
-        while (!interrupted && !state->should_stop()) { state->tick(); std::this_thread::sleep_for(std::chrono::milliseconds(20)); }
+        int exit_code = 0;
+        while (!interrupted && !state->should_stop()) {
+            try {
+                state->tick();
+            } catch (const std::exception& error) {
+                std::cerr << "shellstead-muxd: tick failed: " << error.what() << '\n';
+                exit_code = 1;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
         server.stop();
         const auto persistence = state->shutdown();
         if (!persistence.value("error", std::string{}).empty())
             std::cerr << "shellstead-muxd: final layout persistence failed: " << persistence.at("error").get<std::string>() << '\n';
-        state.reset(); return 0;
+        state.reset(); return exit_code;
     } catch (const std::exception& error) { std::cerr << "shellstead-muxd: " << error.what() << '\n'; return 1; }
 }
