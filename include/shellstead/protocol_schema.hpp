@@ -18,7 +18,7 @@ struct ValidationResult {
 // The registry uses a deliberately small, recursively checked JSON Schema subset.
 inline bool schema_pattern_matches(std::string_view text, std::string_view pattern) {
     if (pattern == "^[^\\r\\n\\t]+$") {
-        return !text.empty() && text.find_first_of("\r\n\t") == std::string_view::npos;
+        return !text.empty() && !contains_nul(text) && text.find_first_of("\r\n\t") == std::string_view::npos;
     }
     if (pattern == "^(#[0-9a-fA-F]{6})?$") {
         if (text.empty()) return true;
@@ -64,13 +64,14 @@ inline bool schema_pattern_matches(std::string_view text, std::string_view patte
     }
 }
 
-inline bool schema_matches(const Json& value, const Json& schema) {
+inline bool schema_matches(const Json& value, const Json& schema, int depth = 0) {
+    if (depth > max_json_depth) return false;
     if (schema.is_boolean()) return schema.get<bool>();
-    if (schema.contains("not") && schema_matches(value, schema.at("not"))) return false;
-    if (schema.contains("allOf")) for (const auto& branch : schema.at("allOf")) if (!schema_matches(value, branch)) return false;
+    if (schema.contains("not") && schema_matches(value, schema.at("not"), depth + 1)) return false;
+    if (schema.contains("allOf")) for (const auto& branch : schema.at("allOf")) if (!schema_matches(value, branch, depth + 1)) return false;
     for (const auto* keyword : {"anyOf", "oneOf"}) if (schema.contains(keyword)) {
         int matches = 0;
-        for (const auto& branch : schema.at(keyword)) matches += schema_matches(value, branch);
+        for (const auto& branch : schema.at(keyword)) matches += schema_matches(value, branch, depth + 1);
         if (std::string_view(keyword) == "oneOf" ? matches != 1 : matches == 0) return false;
     }
     auto matches_type = [&](const std::string& type) {
@@ -103,7 +104,7 @@ inline bool schema_matches(const Json& value, const Json& schema) {
     if (value.is_array()) {
         if (schema.contains("minItems") && value.size() < schema["minItems"].get<std::size_t>()) return false;
         if (schema.contains("maxItems") && value.size() > schema["maxItems"].get<std::size_t>()) return false;
-        for (const auto& item : value) if (schema.contains("items") && !schema_matches(item, schema["items"])) return false;
+        for (const auto& item : value) if (schema.contains("items") && !schema_matches(item, schema["items"], depth + 1)) return false;
     }
     if (value.is_object()) {
         if (schema.contains("dependentRequired")) for (auto it = schema.at("dependentRequired").begin(); it != schema.at("dependentRequired").end(); ++it)
@@ -113,10 +114,10 @@ inline bool schema_matches(const Json& value, const Json& schema) {
         const auto properties = schema.value("properties", Json::object());
         for (auto it = value.begin(); it != value.end(); ++it) {
             if (properties.contains(it.key())) {
-                if (!schema_matches(it.value(), properties[it.key()])) return false;
+                if (!schema_matches(it.value(), properties.at(it.key()), depth + 1)) return false;
             } else if (schema.contains("additionalProperties")) {
                 const auto& additional = schema["additionalProperties"];
-                if (additional == false || (additional.is_object() && !schema_matches(it.value(), additional))) return false;
+                if (additional == false || (additional.is_object() && !schema_matches(it.value(), additional, depth + 1))) return false;
             }
         }
     }
