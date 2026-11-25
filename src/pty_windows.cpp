@@ -52,6 +52,8 @@ public:
         const COORD size{static_cast<SHORT>(opts.cols), static_cast<SHORT>(opts.rows)};
         auto hr = CreatePseudoConsole(size, input.conpty.get(), output_pipe.conpty.get(), 0, &pc_);
         if (FAILED(hr)) throw std::runtime_error("CreatePseudoConsole failed: " + std::to_string(hr));
+        input.conpty.reset();
+        output_pipe.conpty.reset();
         in_ = std::move(input.host); out_ = std::move(output_pipe.host);
         stop_read_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         stop_write_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -77,14 +79,24 @@ public:
             std::wstring command;
             for (const auto& arg : opts.argv) { if (!command.empty()) command += L' '; command += win::quote_argument(win::wide(arg)); }
             std::map<std::wstring, std::wstring, CaseInsensitive> env;
-            auto block = GetEnvironmentStringsW();
-            if (!block) throw win::error("GetEnvironmentStrings");
-            for (const wchar_t* p = block; *p; p += std::wcslen(p) + 1) { // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+            struct EnvBlockGuard {
+                LPWCH block = nullptr;
+                explicit EnvBlockGuard(LPWCH value) noexcept : block(value) {}
+                ~EnvBlockGuard() { if (block) FreeEnvironmentStringsW(block); }
+                EnvBlockGuard(const EnvBlockGuard&) = delete;
+                EnvBlockGuard& operator=(const EnvBlockGuard&) = delete;
+                EnvBlockGuard(EnvBlockGuard&&) = delete;
+                EnvBlockGuard& operator=(EnvBlockGuard&&) = delete;
+            } env_block{GetEnvironmentStringsW()};
+            if (!env_block.block) throw win::error("GetEnvironmentStrings");
+            for (const wchar_t* p = env_block.block; *p; p += std::wcslen(p) + 1) { // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
                 std::wstring entry(p); auto eq = entry.find(L'=', entry.front() == L'=' ? 1 : 0);
                 if (eq != std::wstring::npos) env[entry.substr(0, eq)] = entry.substr(eq + 1);
             }
-            FreeEnvironmentStringsW(block);
-            for (const auto& [key, value] : opts.environment) env[win::wide(key)] = win::wide(value);
+            for (const auto& [key, value] : opts.environment) {
+                if (contains_nul(key) || contains_nul(value)) throw std::runtime_error("environment entry must not contain NUL bytes");
+                env[win::wide(key)] = win::wide(value);
+            }
             std::vector<wchar_t> environment;
             for (const auto& [key, value] : env) {
                 auto entry = key + L"=" + value;
@@ -101,7 +113,7 @@ public:
             PROCESS_INFORMATION process{};
             if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
                     EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
-                    environment.data(), directory.c_str(), &startup.StartupInfo, &process)) throw win::error("CreateProcessW");
+                    environment.data(), directory.empty() ? nullptr : directory.c_str(), &startup.StartupInfo, &process)) throw win::error("CreateProcessW");
             process_.reset(process.hProcess); win::Handle main_thread(process.hThread);
             if (!AssignProcessToJobObject(job_.get(), process_.get())) {
                 TerminateProcess(process_.get(), 1); throw win::error("AssignProcessToJobObject");
@@ -137,24 +149,40 @@ public:
             // input.conpty/output_pipe.conpty are now released; ConPTY holds its own references.
         } catch (...) { stop(); throw; }
     }
-    bool write(std::string_view bytes) override {
+    PtyWriteResult write(std::string_view bytes) override {
         win::Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-        if (!event) return false;
+        if (!event) return {PtyWriteStatus::Closed, 0};
+        std::size_t total = 0;
         while (!bytes.empty()) {
-            if (WaitForSingleObject(stop_write_.get(), 0) == WAIT_OBJECT_0) return false;
+            if (WaitForSingleObject(stop_write_.get(), 0) == WAIT_OBJECT_0) return {PtyWriteStatus::Cancelled, total};
             ResetEvent(event.get()); OVERLAPPED ov{}; ov.hEvent = event.get(); DWORD n = 0;
             BOOL ok = WriteFile(in_.get(), bytes.data(), static_cast<DWORD>(std::min<std::size_t>(bytes.size(), 65536)), &n, &ov);
             if (!ok && GetLastError() == ERROR_IO_PENDING) {
                 std::array<HANDLE, 2> handles{stop_write_.get(), event.get()};
-                if (WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, 5000) != WAIT_OBJECT_0 + 1) {
-                    CancelIoEx(in_.get(), &ov); GetOverlappedResult(in_.get(), &ov, &n, TRUE); return false;
+                const DWORD waited = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, 5000);
+                if (waited == WAIT_OBJECT_0) {
+                    CancelIoEx(in_.get(), &ov); GetOverlappedResult(in_.get(), &ov, &n, TRUE);
+                    return {PtyWriteStatus::Cancelled, total};
+                }
+                if (waited == WAIT_TIMEOUT) {
+                    CancelIoEx(in_.get(), &ov);
+                    if (GetOverlappedResult(in_.get(), &ov, &n, TRUE) && n > 0) {
+                        total += n;
+                        bytes.remove_prefix(n);
+                    }
+                    return {PtyWriteStatus::TimedOut, total};
+                }
+                if (waited != WAIT_OBJECT_0 + 1) {
+                    CancelIoEx(in_.get(), &ov); GetOverlappedResult(in_.get(), &ov, &n, TRUE);
+                    return {PtyWriteStatus::Closed, total};
                 }
                 ok = GetOverlappedResult(in_.get(), &ov, &n, FALSE);
             }
-            if (!ok || n == 0) return false;
+            if (!ok || n == 0) return {PtyWriteStatus::Closed, total};
+            total += n;
             bytes.remove_prefix(n);
         }
-        return true;
+        return {PtyWriteStatus::Ok, total};
     }
     void resize(std::uint16_t cols, std::uint16_t rows) override {
         if (FAILED(ResizePseudoConsole(pc_, {static_cast<SHORT>(cols), static_cast<SHORT>(rows)})))

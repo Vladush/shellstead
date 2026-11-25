@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -51,11 +52,11 @@ std::map<std::string, std::string> inherited_environment() {
     return env;
 }
 void set_cloexec(int fd) {
-    ::fcntl(fd, F_SETFD, FD_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) throw os_error("fcntl(F_SETFD)"); // NOLINT(cppcoreguidelines-pro-type-vararg)
 }
 void set_nonblocking_fd(int fd) {
     const int flags = ::fcntl(fd, F_GETFL); // NOLINT(cppcoreguidelines-pro-type-vararg)
-    ::fcntl(fd, F_SETFL, flags | O_NONBLOCK); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) throw os_error("fcntl(F_SETFL)"); // NOLINT(cppcoreguidelines-pro-type-vararg)
 }
 
 // Keep the direct child waitable until teardown, pinning this session ID. Children
@@ -66,7 +67,7 @@ struct OwnedProcess { pid_t pid; std::uint64_t birth; };
 bool process_identity(pid_t pid, pid_t sid, std::uint64_t& birth) {
     std::ifstream input("/proc/" + std::to_string(pid) + "/stat");
     std::string line; if (!std::getline(input, line)) return false;
-    auto end = line.rfind(')'); if (end == std::string::npos) return false;
+    auto end = line.rfind(')'); if (end == std::string::npos || end + 2 >= line.size()) return false;
     std::istringstream fields(line.substr(end + 2));
     char state = '\0'; pid_t parent = 0, group = 0, session = 0;
     if (!(fields >> state >> parent >> group >> session) || session != sid || state == 'Z' || state == 'X') return false;
@@ -159,7 +160,8 @@ public:
                 if (dir.empty()) dir = options.cwd;
                 else if (dir[0] != '/') dir = options.cwd + "/" + dir;
                 auto candidate = dir + "/" + executable;
-                if (::access(candidate.c_str(), X_OK) == 0) { executable = candidate; found = true; break; }
+                struct stat st{};
+                if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(candidate.c_str(), X_OK) == 0) { executable = candidate; found = true; break; }
                 begin = end + 1;
             }
             if (!found) throw std::runtime_error("executable not found: " + executable);
@@ -189,21 +191,30 @@ public:
         auto child = ::forkpty(&fd_, nullptr, nullptr, &size);
         if (child == 0) {
             ::close(read_err.get());
+            bool closed_range = false;
 #if defined(__linux__) && defined(CLOSE_RANGE_CLOEXEC)
             // Mark any inherited third-party descriptors close-on-exec without touching write_err before execve.
-            (void)::close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);
+            closed_range = (::close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) == 0);
 #endif
+            if (!closed_range) {
+                long limit = ::sysconf(_SC_OPEN_MAX);
+                if (limit < 0 || limit > 65536) limit = 65536;
+                for (int fd = 3; fd < static_cast<int>(limit); ++fd) {
+                    if (fd != write_err.get()) (void)::fcntl(fd, F_SETFD, FD_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
+                }
+            }
             sigset_t mask; ::sigemptyset(&mask); ::sigprocmask(SIG_SETMASK, &mask, nullptr);
             struct sigaction action{}; action.sa_handler = SIG_DFL; ::sigemptyset(&action.sa_mask);
-            for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGCHLD}) ::sigaction(sig, &action, nullptr);
+            for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGCHLD, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU}) ::sigaction(sig, &action, nullptr);
             if (::chdir(cwd) == 0) ::execve(exe, argv.data(), envp.data());
             int saved = errno;
             // <= PIPE_BUF, so the error fits in one atomic write.
             while (::write(write_err.get(), &saved, sizeof(saved)) < 0 && errno == EINTR) {}
             ::_exit(127);
         }
+        const int fork_errno = errno;
         write_err.reset();
-        if (child < 0) throw os_error("forkpty");
+        if (child < 0) { errno = fork_errno; throw os_error("forkpty"); }
         set_cloexec(fd_);
         set_nonblocking_fd(fd_);
         fork_lock.unlock();
@@ -213,6 +224,7 @@ public:
             n = ::read(read_err.get(), &child_error, sizeof(child_error));
             if (n >= 0 || errno != EINTR) break;
         }
+        if (n < 0) child_error = errno;
         read_err.reset();
         if (n != 0) {
             ::close(fd_); fd_ = -1;
@@ -252,23 +264,32 @@ public:
             }
         });
     }
-    bool write(std::string_view bytes) override {
+    PtyWriteResult write(std::string_view bytes) override {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        std::size_t total = 0;
         while (!bytes.empty() && !input_cancelled_) {
             const auto n = ::write(fd_, bytes.data(), bytes.size());
-            if (n > 0) { bytes.remove_prefix(static_cast<std::size_t>(n)); continue; }
+            if (n > 0) {
+                const auto wrote = static_cast<std::size_t>(n);
+                total += wrote;
+                bytes.remove_prefix(wrote);
+                continue;
+            }
             if (n < 0 && errno == EINTR) continue;
-            if (n < 0 && errno == EAGAIN) {
-                if (std::chrono::steady_clock::now() > deadline) return false;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                if (std::chrono::steady_clock::now() > deadline) return {PtyWriteStatus::TimedOut, total};
                 pollfd p{fd_, POLLOUT, 0}; ::poll(&p, 1, 50); continue;
             }
-            return false;
+            return {PtyWriteStatus::Closed, total};
         }
-        return bytes.empty();
+        if (bytes.empty()) return {PtyWriteStatus::Ok, total};
+        return {PtyWriteStatus::Cancelled, total};
     }
     void resize(std::uint16_t cols, std::uint16_t rows) override {
         winsize size{rows, cols, 0, 0};
-        if (::ioctl(fd_, TIOCSWINSZ, &size) < 0) throw os_error("TIOCSWINSZ"); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        while (::ioctl(fd_, TIOCSWINSZ, &size) < 0) { // NOLINT(cppcoreguidelines-pro-type-vararg)
+            if (errno != EINTR) throw os_error("TIOCSWINSZ");
+        }
     }
     void cancel_io() noexcept override { input_cancelled_ = true; }
     void stop() noexcept override {

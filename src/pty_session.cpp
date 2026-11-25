@@ -27,9 +27,12 @@ PtySession::PtySession(std::unique_ptr<IPtyProcess> process) : process_(std::mov
         check(ghostty_terminal_set(vt_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines), "scrollback lines");
         check(ghostty_terminal_set(vt_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes), "scrollback bytes");
         check(ghostty_terminal_set(vt_, GHOSTTY_TERMINAL_OPT_USERDATA, this), "userdata");
-        auto reply = +[](GhosttyTerminal, void* context, const std::uint8_t* data, std::size_t length) {
+        auto reply = +[](GhosttyTerminal, void* context, const std::uint8_t* data, std::size_t length) noexcept {
             // Never block the output reader or reenter the VT engine from this callback.
-            static_cast<PtySession*>(context)->write_input({as_chars(data), length});
+            if (!context || (!data && length != 0)) return;
+            try {
+                static_cast<PtySession*>(context)->write_input({as_chars(data), length});
+            } catch (...) {}
         };
         check(ghostty_terminal_set(vt_, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(reply)), "PTY callback"); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     } catch (...) { if (render_) ghostty_render_state_free(render_); ghostty_terminal_free(vt_); vt_ = nullptr; throw; }
@@ -41,8 +44,9 @@ void PtySession::spawn(const SpawnOptions& options, IPtyProcess::Exit on_exit) {
     spawned_ = true;
     running_ = true;
     try {
-        if (!options.cols || !options.rows || options.cols > 32767 || options.rows > 32767)
-            throw std::runtime_error("terminal dimensions must be 1..32767");
+        if (!options.cols || !options.rows || options.cols > 32767 || options.rows > 32767 ||
+            static_cast<std::size_t>(options.cols) * static_cast<std::size_t>(options.rows) > 1'000'000UZ)
+            throw std::runtime_error("terminal dimensions must be 1..32767 (max 1,000,000 cells)");
         {
             std::scoped_lock lock(vt_mutex_);
             cols_ = options.cols; rows_ = options.rows;
@@ -60,14 +64,24 @@ void PtySession::spawn(const SpawnOptions& options, IPtyProcess::Exit on_exit) {
                 if (!running_) return;
                 auto data = std::move(queue_.front()); queue_.pop_front(); queued_bytes_ -= data.size();
                 lock.unlock();
-                if (!process_->write(data)) { std::scoped_lock guard(queue_mutex_); running_ = false; return; }
+                std::size_t offset = 0;
+                while (offset < data.size() && running_) {
+                    const auto result = process_->write(std::string_view(data).substr(offset));
+                    offset += result.written;
+                    if (result.status == PtyWriteStatus::Ok) break;
+                    if (result.status == PtyWriteStatus::TimedOut) continue;
+                    std::scoped_lock guard(queue_mutex_);
+                    running_ = false;
+                    return;
+                }
             }
         });
     } catch (...) { { std::scoped_lock guard(queue_mutex_); running_ = false; } process_->cancel_io(); process_->stop(); throw; }
 }
 bool PtySession::write_input(std::string_view bytes) {
+    constexpr std::size_t max_queued = 4UZ * 1024UZ * 1024UZ;
     std::scoped_lock lock(queue_mutex_);
-    if (!running_ || queued_bytes_ + bytes.size() > 4UZ * 1024UZ * 1024UZ) return false;
+    if (!running_ || bytes.size() > max_queued || queued_bytes_ > max_queued - bytes.size()) return false;
     queue_.emplace_back(bytes); queued_bytes_ += bytes.size(); queue_cv_.notify_one(); return true;
 }
 std::string PtySession::dump_text(bool all) const {
@@ -103,16 +117,18 @@ std::string PtySession::dump_text(bool all) const {
     text.resize(length); return text;
 }
 void PtySession::resize(std::uint16_t cols, std::uint16_t rows) {
-    if (!cols || !rows || cols > 32767 || rows > 32767) throw std::runtime_error("terminal dimensions must be 1..32767");
+    if (!cols || !rows || cols > 32767 || rows > 32767 ||
+        static_cast<std::size_t>(cols) * static_cast<std::size_t>(rows) > 1'000'000UZ)
+        throw std::runtime_error("terminal dimensions must be 1..32767 (max 1,000,000 cells)");
     std::scoped_lock lifecycle(lifecycle_mutex_);
     if (!running_) return;
+    // Resize the OS backend first and drain must remain unlocked from vt_mutex_.
+    process_->resize(cols, rows);
     {
         std::scoped_lock lock(vt_mutex_);
         check(ghostty_terminal_resize(vt_, cols, rows, 0, 0), "VT resize"); cols_ = cols; rows_ = rows;
         resized_ = ++revision_;
     }
-    // Never hold the VT mutex across ConPTY resize; output must continue to drain.
-    process_->resize(cols, rows);
 }
 void PtySession::set_theme(bool light) {
     std::scoped_lock lock(vt_mutex_);
