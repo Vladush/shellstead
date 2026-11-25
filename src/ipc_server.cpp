@@ -9,6 +9,7 @@
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <thread>
 #ifdef _WIN32
 #include <winsock2.h>
@@ -126,14 +127,16 @@ std::string read_line(Socket socket, std::size_t cap, int timeout_seconds = 5, s
     }
     throw std::runtime_error("JSON frame timeout");
 }
-void send_all(Socket socket, std::string_view bytes) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+void send_all(Socket socket, std::string_view bytes, int timeout_seconds = 5, std::stop_token cancel = {}) {
+    const int effective_timeout = timeout_seconds > 0 ? timeout_seconds : 5;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(effective_timeout);
 #if defined(__APPLE__)
     int yes = 1; setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
 #endif
     while (!bytes.empty()) {
+        if (cancel.stop_requested()) throw std::runtime_error("request cancelled");
         if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("response write timeout");
-        PollFd p{socket, POLLOUT, 0}; int ready = poll_fds(&p, 1, 100);
+        PollFd p{socket, POLLOUT, 0}; int ready = poll_fds(&p, 1, 50);
         if (ready < 0 && again(socket_error())) continue;
         if (ready < 0) throw std::runtime_error("write poll failed");
         if (!ready) continue;
@@ -147,6 +150,52 @@ void send_all(Socket socket, std::string_view bytes) {
         if (n <= 0) throw std::runtime_error("socket write failed");
         bytes.remove_prefix(static_cast<std::size_t>(n));
     }
+}
+bool connect_in_progress(int err) noexcept {
+#ifdef _WIN32
+    return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS;
+#else
+    return err == EINPROGRESS || err == EAGAIN || err == EWOULDBLOCK;
+#endif
+}
+int read_socket_error(Socket fd) noexcept {
+    int err = 0;
+#ifdef _WIN32
+    int len = sizeof(err);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len) != 0) return socket_error(); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+#else
+    socklen_t len = sizeof(err);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) return socket_error();
+#endif
+    return err;
+}
+void connect_nonblocking(Socket fd, const sockaddr* addr, std::size_t addr_len,
+                         int timeout_seconds, std::stop_token cancel, const std::string& label) {
+    nonblocking(fd);
+#ifdef _WIN32
+    const int len = static_cast<int>(addr_len);
+#else
+    const auto len = static_cast<socklen_t>(addr_len);
+#endif
+    if (::connect(fd, addr, len) == 0) return;
+    const int err = socket_error();
+    if (!connect_in_progress(err)) throw std::runtime_error(label + " (OS error " + std::to_string(err) + ")");
+    const int effective_timeout = timeout_seconds > 0 ? timeout_seconds : 5;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(effective_timeout);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (cancel.stop_requested()) throw std::runtime_error("request cancelled");
+        PollFd p{fd, POLLOUT, 0};
+        const int ready = poll_fds(&p, 1, 50);
+        if (ready < 0) {
+            if (again(socket_error())) continue;
+            throw std::runtime_error(label);
+        }
+        if (ready == 0) continue;
+        const int pending_error = read_socket_error(fd);
+        if (pending_error == 0) return;
+        throw std::runtime_error(label + " (OS error " + std::to_string(pending_error) + ")");
+    }
+    throw std::runtime_error(label + " timed out");
 }
 bool same_token(const std::string& received, const std::string& expected) {
     unsigned diff = static_cast<unsigned>(received.size() ^ expected.size());
@@ -177,6 +226,7 @@ struct ControlServer::Impl {
     Socket unix_listener = bad_socket, tcp_listener = bad_socket;
     std::uint16_t port = 0;
     std::atomic<bool> stopping{false};
+    std::stop_source server_stop;
     bool bound = false;
     std::mutex mutex;
     std::condition_variable cv;
@@ -230,9 +280,18 @@ struct ControlServer::Impl {
         if (options.unix_enabled) {
         SocketGuard probe{create_socket(AF_UNIX, SOCK_STREAM, 0)};
         if (probe.fd == bad_socket) throw std::runtime_error("AF_UNIX socket creation failed (OS error " + std::to_string(socket_error()) + ")");
+        nonblocking(probe.fd);
+        int probe_error = 0;
         if (::connect(probe.fd, as_sockaddr(address), sizeof(address)) == 0)
             throw std::runtime_error("socket already has a live server");
-        const auto probe_error = socket_error();
+        probe_error = socket_error();
+        if (connect_in_progress(probe_error)) {
+            PollFd p{probe.fd, POLLOUT, 0};
+            if (poll_fds(&p, 1, 200) > 0) {
+                probe_error = read_socket_error(probe.fd);
+                if (probe_error == 0) throw std::runtime_error("socket already has a live server");
+            }
+        }
 #ifdef _WIN32
         auto attrs = GetFileAttributesW(win::wide(options.socket_path).c_str());
         if (attrs != INVALID_FILE_ATTRIBUTES) {
@@ -256,6 +315,9 @@ struct ControlServer::Impl {
         }
 #endif
         unix_listener = create_socket(AF_UNIX, SOCK_STREAM, 0);
+#ifndef _WIN32
+        if (unix_listener != bad_socket) (void)::fchmod(unix_listener, 0600);
+#endif
         if (unix_listener == bad_socket || ::bind(unix_listener, as_sockaddr(address), sizeof(address)))
             throw std::runtime_error("AF_UNIX bind failed");
         bound = true;
@@ -274,6 +336,12 @@ struct ControlServer::Impl {
             if (options.token_path.empty()) options.token_path = fs_string(path.parent_path() / "shellstead.token");
             write_private_file(options.token_path, token + "\n");
             tcp_listener = create_socket(AF_INET, SOCK_STREAM, 0);
+#ifdef _WIN32
+            if (tcp_listener != bad_socket) {
+                BOOL exclusive = TRUE;
+                setsockopt(tcp_listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            }
+#endif
             sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); addr.sin_port = htons(*options.tcp_port);
             if (tcp_listener == bad_socket || ::bind(tcp_listener, as_sockaddr(addr), sizeof(addr)) || ::listen(tcp_listener, 64))
                 throw std::runtime_error("loopback TCP bind/listen failed");
@@ -319,8 +387,8 @@ struct ControlServer::Impl {
             auto [client, tcp] = pending.front(); pending.pop_front(); active.insert(client); guard.unlock();
             Json response;
             try {
-                auto line = read_line(client, request_limit);
-                auto request = Json::parse(line);
+                auto line = read_line(client, request_limit, 5, server_stop.get_token());
+                auto request = parse_json_bounded(line);
                 if (!request.is_object()) response = failure("invalid request: expected object");
                 else if (tcp && (!request.contains("token") || !request["token"].is_string() || !same_token(request["token"].get<std::string>(), token)))
                     response = failure("unauthorized");
@@ -353,7 +421,7 @@ struct ControlServer::Impl {
             } catch (const std::exception& error) { response = failure(error.what()); }
             // A partially sent frame must only be closed, never followed by a
             // second envelope that could be mistaken for a successful reply.
-            try { send_all(client, response_frame(response)); } catch (...) {}
+            try { send_all(client, response_frame(response), 5, server_stop.get_token()); } catch (...) {}
             guard.lock(); active.erase(client); close_socket(client); cv.notify_all();
         }
     }
@@ -448,6 +516,7 @@ struct ControlServer::Impl {
         }
     }
     void stop() noexcept {
+        server_stop.request_stop();
         { std::scoped_lock guard(mutex); stopping = true; }
         cv.notify_all(); deferred_cv.notify_all();
         if (acceptor.joinable()) acceptor.join();
@@ -498,12 +567,15 @@ std::string rpc(const std::string& endpoint, const Json& request, int timeout_se
         const auto tail = std::string_view(endpoint).substr(prefix.size());
         if (!parse_uint(tail, port) || port == 0 || port > 65535) throw std::runtime_error("invalid TCP port");
         socket.fd = create_socket(AF_INET, SOCK_STREAM, 0);
+        if (socket.fd == bad_socket) throw std::runtime_error("TCP socket creation failed");
         sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); addr.sin_port = htons(static_cast<std::uint16_t>(port));
-        if (socket.fd == bad_socket || ::connect(socket.fd, as_sockaddr(addr), sizeof(addr))) throw std::runtime_error("TCP connect failed");
+        connect_nonblocking(socket.fd, as_sockaddr(addr), sizeof(addr), timeout_seconds, cancel, "TCP connect failed");
     } else {
         const auto address = unix_address(endpoint); socket.fd = create_socket(AF_UNIX, SOCK_STREAM, 0);
-        if (socket.fd == bad_socket || ::connect(socket.fd, as_sockaddr(address), sizeof(address))) throw std::runtime_error("AF_UNIX connect failed: " + endpoint);
+        if (socket.fd == bad_socket) throw std::runtime_error("AF_UNIX socket creation failed: " + endpoint);
+        connect_nonblocking(socket.fd, as_sockaddr(address), sizeof(address), timeout_seconds, cancel, "AF_UNIX connect failed: " + endpoint);
     }
-    nonblocking(socket.fd); send_all(socket.fd, payload + "\n"); return read_line(socket.fd, response_limit, timeout_seconds, cancel);
+    send_all(socket.fd, payload + "\n", timeout_seconds, cancel);
+    return read_line(socket.fd, response_limit, timeout_seconds, cancel);
 }
 }

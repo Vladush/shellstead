@@ -6,6 +6,7 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 #ifdef _WIN32
 #include <winsock2.h>
@@ -48,7 +49,10 @@ struct TemporaryDirectory {
 };
 struct Connection {
     TestSocket fd = invalid_socket;
+    struct RawFrame { std::string_view data; };
     Connection(std::uint16_t port, const Json& request, bool slow = false)
+        : Connection(port, RawFrame{request.dump()}, slow) {}
+    Connection(std::uint16_t port, RawFrame raw_payload, bool slow = false)
         : fd(::socket(AF_INET, SOCK_STREAM, 0)) {
         require(fd != invalid_socket, "create socket");
         if (slow) {
@@ -58,7 +62,8 @@ struct Connection {
         sockaddr_in address{}; address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK); address.sin_port = htons(port);
         require(::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "connect socket"); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-        auto bytes = request.dump() + '\n';
+        std::string bytes(raw_payload.data);
+        bytes.push_back('\n');
         require(send(fd, bytes.data(), static_cast<int>(bytes.size()), 0) == static_cast<int>(bytes.size()), "write request");
     }
     ~Connection() { close(); }
@@ -197,6 +202,24 @@ int main() {
         eventually([&] { return server.deferred_requests() == 0; }, "race requests drained");
         for (int id = 200; id < 230; ++id) require(record(id)->cancellations <= 1, "race callback repeated");
         responsive();
+
+        // Deeply nested JSON must fail safely without stack overflow and leave workers responsive.
+        const auto deep_payload = std::string(70, '[') + std::string(70, ']');
+        Connection deep(server.tcp_port(), Connection::RawFrame{deep_payload});
+        require(!deep.read().at("ok").get<bool>(), "deeply nested JSON must be rejected");
+        responsive();
+
+        // Cancelled rpc() stop_token must return immediately before connect/read completion.
+        std::stop_source pre_cancelled;
+        pre_cancelled.request_stop();
+        const auto cancel_start = std::chrono::steady_clock::now();
+        bool cancelled_threw = false;
+        try {
+            (void)rpc("tcp://127.0.0.1:" + std::to_string(server.tcp_port()), {{"cmd", "version"}, {"token", token}}, 5, pre_cancelled.get_token());
+        } catch (const std::exception&) {
+            cancelled_threw = true;
+        }
+        require(cancelled_threw && std::chrono::steady_clock::now() - cancel_start < 300ms, "cancelled rpc() must fail promptly");
 
         for (int id = 300; id < 315; ++id) waiting.push_back(connect(id));
         auto stop_slow = connect(315, true);
