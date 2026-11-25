@@ -1,4 +1,5 @@
 #include "shellstead/pty_session.hpp"
+#include <algorithm>
 #include <map>
 #include <stdexcept>
 
@@ -49,7 +50,7 @@ bool PtySession::key_input(const Json& args) {
     ghostty_key_event_set_consumed_mods(event, args.value("consumed", 0) & 63);
     ghostty_key_event_set_unshifted_codepoint(event, args.value("codepoint", 0u));
     auto text = args.value("text", std::string{});
-    if (!text.empty() && (static_cast<unsigned char>(text.front()) < 32 || text.front() == 127)) text.clear();
+    if (std::ranges::any_of(text, [](unsigned char c) { return c < 32U || c == 127U; })) text.clear();
     ghostty_key_event_set_utf8(event, text.data(), text.size());
     std::size_t needed = 0;
     const auto result = ghostty_key_encoder_encode(encoder, event, nullptr, 0, &needed);
@@ -65,7 +66,12 @@ bool PtySession::paste_input(std::string text) {
     // The user explicitly invoked paste. Preserve newlines, while Ghostty strips
     // framing/control bytes and applies the application's bracketed-paste mode.
     std::string encoded(text.size() + 16, '\0'); std::size_t written = 0;
-    if (ghostty_paste_encode(text.data(), text.size(), mode.value, encoded.data(), encoded.size(), &written) != GHOSTTY_SUCCESS) return false;
+    auto result = ghostty_paste_encode(text.data(), text.size(), mode.value, encoded.data(), encoded.size(), &written);
+    if (result == GHOSTTY_OUT_OF_SPACE) {
+        encoded.resize(written);
+        result = ghostty_paste_encode(text.data(), text.size(), mode.value, encoded.data(), encoded.size(), &written);
+    }
+    if (result != GHOSTTY_SUCCESS) return false;
     encoded.resize(written); return write_input(encoded);
 }
 }

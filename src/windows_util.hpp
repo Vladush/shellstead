@@ -51,10 +51,17 @@ public:
         GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
         std::vector<unsigned char> buffer(size);
         if (!GetTokenInformation(token.get(), TokenUser, buffer.data(), size, &size)) throw error("GetTokenInformation");
-        LPWSTR sid = nullptr;
-        if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &sid)) throw error("ConvertSidToStringSid"); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-        std::wstring sddl = L"D:P(A;;GA;;;" + std::wstring(sid) + L")";
-        LocalFree(sid);
+        struct LocalGuard {
+            LPWSTR ptr = nullptr;
+            ~LocalGuard() { if (ptr) LocalFree(ptr); }
+            LocalGuard() = default;
+            LocalGuard(const LocalGuard&) = delete;
+            LocalGuard& operator=(const LocalGuard&) = delete;
+            LocalGuard(LocalGuard&&) = delete;
+            LocalGuard& operator=(LocalGuard&&) = delete;
+        } sid;
+        if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &sid.ptr)) throw error("ConvertSidToStringSid"); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        std::wstring sddl = L"D:P(A;;GA;;;" + std::wstring(sid.ptr) + L")";
         if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor_, nullptr))
             throw error("security descriptor");
         attributes_ = {sizeof(SECURITY_ATTRIBUTES), descriptor_, FALSE};
