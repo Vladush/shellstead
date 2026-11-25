@@ -42,13 +42,14 @@ class BlockedProcess final : public IPtyProcess {
 public:
     explicit BlockedProcess(std::shared_ptr<State> state) : state_(std::move(state)) {}
     void spawn(const SpawnOptions&, Output output, Exit) override { output_ = std::move(output); }
-    bool write(std::string_view) override {
+    shellstead::PtyWriteResult write(std::string_view) override {
         std::unique_lock lock(state_->mutex);
         state_->writing = true; state_->changed.notify_all();
         // A deadline also keeps a broken cancellation implementation from hanging
         // this fixture forever; the assertion below rejects that old timeout path.
         state_->changed.wait_for(lock, 5s, [&] { return state_->cancelled; });
-        state_->write_left = true; return false;
+        state_->write_left = true;
+        return {state_->cancelled ? shellstead::PtyWriteStatus::Cancelled : shellstead::PtyWriteStatus::TimedOut, 0};
     }
     void resize(std::uint16_t, std::uint16_t) override {
         // Synchronous output exercises the VT lock ordering used by ConPTY.
@@ -107,6 +108,55 @@ void lifecycle_serializes_resize_stop() {
     require(resize.wait_for(2s) == std::future_status::ready, "resize did not finish"); resize.get();
     require(stop.wait_for(2s) == std::future_status::ready, "stop did not finish after resize"); stop.get();
     session.resize(80, 24); // Does not reuse the stopped backend.
+}
+
+void backpressure_timeout_recovers() {
+    class SlowOnceProcess final : public IPtyProcess {
+    public:
+        void spawn(const SpawnOptions&, Output, Exit) override {}
+        shellstead::PtyWriteResult write(std::string_view bytes) override {
+            std::scoped_lock lock(mutex_);
+            if (attempts_++ == 0 && bytes.size() > 3) {
+                received_.append(bytes.substr(0, 3));
+                return {shellstead::PtyWriteStatus::TimedOut, 3};
+            }
+            received_.append(bytes);
+            if (received_ == expected_) cv_.notify_all();
+            return {shellstead::PtyWriteStatus::Ok, bytes.size()};
+        }
+        void resize(std::uint16_t cols, std::uint16_t rows) override {
+            std::scoped_lock lock(mutex_);
+            resized_cols_ = cols;
+            resized_rows_ = rows;
+        }
+        void cancel_io() noexcept override {}
+        void stop() noexcept override {}
+        bool wait_received(const std::string& target) {
+            std::unique_lock lock(mutex_);
+            return cv_.wait_for(lock, 2s, [&] { return received_ == target; });
+        }
+        std::pair<std::uint16_t, std::uint16_t> last_resize() {
+            std::scoped_lock lock(mutex_);
+            return {resized_cols_, resized_rows_};
+        }
+    private:
+        const std::string expected_ = "hello-backpressure";
+        std::mutex mutex_;
+        std::condition_variable cv_;
+        int attempts_ = 0;
+        std::string received_;
+        std::uint16_t resized_cols_ = 0, resized_rows_ = 0;
+    };
+    auto backend = std::make_unique<SlowOnceProcess>();
+    auto* raw = backend.get();
+    PtySession session(std::move(backend));
+    session.spawn({});
+    require(session.write_input("hello-backpressure"), "initial chunk accepted");
+    require(raw->wait_received("hello-backpressure"), "writer dropped chunk or progress on transient backpressure");
+    session.resize(110, 45);
+    const auto [cols, rows] = raw->last_resize();
+    require(cols == 110 && rows == 45, "resize failed after transient write backpressure");
+    session.stop();
 }
 
 #ifndef _WIN32
@@ -322,7 +372,7 @@ int main(int argc, char** argv) {
         // containers whose PID 1 does not run a normal init reaper.
         require(::prctl(PR_SET_CHILD_SUBREAPER, 1) == 0, "cannot enable fixture subreaping"); // NOLINT(cppcoreguidelines-pro-type-vararg)
 #endif
-        cancellation_precedes_join(); lifecycle_serializes_resize_stop();
+        cancellation_precedes_join(); lifecycle_serializes_resize_stop(); backpressure_timeout_recovers();
 #ifndef _WIN32
         const auto executable = std::filesystem::absolute(args[0]).string();
         owned_foreground_cleanup(executable, "foreground");

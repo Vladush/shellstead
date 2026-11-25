@@ -22,6 +22,11 @@ struct SpawnOptions {
     std::map<std::string, std::string> environment;
     std::uint16_t cols = 80, rows = 24;
 };
+enum class PtyWriteStatus : std::uint8_t { Ok, TimedOut, Cancelled, Closed };
+struct PtyWriteResult {
+    PtyWriteStatus status = PtyWriteStatus::Closed;
+    std::size_t written = 0;
+};
 class IPtyProcess {
 public:
     using Output = std::function<void(std::string_view)>;
@@ -36,7 +41,7 @@ protected:
 public:
     virtual void spawn(const SpawnOptions&, Output, Exit) = 0;
     // Called only by the session's dedicated input writer; bounded/cancellable.
-    virtual bool write(std::string_view) = 0;
+    virtual PtyWriteResult write(std::string_view) = 0;
     virtual void resize(std::uint16_t, std::uint16_t) = 0;
     // Wake blocked input without closing handles or stopping the output reader.
     // The session joins its writer before calling stop() to release resources.
