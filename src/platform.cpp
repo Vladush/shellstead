@@ -1,12 +1,14 @@
 #include "shellstead/protocol.hpp"
+#include <array>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <span>
 #include <stdexcept>
 #ifdef _WIN32
 #include "windows_util.hpp"
 #include <bcrypt.h>
+#include <fstream>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -44,13 +46,19 @@ std::string uuid() {
 }
 static std::string raw_environment_value(const char* key) {
 #ifdef _WIN32
-    auto name = win::wide(key);
-    DWORD length = GetEnvironmentVariableW(name.c_str(), nullptr, 0);
-    if (!length) return {};
-    std::wstring value(length, L'\0');
-    DWORD copied = GetEnvironmentVariableW(name.c_str(), value.data(), length);
-    if (copied >= length) throw std::runtime_error("environment changed during read");
-    value.resize(copied); return win::utf8(value);
+    const auto name = win::wide(key);
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const DWORD length = GetEnvironmentVariableW(name.c_str(), nullptr, 0);
+        if (!length) return {};
+        std::wstring value(length, L'\0');
+        const DWORD copied = GetEnvironmentVariableW(name.c_str(), value.data(), length);
+        if (copied == 0) return {};
+        if (copied < length) {
+            value.resize(copied);
+            return win::utf8(value);
+        }
+    }
+    throw std::runtime_error("environment changed during read");
 #else
     const auto* value = std::getenv(key); return value ? value : "";
 #endif
@@ -66,7 +74,11 @@ std::string default_socket() {
     return fs_string(fs_path(base) / "shellstead" / "shellstead.sock");
 #elif defined(__APPLE__)
     auto base = environment_value("HOME");
-    return base.empty() ? "/tmp/shellstead/shellstead.sock" : base + "/Library/Application Support/shellstead/shellstead.sock";
+    if (!base.empty()) {
+        auto candidate = base + "/Library/Application Support/shellstead/shellstead.sock";
+        if (candidate.size() < 100) return candidate;
+    }
+    return "/tmp/shellstead-" + std::to_string(::getuid()) + "/shellstead.sock";
 #else
     auto base = environment_value("XDG_RUNTIME_DIR");
     return base.empty() ? "/tmp/shellstead-" + std::to_string(::getuid()) + "/shellstead.sock" : base + "/shellstead.sock";
@@ -83,6 +95,11 @@ void private_directory(const std::string& path) {
     if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
         throw std::runtime_error("state directory must be a real directory");
 #else
+    const auto parent_dir = fs_path(path).parent_path();
+    if (!parent_dir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(parent_dir, ec);
+    }
     if (::mkdir(path.c_str(), 0700) < 0 && errno != EEXIST) throw std::runtime_error("cannot create state directory: " + path);
     struct stat st{};
     if (::lstat(path.c_str(), &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid() || (st.st_mode & 0022))
@@ -101,6 +118,9 @@ void write_private_file(const std::string& path, const std::string& contents) {
     if (!WriteFile(fd.get(), contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr) || written != contents.size()) {
         fd.reset(); DeleteFileW(win::wide(temp).c_str()); throw win::error("WriteFile(token)");
     }
+    if (!FlushFileBuffers(fd.get())) {
+        fd.reset(); DeleteFileW(win::wide(temp).c_str()); throw win::error("FlushFileBuffers");
+    }
     fd.reset();
     if (!MoveFileExW(win::wide(temp).c_str(), win::wide(path).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(win::wide(temp).c_str()); throw win::error("MoveFileEx(token)");
@@ -116,13 +136,43 @@ void write_private_file(const std::string& path, const std::string& contents) {
         if (n <= 0) { fd.reset(); ::unlink(temp.c_str()); throw std::runtime_error("cannot write token file"); }
         offset += static_cast<std::size_t>(n);
     }
+    while (::fsync(fd.get()) < 0) {
+        if (errno != EINTR) { fd.reset(); ::unlink(temp.c_str()); throw std::runtime_error("cannot sync token file"); }
+    }
     fd.reset();
     if (::rename(temp.c_str(), path.c_str()) < 0) { ::unlink(temp.c_str()); throw std::runtime_error("cannot install token file"); }
+    UniqueFd dir_fd(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (dir_fd) {
+        while (::fsync(dir_fd.get()) < 0 && errno == EINTR) {}
+    }
 #endif
 }
 std::string read_token(const std::string& path) {
-    std::ifstream file(fs_path(path), std::ios::binary); std::string token;
-    if (!std::getline(file, token) || token.size() != 64 || token.find_first_not_of("0123456789abcdef") != std::string::npos)
+    std::string token;
+#ifdef _WIN32
+    std::ifstream file(fs_path(path), std::ios::binary);
+    if (!std::getline(file, token)) token.clear();
+#else
+    UniqueFd fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    struct stat st{};
+    if (!fd || ::fstat(fd.get(), &st) < 0 || !S_ISREG(st.st_mode))
+        throw std::runtime_error("invalid or unreadable bridge token file");
+    std::array<char, 128> buf{};
+    std::size_t total = 0;
+    while (total < buf.size()) {
+        const auto target = std::span<char>(buf).subspan(total);
+        const auto n = ::read(fd.get(), target.data(), target.size());
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        total += static_cast<std::size_t>(n);
+    }
+    std::string_view view(buf.data(), total);
+    const auto nl = view.find('\n');
+    if (nl != std::string_view::npos) view = view.substr(0, nl);
+    if (!view.empty() && view.back() == '\r') view.remove_suffix(1);
+    token.assign(view);
+#endif
+    if (token.size() != 64 || token.find_first_not_of("0123456789abcdef") != std::string::npos)
         throw std::runtime_error("invalid or unreadable bridge token file");
     return token;
 }
