@@ -59,8 +59,22 @@ Json make_tools() {
     return tools;
 }
 Json tool_result(Json response) {
-    return {{"content", Json::array({{{"type", "text"}, {"text", response.dump(2)}}})},
+    return {{"content", Json::array({{{"type", "text"}, {"text", response.dump(2, ' ', false, Json::error_handler_t::replace)}}})},
         {"structuredContent", response}, {"isError", !response.value("ok", false)}};
+}
+bool read_bounded_line(std::istream& in, std::string& line, std::size_t limit) {
+    line.clear();
+    char ch = '\0';
+    bool read_any = false;
+    bool overflow = false;
+    while (in.get(ch)) {
+        read_any = true;
+        if (ch == '\n') break;
+        if (line.size() <= limit) line.push_back(ch);
+        else overflow = true;
+    }
+    if (overflow && line.size() <= limit) line.resize(limit + 1, ' ');
+    return read_any;
 }
 }
 int run_mcp_server(const McpOptions& options) {
@@ -71,7 +85,11 @@ int run_mcp_server(const McpOptions& options) {
     std::mutex output_mutex, calls_mutex;
     struct Call { std::stop_source stop; std::atomic<bool> done{false}; std::jthread worker; };
     std::map<std::string, std::shared_ptr<Call>> calls;
-    auto emit = [&](Json response) { std::scoped_lock lock(output_mutex); std::cout << response.dump() << '\n' << std::flush; };
+    auto emit = [&](Json response) {
+        std::scoped_lock lock(output_mutex);
+        if (!std::cout.good()) return;
+        std::cout << response.dump(-1, ' ', false, Json::error_handler_t::replace) << '\n' << std::flush;
+    };
     auto error = [&](const Json& id, int code, const std::string& message, Json data = nullptr) {
         Json detail = {{"code", code}, {"message", message}}; if (!data.is_null()) detail["data"] = std::move(data);
         emit({{"jsonrpc", "2.0"}, {"id", id}, {"error", detail}});
@@ -84,7 +102,7 @@ int run_mcp_server(const McpOptions& options) {
             if (!token_path.empty()) wire["token"] = read_token(token_path);
             const auto args = wire.value("args", Json::object());
             const bool blocking = args.value("block", false) || wire.at("cmd") == "session.wait" || wire.at("cmd") == "shellstead.wait";
-            return Json::parse(rpc(endpoint, wire, blocking ? 0 : 10, cancel));
+            return parse_json_bounded(rpc(endpoint, wire, blocking ? 0 : 10, cancel));
         } catch (const std::exception& e) { return failure(e.what()); }
     };
     auto invoke = [&](const std::string& name, Json args, std::stop_token cancel) -> Json {
@@ -133,13 +151,20 @@ int run_mcp_server(const McpOptions& options) {
     };
     bool initialized = false, ready = false;
     std::string line;
-    while (std::getline(std::cin, line)) {
+    while (read_bounded_line(std::cin, line, request_limit)) {
         { std::scoped_lock lock(calls_mutex);
-          for (auto it = calls.begin(); it != calls.end();) if (it->second->done) { it->second->worker.join(); it = calls.erase(it); } else ++it; }
+          for (auto it = calls.begin(); it != calls.end();) {
+              if (it->second->done) {
+                  if (it->second->worker.joinable()) it->second->worker.join();
+                  it = calls.erase(it);
+              } else {
+                  ++it;
+              }
+          } }
         if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
         if (line.size() > request_limit) { error(nullptr, -32600, "Request too large"); continue; }
         Json req;
-        try { req = Json::parse(line); } catch (...) { error(nullptr, -32700, "Parse error"); continue; }
+        try { req = parse_json_bounded(line); } catch (...) { error(nullptr, -32700, "Parse error"); continue; }
         if (!req.is_object() || req.value("jsonrpc", Json()) != "2.0" || !req.contains("method") || !req["method"].is_string() ||
             (req.contains("id") && !req["id"].is_string() && !req["id"].is_number_integer())) {
             error(nullptr, -32600, "Invalid Request"); continue;
@@ -198,22 +223,49 @@ int run_mcp_server(const McpOptions& options) {
                 auto args = params.value("arguments", Json::object());
                 if (!schema_matches(args, tool->at("inputSchema"))) { error(id, -32602, "Invalid tool arguments: " + name); continue; }
                 std::scoped_lock lock(calls_mutex);
-                if (calls.contains(id.dump())) { error(id, -32600, "Duplicate in-flight request ID"); continue; }
+                const auto call_key = id.dump();
+                if (calls.contains(call_key)) { error(id, -32600, "Duplicate in-flight request ID"); continue; }
                 if (calls.size() >= 16) { error(id, -32000, "Too many in-flight requests"); continue; }
-                auto call = std::make_shared<Call>(); calls[id.dump()] = call;
-                call->worker = std::jthread([&, call, name, args, id, modern] {
-                    Json value;
-                    try { value = tool_result(invoke(name, args, call->stop.get_token())); }
-                    catch (const std::exception& e) { value = tool_result(failure(e.what())); }
-                    if (modern) value["resultType"] = "complete";
-                    if (!call->stop.stop_requested()) emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(value)}});
-                    call->done = true;
-                });
+                auto call = std::make_shared<Call>();
+                calls.emplace(call_key, call);
+                try {
+                    call->worker = std::jthread([&, call, name, args, id, modern] {
+                        struct DoneGuard {
+                            std::shared_ptr<Call> owner;
+                            explicit DoneGuard(std::shared_ptr<Call> value) noexcept : owner(std::move(value)) {}
+                            ~DoneGuard() { owner->done = true; }
+                            DoneGuard(const DoneGuard&) = delete;
+                            DoneGuard& operator=(const DoneGuard&) = delete;
+                            DoneGuard(DoneGuard&&) = delete;
+                            DoneGuard& operator=(DoneGuard&&) = delete;
+                        } done_guard{call};
+                        try {
+                            Json value = tool_result(invoke(name, args, call->stop.get_token()));
+                            if (modern) value["resultType"] = "complete";
+                            if (!call->stop.stop_requested()) emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(value)}});
+                        } catch (const std::exception& e) {
+                            try {
+                                Json value = tool_result(failure(e.what()));
+                                if (modern) value["resultType"] = "complete";
+                                if (!call->stop.stop_requested()) emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(value)}});
+                            } catch (...) {}
+                        } catch (...) {
+                            try {
+                                Json value = tool_result(failure("unknown tool execution error"));
+                                if (modern) value["resultType"] = "complete";
+                                if (!call->stop.stop_requested()) emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(value)}});
+                            } catch (...) {}
+                        }
+                    });
+                } catch (...) {
+                    calls.erase(call_key);
+                    throw;
+                }
             } else error(id, -32601, "Method not found: " + method);
         } catch (const std::exception&) { if (has_id) error(id, -32602, "Invalid params"); }
     }
     for (auto& [id, call] : calls) call->stop.request_stop();
-    for (auto& [id, call] : calls) call->worker.join();
+    for (auto& [id, call] : calls) if (call->worker.joinable()) call->worker.join();
     return 0;
 }
 }
