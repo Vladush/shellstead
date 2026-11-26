@@ -2,7 +2,6 @@
 #include <CLI/CLI.hpp>
 #include <span>
 #include <iostream>
-#include <iterator>
 #include <optional>
 #include <sstream>
 
@@ -118,9 +117,9 @@ std::optional<int> extended_cli(int argc, char** argv) {
         if (command == "quick.type") args["text"] = text;
         if (command == "quick.text" && all) args["all"] = true;
         if (command == "pick.open") {
-            const std::string data{std::istreambuf_iterator<char>(std::cin), {}};
+            const std::string data = shellstead::read_bounded_stream(std::cin, shellstead::request_limit);
             auto first = data.find_first_not_of(" \t\n\r");
-            if (first != std::string::npos && data[first] == '[') args["items"] = shellstead::Json::parse(data);
+            if (first != std::string::npos && data[first] == '[') args["items"] = shellstead::parse_json_bounded(data);
             else {
                 args["items"] = shellstead::Json::array(); std::istringstream stream(data); std::string line;
                 while (std::getline(stream, line)) { if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -145,7 +144,7 @@ std::optional<int> extended_cli(int argc, char** argv) {
         std::string token = token_file.empty() ? "" : shellstead::read_token(token_file);
         auto send = [&](shellstead::Json request, int timeout = 5) {
             if (!token.empty()) request["token"] = token;
-            return shellstead::Json::parse(shellstead::rpc(socket, request, timeout));
+            return shellstead::parse_json_bounded(shellstead::rpc(socket, request, timeout));
         };
         shellstead::Json request = {{"cmd", command}};
         if (command.starts_with("session.")) request["target"] = target;
@@ -153,8 +152,10 @@ std::optional<int> extended_cli(int argc, char** argv) {
         if (!args.empty()) request["args"] = args;
         const bool blocking = (command == "pick.open" || command == "ask.open" ||
             (command == "session.overlay.open" && block)) && !no_block;
+        const bool fenced = command == "session.close" || command == "session.close.batch" ||
+            command == "workspace.close" || command == "window.close";
         if (blocking) request["args"]["block"] = true;
-        auto response = send(request, blocking ? 0 : 5);
+        auto response = send(request, blocking ? 0 : (fenced ? 15 : 5));
         if (json) std::cout << response.dump() << '\n';
         else if (!response.value("ok", false)) std::cerr << "error: " << response.value("error", "unknown error") << '\n';
         else {

@@ -28,7 +28,7 @@ const std::set<std::string> event_kinds = {"status", "notify", "session.created"
 int main(int argc, char** argv) {
     CLI::App app{"shellstead Milestone 1: one real headless PTY session"};
     argv = app.ensure_utf8(argv);
-    std::string socket, token_file, cwd = shellstead::fs_string(std::filesystem::current_path()), name = "headless";
+    std::string socket, token_file, cwd, name = "headless";
     int tcp_port = -1, cols = 80, rows = 24;
     bool tcp_only = false;
     std::vector<std::string> program;
@@ -40,6 +40,7 @@ int main(int argc, char** argv) {
     app.add_option("program", program)->expected(-1);
     CLI11_PARSE(app, argc, argv);
     try {
+        if (cwd.empty()) cwd = shellstead::fs_string(std::filesystem::current_path());
         if (socket.empty()) socket = shellstead::default_socket();
         if (!std::filesystem::is_directory(shellstead::fs_path(cwd))) throw std::runtime_error("working directory does not exist");
         cwd = shellstead::fs_string(std::filesystem::absolute(shellstead::fs_path(cwd)));
@@ -133,6 +134,7 @@ int main(int argc, char** argv) {
                 if (args.contains("lines") && lines <= 0) return shellstead::failure("--lines must be greater than 0");
                 auto text = session.dump_text(all || lines > 0);
                 if (lines > 0) {
+                    if (!text.empty() && text.back() == '\n') text.pop_back();
                     std::size_t position = text.size();
                     for (int i = 0; i < lines; ++i) {
                         if (position == 0) break;
@@ -165,10 +167,12 @@ int main(int argc, char** argv) {
             {"TERM", "xterm-256color"}}, static_cast<std::uint16_t>(cols), static_cast<std::uint16_t>(rows)};
         // Lock the endpoint before spawning: a second instance must not execute its command.
         server.start();
-        if (tcp_only) {
-            options.environment["SHELLSTEAD_SOCKET"] = "tcp://127.0.0.1:" + std::to_string(server.tcp_port());
+        if (tcp_port >= 0) {
             options.environment["SHELLSTEAD_TOKEN_FILE"] = token_file.empty()
                 ? shellstead::fs_string(shellstead::fs_path(socket).parent_path() / "shellstead.token") : token_file;
+        }
+        if (tcp_only) {
+            options.environment["SHELLSTEAD_SOCKET"] = "tcp://127.0.0.1:" + std::to_string(server.tcp_port());
         }
         events.publish("app.launched", ""); events.publish("session.created", sid, {{"name", name}});
         session.spawn(options, [&](int code) { exit_code = code; exited = true; events.publish("session.closed", sid, {{"name", name}}); });
