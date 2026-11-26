@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import shlex
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -98,7 +99,8 @@ def run(opts):
             send({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':100}})
             assert request('ping',id=102)['id']==102
             # EOF cancels a blocked RPC, and therefore its owned overlay, promptly.
-            send({'jsonrpc':'2.0','id':103,'method':'tools/call','params':{'_meta':META,'name':'shellstead_overlay','arguments':{'operation':'session.overlay.open','target':sid,'block':True,'command':'sleep 30'}}})
+            sleep_cmd=f'"{sys.executable}" -c "import time; time.sleep(30)"' if os.name=='nt' else 'sleep 30'
+            send({'jsonrpc':'2.0','id':103,'method':'tools/call','params':{'_meta':META,'name':'shellstead_overlay','arguments':{'operation':'session.overlay.open','target':sid,'block':True,'command':sleep_cmd}}})
             eventually(lambda:host.sessions()[0]['overlay'])
             proc.stdin.close();proc.wait(timeout=3);assert proc.returncode==0
             eventually(lambda:not host.sessions()[0]['overlay'])

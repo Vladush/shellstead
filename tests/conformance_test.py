@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import statistics
+import sys
 import tempfile
 import time
 from jsonschema import Draft202012Validator
@@ -57,7 +58,7 @@ def run(opts):
             call('session.resize',{'splitRatio':.4},sid)
             call('session.scratch',{'mode':'show'},sid)
             call('session.go',{'pane':'left'},sid)
-            call('session.type',{'text':'printf "probe_%s\\n" "ok"\n','pane':'left'},sid)
+            call('session.type',{'text':'echo probe_ok\r\n' if os.name=='nt' else 'printf "probe_%s\\n" "ok"\n','pane':'left'},sid)
             eventually(lambda:'probe_ok' in host.text(sid,'left'))
             call('session.text',{'lines':10,'pane':'left'},sid)
             assert call('session.search',{'query':'probe_ok','pane':'left'},sid)['matches']
@@ -148,7 +149,8 @@ def run(opts):
             opened=call('session.overlay.open',{'command':'exit 0'},sid)
             waited=complete(host.connect('shellstead.wait',target=opened['jobID']));covered.add('shellstead.wait')
             call('shellstead.overlay.result',{},opened['jobID'])
-            opened=call('session.overlay.open',{'command':'sleep 30'},sid)
+            sleep_cmd = f'"{sys.executable}" -c "import time; time.sleep(30)"' if os.name == 'nt' else 'sleep 30'
+            opened=call('session.overlay.open',{'command':sleep_cmd},sid)
             call('shellstead.cancel',{},opened['jobID'])
             for kind in ('pick','ask'):
                 options={'items':[{'id':'ok','label':'OK'}]} if kind=='pick' else {'title':'Question'}
