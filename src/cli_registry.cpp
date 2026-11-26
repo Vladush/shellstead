@@ -18,23 +18,21 @@ std::optional<int> generated_command_cli(int argc, char** argv) {
     const auto& registry = shellstead::command_registry().at("commands");
     const auto initial_args = std::span<char*>(argv, static_cast<std::size_t>(argc));
     std::string prefix, command;
+    std::size_t command_tokens = 0;
     for (std::size_t i = 1; i < initial_args.size() && !std::string_view(initial_args[i]).starts_with('-'); ++i) {
         if (!prefix.empty()) prefix += '.';
         prefix += initial_args[i];
-        if (registry.contains(prefix)) command = prefix;
+        if (registry.contains(prefix)) { command = prefix; command_tokens = i; }
         else for (auto it = registry.begin(); it != registry.end(); ++it)
-            for (const auto& alias : it.value().value("aliases", shellstead::Json::array())) if (alias == prefix) command = it.key();
+            for (const auto& alias : it.value().value("aliases", shellstead::Json::array()))
+                if (alias == prefix) { command = it.key(); command_tokens = i; }
     }
     if (command.empty() || convenience.contains(command) || (command == "shellstead.shutdown" && std::string_view(initial_args[1]) == "daemon")) return {};
     CLI::App app{"Generated Shellstead protocol control"}; argv = app.ensure_utf8(argv);
     const auto args = std::span<char*>(argv, static_cast<std::size_t>(argc));
     auto leaf = &app;
-    std::string part;
-    for (std::size_t i = 1; i < args.size() && !std::string_view(args[i]).starts_with('-'); ++i) {
-        if (!part.empty()) part += '.';
-        part += args[i];
+    for (std::size_t i = 1; i <= command_tokens && i < args.size() && !std::string_view(args[i]).starts_with('-'); ++i) {
         leaf = leaf->add_subcommand(args[i]);
-        if (part == command || part == prefix) break;
     }
     std::string socket, token_file, target = "active"; bool json = false;
     leaf->description(registry.at(command).at("description").get<std::string>());
@@ -115,7 +113,8 @@ std::optional<int> registry_cli(int argc, char** argv) {
         }
         if (install->parsed()) {
             auto executable = shellstead::fs_path(std::span<char*>(argv, static_cast<std::size_t>(argc))[0]);
-            if (!std::filesystem::exists(executable)) {
+            std::error_code ec;
+            if (!std::filesystem::exists(executable, ec)) {
                 std::string paths = shellstead::environment_value("PATH");
 #ifdef _WIN32
                 constexpr char separator = ';';
@@ -124,19 +123,28 @@ std::optional<int> registry_cli(int argc, char** argv) {
 #endif
                 for (std::size_t pos = 0; pos <= paths.size();) { auto end = paths.find(separator, pos); if (end == std::string::npos) end = paths.size();
                     auto candidate = shellstead::fs_path(paths.substr(pos, end - pos)) / executable;
-                    if (std::filesystem::is_regular_file(candidate)) { executable = candidate; break; } pos = end + 1; }
+                    if (std::filesystem::is_regular_file(candidate, ec)) { executable = candidate; break; } pos = end + 1; }
             }
-            executable = std::filesystem::absolute(executable).lexically_normal();
-            auto script = executable.parent_path().parent_path() / "share/shellstead/scripts/install_hooks.py";
-            if (!std::filesystem::exists(script)) script = shellstead::fs_path(SHELLSTEAD_SOURCE_DIR) / "scripts/install_hooks.py";
-            if (!std::filesystem::exists(script)) throw std::runtime_error("packaged agent installer is missing");
+            executable = std::filesystem::absolute(executable, ec).lexically_normal();
+            if (ec) throw std::runtime_error("cannot resolve shellsteadctl executable path: " + ec.message());
+            std::filesystem::path script;
+            const std::array<std::filesystem::path, 4> candidates{
+                executable.parent_path().parent_path() / "share/shellstead/scripts/install_hooks.py",
+                executable.parent_path().parent_path().parent_path().parent_path() / "share/shellstead/scripts/install_hooks.py",
+                executable.parent_path().parent_path() / "scripts/install_hooks.py",
+                executable.parent_path().parent_path().parent_path() / "scripts/install_hooks.py",
+            };
+            for (const auto& candidate : candidates) {
+                if (std::filesystem::is_regular_file(candidate, ec)) { script = candidate; break; }
+            }
+            if (script.empty()) throw std::runtime_error("packaged agent installer is missing");
             auto public_cli = executable;
             const auto bin_dir = executable.parent_path();
             const auto app_dir = bin_dir.parent_path();
             const auto lib_dir = app_dir.parent_path();
             if (bin_dir.filename() == "bin" && app_dir.filename() == "shellstead" && lib_dir.filename() == "lib") {
                 const auto wrapper = lib_dir.parent_path() / "bin" / executable.filename();
-                if (std::filesystem::is_regular_file(wrapper)) public_cli = wrapper;
+                if (std::filesystem::is_regular_file(wrapper, ec)) public_cli = wrapper;
             }
             std::vector<std::string> values{python, shellstead::fs_string(script), "--agent", agent, "--mcp", "--cli", cli.empty() ? shellstead::fs_string(public_cli) : cli};
             if (!root.empty()) { values.push_back("--root"); values.push_back(root); }
@@ -162,7 +170,9 @@ std::optional<int> registry_cli(int argc, char** argv) {
         if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
         if (!token_file.empty()) request["token"] = shellstead::read_token(token_file);
         const bool blocking = request.at("args").value("block", false) || command == "session.wait" || command == "shellstead.wait";
-        auto response = shellstead::Json::parse(shellstead::rpc(socket, request, blocking ? 0 : 5));
+        const bool fenced = command == "session.close" || command == "session.close.batch" ||
+            command == "workspace.close" || command == "window.close" || command == "restore.capture";
+        auto response = shellstead::parse_json_bounded(shellstead::rpc(socket, request, blocking ? 0 : (fenced ? 15 : 5)));
         std::cout << response.dump(json ? -1 : 2) << '\n'; return response.value("ok", false) ? 0 : 1;
     } catch (const std::exception& error) { std::cerr << "shellsteadctl: " << error.what() << '\n'; return 1; }
 }

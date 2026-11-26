@@ -4,7 +4,8 @@
 #include <chrono>
 #include <csignal>
 #include <iostream>
-#include <iterator>
+#include <optional>
+#include <stop_token>
 #include <thread>
 
 std::optional<int> registry_cli(int argc, char** argv);
@@ -30,13 +31,13 @@ struct Options {
         if (!pane_id.empty()) args["paneID"] = pane_id;
         return args;
     }
-    [[nodiscard]] std::pair<shellstead::Json, std::string> send(shellstead::Json request) const {
+    [[nodiscard]] std::pair<shellstead::Json, std::string> send(shellstead::Json request, int timeout_seconds = 5, std::stop_token cancel = {}) const {
         auto endpoint = socket.empty() ? shellstead::default_socket() : socket;
         auto token_path = token_file;
         if (token_path.empty() && endpoint.starts_with("tcp://")) token_path = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
         if (!token_path.empty()) request["token"] = shellstead::read_token(token_path);
-        auto raw = shellstead::rpc(endpoint, request);
-        auto response = shellstead::Json::parse(raw);
+        auto raw = shellstead::rpc(endpoint, request, timeout_seconds, std::move(cancel));
+        auto response = shellstead::parse_json_bounded(raw);
         if (!response.is_object() || !response.contains("ok") || !response["ok"].is_boolean()) throw std::runtime_error("invalid response envelope");
         return {std::move(response), std::move(raw)};
     }
@@ -60,6 +61,9 @@ int print_response(const Options& options, const shellstead::Json& response, con
 }
 }
 int main(int argc, char** argv) {
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     if (auto result = registry_cli(argc, argv)) return *result;
     if (auto result = extended_cli(argc, argv)) return *result;
     CLI::App app{"shellstead control CLI"};
@@ -105,7 +109,7 @@ int main(int argc, char** argv) {
         shellstead::Json request = {{"cmd", command}};
         if (command.starts_with("session.")) request["target"] = options.target;
         if (command == "session.type") {
-            if (stdin_text) text.assign(std::istreambuf_iterator<char>(std::cin), {});
+            if (stdin_text) text = shellstead::read_bounded_stream(std::cin, shellstead::request_limit);
             args["text"] = text; args["select"] = select;
         }
         if (command == "session.status") args["status"] = state;
@@ -121,16 +125,31 @@ int main(int argc, char** argv) {
             auto [response, raw] = options.send(request); return print_response(options, response, raw);
         }
         std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
-        while (!interrupted) {
-            auto [response, raw] = options.send(request);
+        std::stop_source cancel_source;
+        std::jthread signal_watcher([&](std::stop_token watcher_stop) {
+            while (!watcher_stop.stop_requested()) {
+                if (interrupted) { cancel_source.request_stop(); return; }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+        });
+        while (!interrupted && std::cout.good()) {
+            std::pair<shellstead::Json, std::string> reply;
+            try {
+                reply = options.send(request, 5, cancel_source.get_token());
+            } catch (const std::exception&) {
+                if (interrupted) break;
+                throw;
+            }
+            const auto& [response, raw] = reply;
             if (!response.at("ok").get<bool>()) return print_response(options, response, raw);
             const auto& batch = response.at("result").at("events");
             for (const auto& event : batch.at("items")) {
+                if (!std::cout.good()) return 0;
                 if (options.json) std::cout << event.dump() << '\n' << std::flush;
                 else std::cout << event.at("seq") << " " << event.at("kind").get<std::string>() << " " << event.value("session", "") << '\n' << std::flush;
             }
             args["run"] = batch.at("run"); args["after"] = std::to_string(batch.at("next").get<std::uint64_t>()); request["args"] = args;
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            for (int i = 0; i < 4 && !interrupted; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
         return 0;
     } catch (const std::exception& error) { std::cerr << "shellsteadctl: " << error.what() << '\n'; return 1; }
