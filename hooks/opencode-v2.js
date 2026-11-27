@@ -9,8 +9,8 @@ export default {
     let root, state = new AgentState(), last, disposed = false;
     const family = new Set();
     function selection() {
-      const route = ctx.ui.router.current();
-      const selected = route.type === 'session' ? route.sessionID : null;
+      const route = ctx?.ui?.router?.current?.();
+      const selected = route?.type === 'session' ? route.sessionID : null;
       if (root === selected) return;
       root = selected; state = new AgentState(); family.clear(); last = undefined;
       if (root) {

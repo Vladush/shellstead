@@ -134,7 +134,9 @@ def install(args):
     if 'codex' in selected:
         path=root/'.codex/config.toml'; plans[path]=managed_toml(read(path),emitter,python,cli,install_mcp,force)
     def render(name):
-        return read(source/name).replace('__REPORTER_URL__',(common/'reporter.mjs').as_uri()).replace('__STATE_URL__',(common/'opencode-state.mjs').as_uri())
+        reporter_url = (common / 'reporter.mjs').as_uri().replace("'", "%27")
+        state_url = (common / 'opencode-state.mjs').as_uri().replace("'", "%27")
+        return read(source/name).replace('__REPORTER_URL__', reporter_url).replace('__STATE_URL__', state_url)
     if 'pi' in selected:
         plans[root/'.pi/agent/extensions/shellstead-status.ts']=render('pi.ts')
     if 'antigravity' in selected:

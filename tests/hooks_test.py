@@ -157,5 +157,21 @@ await new Promise(resolve=>setTimeout(resolve,500));dispose();
                 assert states[:4]==['active','blocked','active','completed'],states
                 assert states[-1]=='idle' and 'blocked' in states[4:],states
             else:print('Node unavailable: JS adapter execution SKIPPED')
+            # Antigravity emitter must fail open when JSON fields such as toolCall.name are null.
+            null_probe = subprocess.run(
+                [sys.executable, str(common / 'emit.py'), '--antigravity'],
+                input=json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': None}}),
+                capture_output=True, text=True, check=True, timeout=5)
+            assert json.loads(null_probe.stdout) == {'decision': 'ask'}, null_probe.stdout
+            # Paths containing single quotes must produce valid JS import specifiers.
+            quote_root = Path(d) / "O'Brien home"
+            quote_root.mkdir()
+            installer.install(argparse.Namespace(root=quote_root, cli=opts.cli, python=sys.executable, agent='all', opencode='v2', dry_run=False))
+            v2_js = (quote_root / '.config/shellstead/hooks/opencode-state.mjs')
+            tui_js = (quote_root / '.config/opencode/shellstead-status/tui.js')
+            assert '%27' in tui_js.read_text(), 'single quote in import URL was not percent-encoded'
+            assert v2_js.is_file()
+            if node:
+                subprocess.run([node, '--check', str(tui_js)], check=True, timeout=5)
         finally:host.stop()
     print('PASS: config preservation, backups, idempotence, failure preflight, real hook dispatch, adapter events')

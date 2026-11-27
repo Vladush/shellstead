@@ -4,9 +4,10 @@ import { AgentState } from '__STATE_URL__';
 export const ShellsteadStatus = async () => {
   const report = reporter(), state = new AgentState();
   let last;
-  return { event: async ({event}) => {
+  return { event: async ({event} = {}) => {
+    if (!event) return;
     state.update(event.type, event.properties);
     const value = state.value();
-    if (value !== last) { last = value; await report(value); }
+    if (value !== last) { last = value; void report(value); }
   }};
 };
