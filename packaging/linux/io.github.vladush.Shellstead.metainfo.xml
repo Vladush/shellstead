@@ -1,18 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>local.shellstead.Shellstead</id>
+  <id>io.github.vladush.Shellstead</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>LicenseRef-unlicensed</project_license>
+  <project_license>MIT</project_license>
   <name>Shellstead</name>
   <summary>Terminal with workspaces and persistent sessions</summary>
+  <url type="homepage">https://github.com/Vladush/shellstead</url>
+  <url type="bugtracker">https://github.com/Vladush/shellstead/issues</url>
+  <developer id="io.github.vladush">
+    <name>Vladimir Orlinski</name>
+  </developer>
   <description>
     <p>A native terminal for organizing shells and coding agents into workspaces.
     Split a session, open a scratch terminal, and reconnect to running shells after
     closing the window.</p>
-    <p>This local development build includes a GPU terminal surface, an agent status
-    sidebar, a control command, blocking pickers and process overlays.</p>
+    <p>Includes a GPU-accelerated terminal surface, agent status sidebar, control CLI,
+    MCP server, blocking pickers/prompts, and process overlays.</p>
   </description>
-  <launchable type="desktop-id">local.shellstead.Shellstead.desktop</launchable>
+  <launchable type="desktop-id">io.github.vladush.Shellstead.desktop</launchable>
   <provides><binary>shellstead</binary><binary>shellsteadctl</binary></provides>
   <categories><category>System</category><category>TerminalEmulator</category></categories>
   <keywords><keyword>terminal</keyword><keyword>shell</keyword><keyword>workspace</keyword></keywords>

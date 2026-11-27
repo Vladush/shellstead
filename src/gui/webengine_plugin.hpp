@@ -46,4 +46,4 @@ void configure_webengine_qml_engine(QQmlEngine& engine, const WebEnginePluginSta
 
 } // namespace shellstead
 
-Q_DECLARE_INTERFACE(shellstead::WebEnginePluginInterface, "local.shellstead.WebEnginePluginInterface/1.0")
+Q_DECLARE_INTERFACE(shellstead::WebEnginePluginInterface, "io.github.vladush.WebEnginePluginInterface/1.0")
