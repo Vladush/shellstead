@@ -1,6 +1,7 @@
 {
   "name": "shellstead-architecture-tools",
   "version": "1.0.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {"render": "node render.mjs"},
