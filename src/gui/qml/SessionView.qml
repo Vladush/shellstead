@@ -6,6 +6,7 @@ import Shellstead 1.0
 Item {
     id: root
     property var session: ({})
+    readonly property var safeSession: root.session || ({})
     property bool viewOnly: false
     property bool isActiveTile: true
     property string focusKey: ""
@@ -17,7 +18,7 @@ Item {
     readonly property int uiFontSize: (typeof controller !== "undefined" && controller && controller.ui && controller.ui.fontSize) ? controller.ui.fontSize : 14
     function overlayKey(data) {
         if (!data) return ""
-        return String(root.session.id || "") + ":" + String(data.id || data.pane || "session")
+        return String(root.safeSession.id || "") + ":" + String(data.id || data.pane || "session")
     }
     function defaultOverlayRect(data) {
         const rawPct = data && data.sizePercent !== undefined ? Number(data.sizePercent) : 70
@@ -59,30 +60,30 @@ Item {
         root.localOverlayVersion += 1
     }
     function focusTerminal() {
-        if (root.viewOnly || !root.isActiveTile || !root.visible || controller.dialogs.length || (root.session.overlays || []).length) return
-        if (root.session.split && root.session.splitFocused && !root.session.scratch) secondary.forceActiveFocus()
+        if (root.viewOnly || !root.isActiveTile || !root.visible || controller.dialogs.length || (root.safeSession.overlays || []).length) return
+        if (root.safeSession.split && root.safeSession.splitFocused && !root.safeSession.scratch) secondary.forceActiveFocus()
         else primary.forceActiveFocus()
     }
     onSessionChanged: {
-        const key = [session.id, session.active, root.isActiveTile, session.scratch, session.split, session.splitFocused,
-                     (session.overlays || []).map(o => o.id).join(",")].join(":")
+        const key = [root.safeSession.id, root.safeSession.active, root.isActiveTile, root.safeSession.scratch, root.safeSession.split, root.safeSession.splitFocused,
+                     (root.safeSession.overlays || []).map(o => o && o.id ? o.id : "").join(",")].join(":")
         if (key !== focusKey) {
             focusKey = key
             Qt.callLater(root.focusTerminal)
         }
     }
     function surface(role) {
-        const list = session.surfaces || []
-        for (let i = 0; i < list.length; ++i) if (list[i].kind === role) return list[i].paneID
+        const list = root.safeSession.surfaces || []
+        for (let i = 0; i < list.length; ++i) if (list[i] && list[i].kind === role) return list[i].paneID
         return ""
     }
     Rectangle { anchors.fill: parent; color: root.isLightTheme ? "#f4f6f9" : "#10151e" }
     Item {
         id: split
         anchors.fill: parent
-        readonly property bool splitActive: !!root.session.split && !root.session.scratch
-        readonly property bool verticalAxis: root.session.splitAxis === "horizontal"
-        readonly property real serverRatio: root.session.splitRatio || 0.5
+        readonly property bool splitActive: !!root.safeSession.split && !root.safeSession.scratch
+        readonly property bool verticalAxis: root.safeSession.splitAxis === "horizontal"
+        readonly property real serverRatio: root.safeSession.splitRatio || 0.5
         property bool draggingHandle: false
         property real dragRatio: 0.5
         readonly property real effectiveRatio: draggingHandle ? dragRatio : serverRatio
@@ -97,18 +98,18 @@ Item {
         }
         readonly property real firstSpan: Math.round(availSpan * clampedRatio(effectiveRatio))
         TerminalSurface {
-            id: primary; objectName: root.viewOnly ? "previewTerminal" : (root.isActiveTile ? "primaryTerminal" : "swarmTerminal-" + (root.session.id || ""))
+            id: primary; objectName: root.viewOnly ? "previewTerminal" : (root.isActiveTile ? "primaryTerminal" : "swarmTerminal-" + (root.safeSession.id || ""))
             fontSize: root.uiFontSize
             bridge: controller
-            paneId: root.session.scratch ? root.surface("scratch") : root.surface("primary")
+            paneId: root.safeSession.scratch ? root.surface("scratch") : root.surface("primary")
             viewOnly: root.viewOnly
             x: 0
             y: 0
             width: split.splitActive && !split.verticalAxis ? split.firstSpan : split.width
             height: split.splitActive && split.verticalAxis ? split.firstSpan : split.height
             onActivated: {
-                if (!root.session.active && root.session.id) controller.command("session.select", {}, root.session.id)
-                if (!root.session.scratch && root.session.id) controller.command("session.focus", {pane: "left"}, root.session.id)
+                if (!root.safeSession.active && root.safeSession.id) controller.command("session.select", {}, root.safeSession.id)
+                if (!root.safeSession.scratch && root.safeSession.id) controller.command("session.focus", {pane: "left"}, root.safeSession.id)
             }
             onContextMenuRequested: (x, y) => {
                 terminalContextMenu.targetSurface = primary
@@ -157,15 +158,15 @@ Item {
                 onReleased: {
                     const finalRatio = split.clampedRatio(split.dragRatio)
                     split.draggingHandle = false
-                    if (root.session.split && !root.viewOnly && Math.abs(finalRatio - split.serverRatio) > 0.01) {
-                        controller.command("session.resize", {splitRatio: finalRatio}, root.session.id)
+                    if (root.safeSession.split && !root.viewOnly && Math.abs(finalRatio - split.serverRatio) > 0.01) {
+                        controller.command("session.resize", {splitRatio: finalRatio}, root.safeSession.id)
                     }
                 }
                 onCanceled: split.draggingHandle = false
             }
         }
         TerminalSurface {
-            id: secondary; objectName: root.viewOnly ? "previewSplit" : (root.isActiveTile ? "splitTerminal" : "swarmSplit-" + (root.session.id || ""))
+            id: secondary; objectName: root.viewOnly ? "previewSplit" : (root.isActiveTile ? "splitTerminal" : "swarmSplit-" + (root.safeSession.id || ""))
             visible: split.splitActive
             fontSize: root.uiFontSize
             bridge: controller
@@ -176,8 +177,8 @@ Item {
             width: split.verticalAxis ? split.width : Math.max(0, split.width - split.firstSpan - split.handleThickness)
             height: split.verticalAxis ? Math.max(0, split.height - split.firstSpan - split.handleThickness) : split.height
             onActivated: {
-                if (!root.session.active && root.session.id) controller.command("session.select", {}, root.session.id)
-                if (root.session.id) controller.command("session.focus", {pane: "right"}, root.session.id)
+                if (!root.safeSession.active && root.safeSession.id) controller.command("session.select", {}, root.safeSession.id)
+                if (root.safeSession.id) controller.command("session.focus", {pane: "right"}, root.safeSession.id)
             }
             onContextMenuRequested: (x, y) => {
                 terminalContextMenu.targetSurface = secondary
@@ -188,21 +189,21 @@ Item {
     }
     Rectangle {
         anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 12; z: 4
-        visible: !!root.session.hud && !!root.session.hud.open
+        visible: !!root.safeSession.hud && !!root.safeSession.hud.open
         width: Math.min(root.width - 24, hudLabel.implicitWidth + 24); height: hudLabel.implicitHeight + 20
         color: root.isLightTheme ? "#e3e9f2" : "#263244"; radius: 6
-        Label { id: hudLabel; objectName: root.viewOnly ? "previewSessionHud" : "sessionHud"; anchors.fill: parent; anchors.margins: 10; text: root.session.hud ? root.session.hud.text : "";
+        Label { id: hudLabel; objectName: root.viewOnly ? "previewSessionHud" : "sessionHud"; anchors.fill: parent; anchors.margins: 10; text: root.safeSession.hud ? root.safeSession.hud.text : "";
             textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.isLightTheme ? "#1b2430" : "#e4e9f2" }
     }
     Repeater {
-        model: root.session.overlays || []
+        model: root.safeSession.overlays || []
         delegate: Item {
             id: overlayHost
             required property var modelData
-            readonly property var overlayData: modelData
+            readonly property var overlayData: modelData || ({})
             property bool leftPane: overlayData.pane === "left"
             property bool rightPane: overlayData.pane === "right"
-            property bool vertical: root.session.splitAxis !== "horizontal"
+            property bool vertical: root.safeSession.splitAxis !== "horizontal"
             readonly property int minOverlayW: Math.min(Math.max(1, overlayHost.width), 140)
             readonly property int minOverlayH: Math.min(Math.max(1, overlayHost.height), 90)
             readonly property var rectFrac: root.readOverlayRect(overlayData)
@@ -314,7 +315,7 @@ Item {
                     onClicked: {
                         const pane = overlayHost.overlayData.pane
                         root.resetOverlayRect(overlayHost.overlayData)
-                        controller.command("session.overlay.close", pane ? {pane: pane} : ({}), root.session.id)
+                        if (root.safeSession.id) controller.command("session.overlay.close", pane ? {pane: pane} : ({}), root.safeSession.id)
                         Qt.callLater(root.focusTerminal)
                     }
                 }
@@ -391,18 +392,18 @@ Item {
         MenuSeparator {}
         MenuItem {
             text: "Split Right"
-            enabled: !root.viewOnly && !!root.session.id
-            onTriggered: controller.command("session.split", {mode: "open", axis: "vertical"}, root.session.id)
+            enabled: !root.viewOnly && !!root.safeSession.id
+            onTriggered: controller.command("session.split", {mode: "open", axis: "vertical"}, root.safeSession.id)
         }
         MenuItem {
             text: "Split Down"
-            enabled: !root.viewOnly && !!root.session.id
-            onTriggered: controller.command("session.split", {mode: "open", axis: "horizontal"}, root.session.id)
+            enabled: !root.viewOnly && !!root.safeSession.id
+            onTriggered: controller.command("session.split", {mode: "open", axis: "horizontal"}, root.safeSession.id)
         }
         MenuItem {
             text: "Toggle Scratch"
-            enabled: !root.viewOnly && !!root.session.id
-            onTriggered: controller.command("session.scratch", {mode: "toggle"}, root.session.id)
+            enabled: !root.viewOnly && !!root.safeSession.id
+            onTriggered: controller.command("session.scratch", {mode: "toggle"}, root.safeSession.id)
         }
     }
 }

@@ -10,7 +10,7 @@ ApplicationWindow {
     width: 1280; height: 820; minimumWidth: 760; minimumHeight: 460
     visible: true
     title: controller.windowName && controller.windowName !== "shellstead" ? "Shellstead — " + controller.windowName : "Shellstead"
-    onClosing: function(close) { app.persistGuiLayout(); close.accepted = true; controller.quit() }
+    onClosing: function(close) { app.persistGuiLayout(true); close.accepted = true; controller.quit() }
     onWidthChanged: {
         if (!app.guiLayoutReady) return
         if (app.visibility === Window.Windowed && app.width >= app.minimumWidth) app.lastNormalWidth = Math.round(app.width)
@@ -45,7 +45,7 @@ ApplicationWindow {
         app.scheduleGuiLayoutSave()
     }
     Component.onCompleted: app.restoreGuiLayout()
-    Component.onDestruction: app.persistGuiLayout()
+    Component.onDestruction: app.persistGuiLayout(true)
     color: bgColor
     palette.window: bgColor; palette.windowText: textColor
     palette.base: isLight ? "#ffffff" : "#1c2532"; palette.text: textColor; palette.button: isLight ? "#dce3ec" : "#253143"
@@ -78,6 +78,7 @@ ApplicationWindow {
     property var savedGuiLayout: ({})
     property bool guiLayoutReady: false
     property bool swarmsHydrated: false
+    property bool persistedOnExit: false
     property int lastNormalWidth: 1280
     property int lastNormalHeight: 820
     property int lastNormalX: 0
@@ -122,11 +123,26 @@ ApplicationWindow {
             if (controller.supportsWindowPositioning && win.x !== undefined && win.y !== undefined) {
                 const wx = Math.round(win.x)
                 const wy = Math.round(win.y)
-                app.lastNormalX = wx
-                app.lastNormalY = wy
-                app.hasNormalPos = true
-                app.x = wx
-                app.y = wy
+                const screens = Qt.application.screens || []
+                let onScreen = !screens.length
+                for (let si = 0; si < screens.length; ++si) {
+                    const sc = screens[si]
+                    const sx = sc.virtualX !== undefined ? sc.virtualX : 0
+                    const sy = sc.virtualY !== undefined ? sc.virtualY : 0
+                    const sw = sc.width || 0
+                    const sh = sc.height || 0
+                    if (wx + 40 > sx && wx < sx + sw - 40 && wy + 40 > sy && wy < sy + sh - 40) {
+                        onScreen = true
+                        break
+                    }
+                }
+                if (onScreen) {
+                    app.lastNormalX = wx
+                    app.lastNormalY = wy
+                    app.hasNormalPos = true
+                    app.x = wx
+                    app.y = wy
+                }
             }
             if (win.fullscreen === true) app.visibility = Window.FullScreen
             else if (win.maximized === true) app.visibility = Window.Maximized
@@ -160,6 +176,7 @@ ApplicationWindow {
                 }
             }
         }
+        if (!roots.length) return
         const nextModes = Object.assign({}, app.swarmModes)
         const nextLayouts = Object.assign({}, app.swarmLayouts)
         const nextLeads = Object.assign({}, app.swarmLeads)
@@ -335,10 +352,68 @@ ApplicationWindow {
             swarms: swarms
         }
     }
-    function persistGuiLayout() {
+    function persistGuiLayout(isExit) {
         if (!app.guiLayoutReady) return
+        if (isExit === true) {
+            if (app.persistedOnExit) return
+            app.persistedOnExit = true
+        }
         guiLayoutSaveTimer.stop()
         controller.saveGuiLayout(app.buildGuiLayoutSnapshot())
+    }
+    function pruneStaleUiMaps() {
+        const spaces = controller.workspaces || []
+        const liveRoots = {}
+        const liveSessions = {}
+        const liveOverlays = {}
+        for (let wi = 0; wi < spaces.length; ++wi) {
+            const sessions = spaces[wi].sessions || []
+            for (let ri = 0; ri < sessions.length; ++ri) {
+                const r = sessions[ri]
+                if (!r || !r.id) continue
+                liveRoots[r.id] = true
+                liveSessions[r.id] = true
+                const ros = r.overlays || []
+                for (let oi = 0; oi < ros.length; ++oi) {
+                    const ov = ros[oi]
+                    if (ov) liveOverlays[r.id + ":" + String(ov.id || ov.pane || "session")] = true
+                }
+                const comps = r.companions || []
+                for (let ci = 0; ci < comps.length; ++ci) {
+                    const c = comps[ci]
+                    if (!c || !c.id) continue
+                    liveSessions[c.id] = true
+                    const cos = c.overlays || []
+                    for (let oi = 0; oi < cos.length; ++oi) {
+                        const ov = cos[oi]
+                        if (ov) liveOverlays[c.id + ":" + String(ov.id || ov.pane || "session")] = true
+                    }
+                }
+            }
+        }
+        const pruneMap = (map, allowed) => {
+            let changed = false
+            const next = {}
+            const keys = Object.keys(map || {})
+            for (let i = 0; i < keys.length; ++i) {
+                if (allowed[keys[i]]) next[keys[i]] = map[keys[i]]
+                else changed = true
+            }
+            return changed ? next : null
+        }
+        const nextModes = pruneMap(app.swarmModes, liveRoots)
+        if (nextModes) app.swarmModes = nextModes
+        const nextLayouts = pruneMap(app.swarmLayouts, liveRoots)
+        if (nextLayouts) app.swarmLayouts = nextLayouts
+        const nextLeads = pruneMap(app.swarmLeads, liveRoots)
+        if (nextLeads) app.swarmLeads = nextLeads
+        const nextHidden = pruneMap(app.swarmHidden, liveSessions)
+        if (nextHidden) app.swarmHidden = nextHidden
+        const nextOverlayRects = pruneMap(app.overlayRects, liveOverlays)
+        if (nextOverlayRects) {
+            app.overlayRects = nextOverlayRects
+            app.overlayRectVersion += 1
+        }
     }
     readonly property var currentRootSession: app.rootSessionFor(controller.selectedSession, controller.workspaces)
     readonly property string currentSwarmMode: app.swarmModeFor(currentRootSession.id || "", app.swarmModes)
@@ -1075,7 +1150,7 @@ ApplicationWindow {
     Connections {
         target: controller
         function onWindowClosedRequested() {
-            app.persistGuiLayout()
+            app.persistGuiLayout(true)
         }
         function onCommandFinished(commandName, response) {
             if (commandName === "dashboard.control" && app.pendingDashboardCommands > 0) {
@@ -1130,6 +1205,8 @@ ApplicationWindow {
             app.lastServerGeom = nextGeom
             if (!app.swarmsHydrated && controller.workspaces && controller.workspaces.length > 0) {
                 app.hydrateSwarmsFromSaved()
+            } else if (app.swarmsHydrated) {
+                app.pruneStaleUiMaps()
             }
         }
     }
@@ -1146,11 +1223,16 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+="; onActivated: controller.command("font.inc", {}) }
     Shortcut { sequence: "Ctrl+-"; onActivated: controller.command("font.dec", {}) }
     Shortcut { sequence: "Ctrl+0"; onActivated: controller.command("font.reset", {}) }
-    Shortcut { sequence: "Ctrl+Shift+Q"; onActivated: { app.persistGuiLayout(); controller.quit() } }
+    Shortcut { sequence: "Ctrl+Shift+Q"; onActivated: { app.persistGuiLayout(true); controller.quit() } }
     header: ToolBar {
+        id: mainToolbar
+        readonly property bool compact: app.width < 940
         background: Rectangle { color: app.chromeColor; border.color: app.borderColor }
         RowLayout {
-            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
+            anchors.fill: parent
+            anchors.leftMargin: mainToolbar.compact ? 6 : 10
+            anchors.rightMargin: mainToolbar.compact ? 6 : 10
+            spacing: mainToolbar.compact ? 4 : 10
             ToolButton {
                 id: sidebarButton
                 objectName: "sidebarButton"
@@ -1200,10 +1282,10 @@ ApplicationWindow {
                     onClicked: aboutDialog.open()
                 }
             }
-            Label { text: controller.selectedSession.name || "Terminal"; color: app.isLight ? "#334155" : "#c5cfdd"; elide: Text.ElideRight; Layout.fillWidth: true }
-            ToolButton { objectName: "newWindowButton"; text: "Window +"; onClicked: controller.command("window.new", {}) }
-            ToolButton { text: "Split ↔"; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.split", {mode: "on", axis: "vertical"}) }
-            ToolButton { text: "Split ↕"; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.split", {mode: "on", axis: "horizontal"}) }
+            Label { text: (controller.selectedSession && controller.selectedSession.name) ? controller.selectedSession.name : "Terminal"; color: app.isLight ? "#334155" : "#c5cfdd"; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 36 }
+            ToolButton { objectName: "newWindowButton"; visible: !mainToolbar.compact; text: "Window +"; onClicked: controller.command("window.new", {}) }
+            ToolButton { visible: !mainToolbar.compact; text: "Split ↔"; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.split", {mode: "on", axis: "vertical"}) }
+            ToolButton { visible: !mainToolbar.compact; text: "Split ↕"; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.split", {mode: "on", axis: "horizontal"}) }
             ToolButton {
                 objectName: "addPanelButton"
                 text: "Panel +"
@@ -1221,10 +1303,27 @@ ApplicationWindow {
                 ToolTip.text: "Switch multi-panel swarm layout"
                 onClicked: swarmLayoutMenu.popup(swarmLayoutButton, 0, swarmLayoutButton.height)
             }
-            ToolButton { text: "Scratch"; checkable: true; checked: !!controller.selectedSession.scratch; onClicked: controller.command("session.scratch", {mode: "toggle"}) }
-            ToolButton { text: "Quick"; onClicked: controller.toggleQuick() }
+            ToolButton { visible: !mainToolbar.compact; text: "Scratch"; checkable: true; checked: !!controller.selectedSession.scratch; onClicked: controller.command("session.scratch", {mode: "toggle"}) }
+            ToolButton { visible: !mainToolbar.compact; text: "Quick"; onClicked: controller.toggleQuick() }
             ToolButton { objectName: "dashboardButton"; text: "Dashboard"; checkable: true; checked: app.dashboardVisible; onClicked: app.setDashboardVisible(!app.dashboardVisible) }
-            ToolButton { objectName: "quitButton"; text: "Quit"; onClicked: { app.persistGuiLayout(); controller.quit() } }
+            ToolButton {
+                id: toolbarOverflowButton
+                objectName: "toolbarOverflowButton"
+                visible: mainToolbar.compact
+                text: "⋯"
+                ToolTip.visible: hovered
+                ToolTip.text: "More actions"
+                onClicked: toolbarOverflowMenu.popup(toolbarOverflowButton, 0, toolbarOverflowButton.height)
+                Menu {
+                    id: toolbarOverflowMenu
+                    MenuItem { text: "Window +"; onTriggered: controller.command("window.new", {}) }
+                    MenuItem { text: "Split ↔"; enabled: !!controller.selectedSession.id; onTriggered: controller.command("session.split", {mode: "on", axis: "vertical"}) }
+                    MenuItem { text: "Split ↕"; enabled: !!controller.selectedSession.id; onTriggered: controller.command("session.split", {mode: "on", axis: "horizontal"}) }
+                    MenuItem { text: "Scratch"; checkable: true; checked: !!controller.selectedSession.scratch; onTriggered: controller.command("session.scratch", {mode: "toggle"}) }
+                    MenuItem { text: "Quick"; onTriggered: controller.toggleQuick() }
+                }
+            }
+            ToolButton { objectName: "quitButton"; text: "Quit"; onClicked: { app.persistGuiLayout(true); controller.quit() } }
         }
     }
     Item {
@@ -1238,7 +1337,7 @@ ApplicationWindow {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.left: parent.left
-            width: app.sidebarPreferredWidth
+            width: Math.min(app.sidebarPreferredWidth, Math.max(180, Math.round(mainSplit.width * 0.55)))
             color: app.sidebarColor
             ColumnLayout {
                 anchors.fill: parent; anchors.margins: 12; spacing: 10
@@ -2330,7 +2429,7 @@ ApplicationWindow {
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: Qt.callLater(function() { workspaceName.forceActiveFocus() })
         TextField { id: workspaceName; placeholderText: "Workspace name"; focus: true; onAccepted: workspaceDialog.accept() }
-        onAccepted: { if (workspaceName.text.trim()) controller.command("workspace.new", {name: workspaceName.text.replace(/[\r\n\t]+/g, " ").trim()}); workspaceName.clear() }
+        onAccepted: { const clean = workspaceName.text.replace(/[\x00-\x1f\x7f]+/g, " ").trim(); if (clean) controller.command("workspace.new", {name: clean}); workspaceName.clear() }
     }
     Dialog {
         id: renameDialog
@@ -2359,7 +2458,7 @@ ApplicationWindow {
             onAccepted: renameDialog.accept()
         }
         onAccepted: {
-            const clean = renameInput.text.replace(/[\r\n\t]+/g, " ").trim()
+            const clean = renameInput.text.replace(/[\x00-\x1f\x7f]+/g, " ").trim()
             if (clean && renameDialog.commandName && renameDialog.targetId) {
                 controller.command(renameDialog.commandName, {name: clean}, renameDialog.targetId)
             }
@@ -2382,7 +2481,7 @@ ApplicationWindow {
             RowLayout {
                 spacing: 12
                 Image {
-                    source: "qrc:/packaging/linux/local.shellstead.Shellstead.svg"
+                    source: "qrc:/packaging/linux/io.github.vladush.Shellstead.svg"
                     Layout.preferredWidth: 36
                     Layout.preferredHeight: 36
                     sourceSize.width: 36
@@ -2453,7 +2552,7 @@ ApplicationWindow {
     Dialog {
         id: prompt; objectName: "remotePrompt"; anchors.centerIn: parent; width: Math.min(620, app.width - 60); modal: true
         focus: true
-        contentHeight: prompt.job && prompt.job.kind === "pick" ? 380 : 160
+        contentHeight: Math.min(prompt.job && prompt.job.kind === "pick" ? 380 : 160, Math.max(140, app.height - 100))
         closePolicy: Popup.CloseOnEscape
         property var job: controller.dialogs.length ? controller.dialogs[0] : null
         property var config: job ? job.args : ({})
@@ -2466,7 +2565,8 @@ ApplicationWindow {
             const out = []
             for (let k = 0; k < items.length; ++k) {
                 const item = items[k]
-                const hay = (item.label || "").toLowerCase()
+                if (!item) continue
+                const hay = (item.label ? String(item.label) : "").toLowerCase()
                 let j = 0
                 for (let i = 0; i < hay.length && j < needle.length; ++i) if (hay[i] === needle[j]) ++j
                 if (j === needle.length) out.push(item)
@@ -2515,37 +2615,32 @@ ApplicationWindow {
                     }
                 }
             }
-            ScrollView {
-                id: pickScroll
+            ListView {
+                id: pickList
+                objectName: "pickList"
                 visible: prompt.job && prompt.job.kind === "pick"
+                clip: true
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 Layout.preferredWidth: prompt.width - 40
-                Layout.preferredHeight: 300
+                Layout.preferredHeight: visible ? Math.min(300, Math.max(120, app.height - 190)) : 0
                 implicitWidth: prompt.width - 40
-                implicitHeight: visible ? 300 : 0
-                contentWidth: availableWidth
-                contentHeight: pickColumn.height
-                Column {
-                    id: pickColumn
-                    width: pickScroll.availableWidth > 0 ? pickScroll.availableWidth : (prompt.width - 40)
-                    height: childrenRect.height
-                    Repeater {
-                        model: prompt.config.items || []
-                        delegate: ItemDelegate {
-                            required property var modelData
-                            width: parent ? parent.width : (prompt.width - 40)
-                            visible: {
-                                const needle = query.text.toLowerCase(), hay = modelData.label.toLowerCase()
-                                let j = 0; for (let i = 0; i < hay.length && j < needle.length; ++i) if (hay[i] === needle[j]) ++j
-                                return j === needle.length
-                            }
-                            height: visible ? implicitHeight : 0
-                            objectName: "pick-" + modelData.id
-                            highlighted: prompt.selectedIndex >= 0 && prompt.selectedIndex < prompt.filteredItems.length && prompt.filteredItems[prompt.selectedIndex].id === modelData.id
-                            text: modelData.label + (modelData.subtitle ? "  ·  " + modelData.subtitle : "")
-                            onClicked: controller.answer(prompt.job.id, modelData.id, "")
-                        }
-                    }
+                implicitHeight: visible ? Math.min(300, Math.max(120, app.height - 190)) : 0
+                model: prompt.filteredItems
+                currentIndex: prompt.selectedIndex
+                highlightMoveDuration: 0
+                ScrollBar.vertical: ScrollBar {}
+                onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex < count) positionViewAtIndex(currentIndex, ListView.Contain)
+                onCountChanged: if (prompt.selectedIndex >= 0 && prompt.selectedIndex < count) positionViewAtIndex(prompt.selectedIndex, ListView.Contain)
+                delegate: ItemDelegate {
+                    required property var modelData
+                    required property int index
+                    width: pickList.width
+                    objectName: "pick-" + (modelData && modelData.id ? modelData.id : "")
+                    highlighted: index === prompt.selectedIndex
+                    text: (modelData && modelData.label ? String(modelData.label) : "") +
+                          (modelData && modelData.subtitle ? "  ·  " + String(modelData.subtitle) : "")
+                    onClicked: if (prompt.job && modelData) controller.answer(prompt.job.id, modelData.id, "")
                 }
             }
             ScrollView {
@@ -2576,7 +2671,10 @@ ApplicationWindow {
         }
     }
     Window {
-        id: quickWindow; objectName: "quickWindow"; width: 800; height: 440; title: "Quick Terminal"
+        id: quickWindow; objectName: "quickWindow"
+        width: Screen.desktopAvailableWidth > 0 ? Math.min(800, Math.max(320, Screen.desktopAvailableWidth - 40)) : 800
+        height: Screen.desktopAvailableHeight > 0 ? Math.min(440, Math.max(200, Screen.desktopAvailableHeight - 80)) : 440
+        title: "Quick Terminal"
         color: app.bgColor; flags: Qt.Tool | Qt.WindowStaysOnTopHint
         visible: controller.quickVisible
         onVisibleChanged: if (visible) { requestActivate(); quickTerminal.forceActiveFocus() }
