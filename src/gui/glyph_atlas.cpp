@@ -25,7 +25,11 @@ void GlyphAtlas::reset(int atlasSize, QSize tileSize, const QFont& font) {
 
     image_ = QImage(atlasSize_, atlasSize_, QImage::Format_RGBA8888);
     image_.fill(Qt::transparent);
-    image_.setPixelColor(0, 0, Qt::white);
+    for (int py = 0; py < 2; ++py) {
+        for (int px = 0; px < 2; ++px) {
+            image_.setPixelColor(px, py, Qt::white);
+        }
+    }
 
     entries_.clear();
     lru_.clear();
