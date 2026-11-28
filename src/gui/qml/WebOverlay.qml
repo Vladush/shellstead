@@ -5,12 +5,19 @@ WebEngineView {
     objectName: "webOverlay"
     property string format: ""
     property string content: ""
+    property bool refreshQueued: false
+    function scheduleRefresh() {
+        if (refreshQueued) return
+        refreshQueued = true
+        Qt.callLater(refresh)
+    }
     function refresh() {
+        refreshQueued = false
         if (format === "html") loadHtml(content)
         else if (format === "url") url = content
     }
-    onFormatChanged: refresh()
-    onContentChanged: refresh()
+    onFormatChanged: scheduleRefresh()
+    onContentChanged: scheduleRefresh()
     settings.localContentCanAccessFileUrls: false
     settings.localContentCanAccessRemoteUrls: false
     settings.javascriptCanAccessClipboard: false

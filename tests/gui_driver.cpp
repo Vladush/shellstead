@@ -433,7 +433,8 @@ int main(int argc,char**argv) {
             wait([&]{return find("remotePrompt")->property("visible").toBool();},"picker not visible");
             find("remoteQuery")->setProperty("text","bt");
             wait([&]{return find("pick-beta")&&find("pick-beta")->property("visible").toBool();},"filtered item missing");
-            require(!find("pick-alpha")->property("visible").toBool(),"fuzzy filter mismatch");
+            auto* alphaItem = find("pick-alpha");
+            require(!alphaItem || !alphaItem->property("visible").toBool(),"fuzzy filter mismatch");
             click("pick-beta");
             wait([&]{return rpc("pick.result",{},pick).at("pick").value("result","")=="picked";},"picker did not resolve");
             auto ask=rpc("ask.open",{{"title","Native prompt"},{"input","line"},{"buttons",Json::array({{{"id","go"},{"label","Continue"}}})}}).at("id").get<std::string>();
@@ -1179,6 +1180,61 @@ int main(int argc,char**argv) {
         require(window->rendererInterface()->graphicsApi()!=QSGRendererInterface::Software,"software scenegraph cannot test QRhi surface");
         require(window->grabWindow().save(QString::fromStdString(screenshot+".png")),"terminal screenshot");
         if (mode == "exercise") {
+            if (!window->isActive()) {
+                window->requestActivate();
+                if (!QTest::qWaitFor([&] { return window->isActive(); }, 2000)) {
+                    window->requestActivate();
+                }
+            }
+            // D04: 40-item picker auto-scrolls on keyboard Down navigation and submits visible selection.
+            Json manyItems = Json::array();
+            for (int i = 0; i < 40; ++i) {
+                manyItems.push_back({{"id", "choice-" + std::to_string(i)}, {"label", "Choice " + std::to_string(i)}});
+            }
+            const auto longPick = rpc("pick.open", {{"items", std::move(manyItems)}}).at("id").get<std::string>();
+            wait([&] {
+                auto* p = find("remotePrompt");
+                auto* l = find("pickList");
+                return p && p->property("visible").toBool() && p->property("shownJob").toString().toStdString() == longPick &&
+                       l && l->property("count").toInt() == 40;
+            }, "D04 40-choice picker not ready");
+            auto* queryItem = qobject_cast<QQuickItem*>(find("remoteQuery"));
+            require(queryItem, "remoteQuery missing for D04 check");
+            queryItem->forceActiveFocus();
+            for (int step = 0; step < 20; ++step) {
+                QTest::keyClick(window, Qt::Key_Down);
+            }
+            wait([&] { return find("remotePrompt")->property("selectedIndex").toInt() == 20; }, "D04 selectedIndex did not advance to 20");
+            wait([&] {
+                auto* listItem = qobject_cast<QQuickItem*>(find("pickList"));
+                auto* target = qobject_cast<QQuickItem*>(find("pick-choice-20"));
+                if (!listItem || !target) return false;
+                const double contentY = listItem->property("contentY").toDouble();
+                const double listH = listItem->height();
+                const double itemY = target->y();
+                const double itemH = target->height();
+                return contentY > 0.0 && itemY >= contentY - 1.0 && itemY + itemH <= contentY + listH + 1.0;
+            }, "D04 selected picker item 20 was not scrolled into view");
+            QTest::keyClick(window, Qt::Key_Return);
+            wait([&] {
+                const auto res = rpc("pick.result", {}, longPick).at("pick");
+                return res.value("result", "") == "picked" && res.value("id", "") == "choice-20";
+            }, "D04 Enter did not pick item 20");
+
+            // D05: Main toolbar does not overflow at minimum 760x460 size.
+            window->resize(760, 460);
+            wait([&] {
+                auto* overflow = qobject_cast<QQuickItem*>(find("toolbarOverflowButton"));
+                auto* quitBtn = qobject_cast<QQuickItem*>(find("quitButton"));
+                return overflow && overflow->isVisible() && quitBtn &&
+                       (quitBtn->mapToScene(QPointF(quitBtn->width(), 0)).x() <= static_cast<double>(window->width()) + 0.5);
+            }, "D05 toolbar overflowed or overflow button missing at 760x460");
+            window->resize(1280, 800);
+            wait([&] {
+                auto* overflow = qobject_cast<QQuickItem*>(find("toolbarOverflowButton"));
+                return window->width() >= 1200 && overflow && !overflow->isVisible();
+            }, "toolbar did not restore non-compact layout at 1280x800");
+
             QSignalSpy closedSpy(&bridge, &Bridge::windowClosedRequested);
             click("quitButton");
             require(closedSpy.count() == 1, "Quit button did not request window exit");
