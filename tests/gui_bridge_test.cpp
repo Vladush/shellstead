@@ -566,7 +566,29 @@ void test_gui_layout_store() {
         future << R"({"version":2,"sidebarVisible":false})";
     }
     require(load_gui_layout(storePath).isEmpty(), "unsupported gui layout version must return empty map");
-    std::cout << "PASS: GUI layout store roundtrip, sanitization, and corrupt-file fallback verified\n";
+
+    // Transport disconnect resets connected state and drops queued transient input.
+    {
+        QTemporaryDir ddir; require(ddir.isValid(), "disconnect temp dir");
+        auto wait = [](auto check, const char* message) { require(QTest::qWaitFor(check, 5000), message); };
+        Peer dpeer; dpeer.capable = true;
+        ServerOptions dopts;
+        dopts.socket_path = (ddir.path() + "/unused.sock").toStdString();
+        dopts.token_path = (ddir.path() + "/token").toStdString();
+        dopts.unix_enabled = false;
+        dopts.tcp_port = 0;
+        ControlServer dserver(dopts, [&](const Json& req) { return dpeer.respond(req); });
+        dserver.start();
+        const auto dtok = read_token(dopts.token_path);
+        Bridge dbridge("tcp://127.0.0.1:" + std::to_string(dserver.tcp_port()), dtok, "window");
+        wait([&] { return dbridge.connected(); }, "disconnect test initial connect");
+        dbridge.addSurface(QStringLiteral("pane"));
+        wait([&] { return !dbridge.cachedFrame(QStringLiteral("pane")).isEmpty(); }, "disconnect test frame cached");
+        dserver.stop();
+        wait([&] { return !dbridge.connected(); }, "bridge did not transition to disconnected when server stopped");
+        require(dbridge.cachedFrame(QStringLiteral("pane")).isEmpty(), "disconnect did not clear cached frames");
+    }
+    std::cout << "PASS: GUI layout store roundtrip, sanitization, corrupt-file fallback, and disconnect reset verified\n";
 }
 }
 int main(int argc, char** argv) {

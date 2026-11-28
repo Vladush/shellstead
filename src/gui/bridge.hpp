@@ -39,7 +39,8 @@ public:
            bool webengineEnabled = false, QString webOverlayUrl = {},
            QString webengineStatus = {}, QString webengineVersion = {},
            bool webengineVersionMismatch = false, bool webengineFailed = false,
-           QString guiLayoutPath = {}, QObject* parent = nullptr);
+           QString guiLayoutPath = {}, std::string readyFile = {}, std::string tokenFile = {},
+           QObject* parent = nullptr);
     ~Bridge() override;
     Bridge(const Bridge&) = delete;
     Bridge& operator=(const Bridge&) = delete;
@@ -91,7 +92,7 @@ private:
     void dropFrame(const QString&, bool resetSurface);
     void trimCache();
     void failure(const QString&);
-    std::string endpoint_, token_, window_, platform_;
+    std::string endpoint_, token_, window_, platform_, readyFile_, tokenFile_;
     mutable std::mutex mutex_;
     std::deque<shellstead::Json> commands_;
     struct Subscription { int references = 0; std::uint64_t generation = 0, revision = 0; bool owned = false; };
@@ -119,6 +120,7 @@ private:
     static constexpr qsizetype cacheEntryLimit_ = 32, cacheByteLimit_ = static_cast<qsizetype>(16) * 1024 * 1024;
     QString quickPane_, error_, webOverlayUrl_, webengineStatus_, webengineVersion_, guiLayoutPath_;
     bool webengineEnabled_ = false, webengineVersionMismatch_ = false, webengineFailed_ = false;
-    bool quickVisible_ = false, connected_ = false, shuttingDown_ = false;
+    bool quickVisible_ = false, shuttingDown_ = false;
+    std::atomic<bool> connected_{false};
     std::uint64_t stateRevision_ = 0, activation_ = 0;
 };

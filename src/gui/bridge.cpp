@@ -12,11 +12,21 @@
 #include <QGuiApplication>
 #include <cmath>
 #include <condition_variable>
+#include <fstream>
+#include <stdexcept>
 #include <unordered_set>
 #include <utility>
 
 using shellstead::Json;
 namespace {
+struct RpcAppError final : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+bool isTransientTerminalCommand(std::string_view name) noexcept {
+    return name == "shellstead.input" || name == "shellstead.key" ||
+           name == "shellstead.paste" || name == "shellstead.scroll" ||
+           name == "shellstead.resize";
+}
 QVariant toVariant(const Json& value) {
     switch (value.type()) {
     case Json::value_t::null:
@@ -166,9 +176,12 @@ Bridge::Bridge(std::string endpoint, std::string token, std::string window,
                bool webengineEnabled, QString webOverlayUrl,
                QString webengineStatus, QString webengineVersion,
                bool webengineVersionMismatch, bool webengineFailed,
-               QString guiLayoutPath, QObject* parent)
+               QString guiLayoutPath, std::string readyFile, std::string tokenFile,
+               QObject* parent)
     : QObject(parent), endpoint_(std::move(endpoint)), token_(std::move(token)), window_(std::move(window)),
       platform_(QGuiApplication::platformName().toStdString()),
+      readyFile_(std::move(readyFile)),
+      tokenFile_(std::move(tokenFile)),
       webOverlayUrl_(std::move(webOverlayUrl)),
       webengineStatus_(webengineStatus.isEmpty()
                            ? (webengineEnabled ? QStringLiteral("Loaded") : QStringLiteral("Unavailable"))
@@ -189,7 +202,7 @@ Bridge::Bridge(std::string endpoint, std::string token, std::string window,
     connect(quickAction, &QAction::triggered, this, &Bridge::toggleQuick);
     connect(quitAction, &QAction::triggered, this, &Bridge::quit);
     connect(shutdownAction, &QAction::triggered, this, &Bridge::shutdownAndQuit);
-    tray_ = std::make_unique<QSystemTrayIcon>(QIcon(":/packaging/linux/local.shellstead.Shellstead.svg"), this);
+    tray_ = std::make_unique<QSystemTrayIcon>(QIcon(":/packaging/linux/io.github.vladush.Shellstead.svg"), this);
     tray_->setToolTip("Shellstead");
     connect(tray_.get(), &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
         if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) emit windowActivationRequested();
@@ -209,9 +222,22 @@ Bridge::~Bridge() {
     trayMenu_.reset();
 }
 void Bridge::command(const QString& name, const QVariantMap& args, const QString& target) {
-    Json payload = {{"cmd", name.toStdString()}, {"target", target.toStdString()}, {"args", json(args)}};
+    const auto cmdName = name.toStdString();
+    const bool isShutdown = (cmdName == "shellstead.shutdown");
+    if (!connected_.load() && !isShutdown && isTransientTerminalCommand(cmdName)) return;
+    Json payload = {{"cmd", cmdName}, {"target", target.toStdString()}, {"args", json(args)}};
     {
         std::scoped_lock lock(mutex_);
+        if (isShutdown) {
+            commands_.push_front(std::move(payload));
+            return;
+        }
+        if (cmdName == "shellstead.resize" && !commands_.empty() &&
+            commands_.back().value("cmd", std::string{}) == "shellstead.resize" &&
+            commands_.back().value("target", std::string{}) == payload.value("target", std::string{})) {
+            commands_.back() = std::move(payload);
+            return;
+        }
         if (commands_.size() < 256) {
             commands_.push_back(std::move(payload));
             return;
@@ -252,7 +278,7 @@ void Bridge::removeSurface(const QString& id) {
 }
 void Bridge::failure(const QString& message) {
     error_ = message; emit connectionChanged();
-    if (shuttingDown_) emit windowClosedRequested();
+    if (shuttingDown_ && message != QStringLiteral("Input queue is full")) emit windowClosedRequested();
 }
 QVariantMap Bridge::diagnostics() const {
     std::scoped_lock lock(mutex_);
@@ -293,10 +319,16 @@ void Bridge::beginEpoch(std::uint64_t epoch) {
     if (epoch != epoch_) return;
     stateRevision_ = 0; activation_ = 0; ownedPanes_.clear(); cache_.clear(); cacheBytes_ = 0;
     std::vector<QString> reset;
-    { std::scoped_lock lock(mutex_); for (auto& [id, subscription] : surfaces_) {
-        subscription.revision = 0; subscription.generation = ++nextGeneration_; subscription.owned = false;
-        reset.push_back(QString::fromStdString(id));
-    } }
+    {
+        std::scoped_lock lock(mutex_);
+        std::erase_if(commands_, [](const Json& entry) {
+            return isTransientTerminalCommand(entry.value("cmd", std::string{}));
+        });
+        for (auto& [id, subscription] : surfaces_) {
+            subscription.revision = 0; subscription.generation = ++nextGeneration_; subscription.owned = false;
+            reset.push_back(QString::fromStdString(id));
+        }
+    }
     for (const auto& id : reset) emit frameReset(id);
 }
 void Bridge::loop(std::stop_token stop) {
@@ -305,6 +337,23 @@ void Bridge::loop(std::stop_token stop) {
     std::size_t nextSurface = 0;
     bool metadataCursor = false;
     bool frameRuns = false;
+    auto refreshEndpointAndToken = [&] {
+        if (!readyFile_.empty()) {
+            try {
+                std::ifstream file(shellstead::fs_path(readyFile_));
+                if (file) {
+                    const auto content = shellstead::read_bounded_stream(file, shellstead::request_limit);
+                    auto ready = shellstead::parse_json_bounded(content);
+                    if (ready.contains("socket") && ready.at("socket").is_string()) {
+                        endpoint_ = ready.at("socket").get<std::string>();
+                    }
+                }
+            } catch (...) {}
+        }
+        if (!tokenFile_.empty()) {
+            try { token_ = shellstead::read_token(tokenFile_); } catch (...) {}
+        }
+    };
     auto send = [&](Json request) {
         if (!request.contains("args")) request["args"] = Json::object();
         if (!window_.empty() && !request["args"].contains("window") &&
@@ -312,8 +361,8 @@ void Bridge::loop(std::stop_token stop) {
             request["args"]["window"] = window_;
         }
         if (!token_.empty()) request["token"] = token_;
-        auto result = Json::parse(shellstead::rpc(endpoint_, request, 5, stop));
-        if (!result.value("ok", false)) throw std::runtime_error(result.value("error", "request failed"));
+        auto result = shellstead::parse_json_bounded(shellstead::rpc(endpoint_, request, 5, stop));
+        if (!result.value("ok", false)) throw RpcAppError(result.value("error", "request failed"));
         return result;
     };
     while (!stop.stop_requested()) {
@@ -347,7 +396,7 @@ void Bridge::loop(std::stop_token stop) {
                         if (shuttingDown_ && isShutdown) emit windowClosedRequested();
                     })) break;
                     if (isShutdown) return;
-                } catch (const std::exception& error) {
+                } catch (const RpcAppError& error) {
                     std::string message = error.what();
                     if (!deliver(stop, [this, epoch, message = std::move(message)] {
                         if (epoch == epoch_) failure(QString::fromUtf8(message));
@@ -384,13 +433,16 @@ void Bridge::loop(std::stop_token stop) {
                 if (epoch != epoch_) return;
                 beginEpoch(epoch); connected_ = false; failure(QString::fromUtf8(message));
             })) break;
+            refreshEndpointAndToken();
             for (int i = 0; i < 20 && !stop.stop_requested(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
         // 120 Hz capture target; presentation remains synchronized to the display refresh rate.
         std::this_thread::sleep_until(began + std::chrono::microseconds(8333));
     }
-    // Stop cancels an active RPC, but still attempt the small lease release.
-    if (!client.empty()) { try { shellstead::rpc(endpoint_, {{"cmd", "shellstead.detach"}, {"target", client}, {"token", token_}}, 1); } catch (...) {} }
+    // Stop cancels an active RPC, but still attempt the small lease release when live.
+    if (!client.empty() && connected_.load()) {
+        try { shellstead::rpc(endpoint_, {{"cmd", "shellstead.detach"}, {"target", client}, {"token", token_}}, 1); } catch (...) {}
+    }
 }
 void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, std::uint64_t>& tickets) {
     if (epoch != epoch_) return;
