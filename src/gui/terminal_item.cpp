@@ -157,7 +157,10 @@ void TerminalItem::sendKey(QKeyEvent* event, int action) {
     bridge_->command("shellstead.key", {{"key",key},{"mods",bits},{"consumed",consumed},
         {"codepoint",unshifted},{"text",text},{"action",action}}, paneId_);
 }
-void TerminalItem::inputMethodEvent(QInputMethodEvent* event) { send(event->commitString()); event->accept(); }
+void TerminalItem::inputMethodEvent(QInputMethodEvent* event) {
+    if (!event->commitString().isEmpty()) send(event->commitString());
+    event->accept();
+}
 QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const {
     if (query == Qt::ImEnabled) return !viewOnly_;
     if (query == Qt::ImCursorRectangle) {
@@ -247,7 +250,8 @@ void TerminalItem::mouseDoubleClickEvent(QMouseEvent* event) {
     event->accept();
 }
 void TerminalItem::wheelEvent(QWheelEvent* event) {
-    if (bridge_ && !viewOnly_) bridge_->command("shellstead.scroll", {{"rows", -event->angleDelta().y() / 40}}, paneId_);
+    const int rows = -event->angleDelta().y() / 40;
+    if (rows != 0 && bridge_ && !viewOnly_) bridge_->command("shellstead.scroll", {{"rows", rows}}, paneId_);
     event->accept();
 }
 

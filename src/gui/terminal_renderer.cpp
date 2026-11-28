@@ -4,6 +4,7 @@
 #include <rhi/qrhi.h>
 #include <QFile>
 #include <QFontDatabase>
+#include <QList>
 #include <QQuickWindow>
 #include <QVarLengthArray>
 #include <QtMath>
@@ -18,9 +19,15 @@ namespace {
 struct Vertex { float x, y, u, v, r, g, b, a, br, bg, bb, ba; };
 QShader shader(const char* path) {
     QFile file(QString::fromUtf8(path));
-    if (!file.open(QIODevice::ReadOnly)) qFatal("Cannot read terminal shader");
+    if (!file.open(QIODevice::ReadOnly)) {
+        qWarning("Cannot read terminal shader: %s", path);
+        return {};
+    }
     auto result = QShader::fromSerialized(file.readAll());
-    if (!result.isValid()) qFatal("Invalid terminal shader");
+    if (!result.isValid()) {
+        qWarning("Invalid terminal shader: %s", path);
+        return {};
+    }
     return result;
 }
 std::array<float, 4> color(std::uint32_t rgb, float alpha = 1.f) {
@@ -48,13 +55,16 @@ class TerminalRenderer final : public QQuickRhiItemRenderer {
     std::vector<std::vector<Vertex>> rowVertices_;
     std::vector<bool> dirty_;
     bool rebuild_ = true;
+    bool ready_ = false;
     bool cursorOn_ = true;
     bool viewOnly_ = false;
     bool touchedVisibleForFrame_ = false;
     int fontSize_ = 14;
     int cols_ = 0;
     int rowCount_ = 0;
-    int allocated_ = 0;
+    std::size_t allocated_ = 0;
+    int lastSampleCount_ = 0;
+    QList<quint32> lastRenderPassFormat_;
     std::uint32_t defaultFg_ = 0xE4E9F2U;
     std::uint32_t defaultBg_ = 0x10151EU;
     std::uint64_t frameCounter_ = 0;
@@ -243,7 +253,7 @@ protected:
             selection_ = terminal->selection();
             rebuild_ = true;
         }
-        const double dpr = item->window() ? item->window()->devicePixelRatio() : 1.0;
+        const double dpr = item->window() ? qMax(0.25, item->window()->devicePixelRatio()) : 1.0;
         if (fontSize_ != terminal->fontSize() || dpr != dpr_ || cell_ != terminal->cellSize() || atlas_.isNull()) {
             fontSize_ = terminal->fontSize();
             dpr_ = dpr;
@@ -285,34 +295,59 @@ protected:
     }
 
     void initialize(QRhiCommandBuffer*) override {
-        if (owner_ == rhi() && pipeline_) return;
-        pipeline_.reset();
-        bindings_.reset();
-        sampler_.reset();
-        texture_.reset();
-        uniform_.reset();
-        vertices_.reset();
-        cursorBuffer_.reset();
-        owner_ = rhi();
-        allocated_ = 0;
-        resetAtlas();
-        uniform_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 64));
-        cursorBuffer_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, 6 * static_cast<int>(sizeof(Vertex))));
-        texture_.reset(rhi()->newTexture(QRhiTexture::RGBA8, QSize(atlasSize, atlasSize)));
-        sampler_.reset(rhi()->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
-                                         QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
-        if (!uniform_->create() || !cursorBuffer_->create() || !texture_->create() || !sampler_->create()) {
-            qFatal("RHI resource allocation failed");
+        if (!rhi() || !renderTarget()) {
+            ready_ = false;
+            return;
         }
-        bindings_.reset(rhi()->newShaderResourceBindings());
-        bindings_->setBindings({
-            QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, uniform_.get()),
-            QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, texture_.get(), sampler_.get())});
-        if (!bindings_->create()) qFatal("RHI bindings failed");
+        auto* currentRenderPass = renderTarget()->renderPassDescriptor();
+        const int currentSamples = renderTarget()->sampleCount();
+        const QList<quint32> currentFormat = currentRenderPass ? currentRenderPass->serializedFormat() : QList<quint32>{};
+        const bool sameRhi = (owner_ == rhi());
+        if (sameRhi && ready_ && pipeline_ && lastSampleCount_ == currentSamples && lastRenderPassFormat_ == currentFormat) {
+            return;
+        }
+        if (!sameRhi || !ready_ || !uniform_ || !cursorBuffer_ || !texture_ || !sampler_ || !bindings_) {
+            pipeline_.reset();
+            bindings_.reset();
+            sampler_.reset();
+            texture_.reset();
+            uniform_.reset();
+            vertices_.reset();
+            cursorBuffer_.reset();
+            owner_ = rhi();
+            allocated_ = 0;
+            ready_ = false;
+            resetAtlas();
+            uniform_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 64));
+            cursorBuffer_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, 6 * static_cast<int>(sizeof(Vertex))));
+            texture_.reset(rhi()->newTexture(QRhiTexture::RGBA8, QSize(atlasSize, atlasSize)));
+            sampler_.reset(rhi()->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+                                             QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+            if (!uniform_->create() || !cursorBuffer_->create() || !texture_->create() || !sampler_->create()) {
+                qWarning("RHI resource allocation failed");
+                return;
+            }
+            bindings_.reset(rhi()->newShaderResourceBindings());
+            bindings_->setBindings({
+                QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, uniform_.get()),
+                QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, texture_.get(), sampler_.get())});
+            if (!bindings_->create()) {
+                qWarning("RHI bindings failed");
+                return;
+            }
+        } else {
+            pipeline_.reset();
+        }
+        const QShader vertShader = shader(":/shaders/terminal.vert.qsb");
+        const QShader fragShader = shader(":/shaders/terminal.frag.qsb");
+        if (!vertShader.isValid() || !fragShader.isValid() || !currentRenderPass) {
+            ready_ = false;
+            return;
+        }
         pipeline_.reset(rhi()->newGraphicsPipeline());
         pipeline_->setShaderStages({
-            {QRhiShaderStage::Vertex, shader(":/shaders/terminal.vert.qsb")},
-            {QRhiShaderStage::Fragment, shader(":/shaders/terminal.frag.qsb")}});
+            {QRhiShaderStage::Vertex, vertShader},
+            {QRhiShaderStage::Fragment, fragShader}});
         QRhiVertexInputLayout layout;
         layout.setBindings({{sizeof(Vertex)}});
         layout.setAttributes({
@@ -322,24 +357,44 @@ protected:
             {0, 3, QRhiVertexInputAttribute::Float4, 32}});
         pipeline_->setVertexInputLayout(layout);
         pipeline_->setShaderResourceBindings(bindings_.get());
-        pipeline_->setRenderPassDescriptor(renderTarget()->renderPassDescriptor());
-        pipeline_->setSampleCount(renderTarget()->sampleCount());
+        pipeline_->setRenderPassDescriptor(currentRenderPass);
+        pipeline_->setSampleCount(currentSamples);
         QRhiGraphicsPipeline::TargetBlend blend;
         blend.enable = true;
         blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
         blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
         pipeline_->setTargetBlends({blend});
-        if (!pipeline_->create()) qFatal("RHI terminal pipeline failed");
+        if (!pipeline_->create()) {
+            qWarning("RHI terminal pipeline failed");
+            pipeline_.reset();
+            ready_ = false;
+            return;
+        }
+        lastSampleCount_ = currentSamples;
+        lastRenderPassFormat_ = currentFormat;
+        ready_ = true;
     }
 
     void render(QRhiCommandBuffer* cb) override {
+        if (!ready_ || !rhi() || !renderTarget() || !pipeline_ || !bindings_) return;
+        const auto pixels = renderTarget()->pixelSize();
+        if (pixels.isEmpty()) return;
         ++frameCounter_;
         touchedVisibleForFrame_ = false;
         auto* updates = rhi()->nextResourceUpdateBatch();
-        const int bytes = rowCount_ * stride();
+        const std::size_t bytes = static_cast<std::size_t>(rowCount_) * static_cast<std::size_t>(stride());
+        if (bytes > 64UZ * 1024UZ * 1024UZ) {
+            qWarning("Terminal vertex buffer exceeds budget");
+            return;
+        }
         if (bytes > allocated_) {
             vertices_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, static_cast<quint32>(bytes)));
-            if (!vertices_->create()) qFatal("RHI terminal vertex buffer failed");
+            if (!vertices_->create()) {
+                qWarning("RHI terminal vertex buffer failed");
+                vertices_.reset();
+                ready_ = false;
+                return;
+            }
             allocated_ = bytes;
             rebuild_ = true;
         }
@@ -407,7 +462,6 @@ protected:
         cb->beginPass(renderTarget(), QColor("#10151e"), {1.f, 0}, updates);
         cb->setGraphicsPipeline(pipeline_.get());
         cb->setShaderResources(bindings_.get());
-        const auto pixels = renderTarget()->pixelSize();
         cb->setViewport({0, 0, static_cast<float>(pixels.width()), static_cast<float>(pixels.height())});
         if (vertices_) {
             for (int y = 0; y < rowCount_; ++y) {
