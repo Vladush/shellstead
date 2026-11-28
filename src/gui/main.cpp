@@ -33,10 +33,11 @@ std::atomic<QtMessageHandler>& previousQtMessageHandler() {
 }
 
 void filterHostPortalWarning(QtMsgType type, const QMessageLogContext& context, const QString& message) {
-    // Qt's Unix desktop service warns on stderr per process when launching an uninstalled build without the desktop entry.
+    // Suppress benign host-portal registration warnings when uninstalled or launched inside a parent app scope.
     if (type == QtWarningMsg && context.category != nullptr &&
         qstrcmp(context.category, "qt.qpa.services") == 0 &&
-        message.contains(QStringLiteral("App info not found for 'local.shellstead.Shellstead'"))) {
+        (message.contains(QStringLiteral("App info not found for 'io.github.vladush.Shellstead'")) ||
+         message.contains(QStringLiteral("Connection already associated with an application ID")))) {
         return;
     }
     if (auto* prev = previousQtMessageHandler().load(std::memory_order_acquire); prev != nullptr) {
@@ -98,8 +99,8 @@ int main(int argc, char** argv) {
     QApplication app(qt_argc, qt_argv.data()); app.setApplicationName("shellstead"); app.setOrganizationName("shellstead");
     app.setApplicationDisplayName("Shellstead");
     app.setApplicationVersion(SHELLSTEAD_FULL_VERSION);
-    app.setDesktopFileName("local.shellstead.Shellstead");
-    app.setWindowIcon(QIcon(":/packaging/linux/local.shellstead.Shellstead.svg"));
+    app.setDesktopFileName("io.github.vladush.Shellstead");
+    app.setWindowIcon(QIcon(":/packaging/linux/io.github.vladush.Shellstead.svg"));
     QQuickStyle::setStyle("Fusion");
     if (graphics != "auto") qputenv("QSG_RHI_BACKEND", QByteArray::fromStdString(graphics));
     qmlRegisterType<TerminalItem>("Shellstead", 1, 0, "TerminalSurface");
@@ -114,8 +115,19 @@ int main(int argc, char** argv) {
         const auto ready_file = socket_path + ".ready.json";
         if (tcp_only && !endpoint.starts_with("tcp://")) {
             if (token_file.empty()) token_file = shellstead::fs_string(shellstead::fs_path(socket_path).parent_path() / "shellstead.token");
-            if (std::filesystem::exists(shellstead::fs_path(ready_file))) {
-                std::ifstream file(shellstead::fs_path(ready_file)); shellstead::Json ready; file >> ready; endpoint = ready.at("socket"); read_token();
+            std::error_code ec;
+            if (std::filesystem::exists(shellstead::fs_path(ready_file), ec)) {
+                try {
+                    std::ifstream file(shellstead::fs_path(ready_file));
+                    const auto content = shellstead::read_bounded_stream(file, shellstead::request_limit);
+                    auto ready = shellstead::parse_json_bounded(content);
+                    endpoint = ready.at("socket");
+                    read_token();
+                } catch (const std::exception& error) {
+                    std::cerr << "Note: ignoring stale or malformed readiness metadata: " << error.what() << '\n';
+                    endpoint = socket_path;
+                    token.clear();
+                }
             }
         }
         auto available = [&] {
@@ -146,7 +158,8 @@ int main(int argc, char** argv) {
         const QString guiLayoutPath = shellstead::default_gui_layout_path(socket_path, token_file);
         Bridge bridge(endpoint, token, window, webenginePlugin.available, webenginePlugin.overlayUrl,
                       webenginePlugin.summary, webenginePlugin.webEngineVersion,
-                      webenginePlugin.versionMismatch, webenginePlugin.failed, guiLayoutPath);
+                      webenginePlugin.versionMismatch, webenginePlugin.failed, guiLayoutPath,
+                      tcp_only ? ready_file : std::string{}, token_file);
         QObject::connect(&bridge, &Bridge::windowClosedRequested, &app, &QCoreApplication::quit);
         QObject::connect(&bridge, &Bridge::commandFinished, &app, [&](const QString& command, const QVariantMap& response) {
             if (command != "window.new") return;
@@ -178,7 +191,7 @@ int main(int argc, char** argv) {
         });
         QObject::connect(&hotkey, &GlobalHotkey::unavailable, &app, [](const QString& reason) {
             if (reason.contains(QStringLiteral("App info not found"))) {
-                std::cerr << "Note: desktop entry 'local.shellstead.Shellstead.desktop' is not installed; "
+                std::cerr << "Note: desktop entry 'io.github.vladush.Shellstead.desktop' is not installed; "
                              "global hotkey is inactive, Ctrl+` works while the app is focused.\n";
                 return;
             }
