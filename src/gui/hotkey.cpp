@@ -51,17 +51,22 @@ void GlobalHotkey::tryRegister() {
     }
 #endif
     registerNative();
-    if (!registered_) emit unavailable(QStringLiteral("Native global shortcut unavailable or already in use"));
+    if (!registered_) {
+        ownership_->unlock();
+        emit unavailable(QStringLiteral("Native global shortcut unavailable or already in use"));
+    }
 }
 void GlobalHotkey::registerNative() {
 #ifdef Q_OS_WIN
     registered_ = RegisterHotKey(nullptr, 0xA671, MOD_CONTROL | MOD_NOREPEAT, VK_OEM_3);
-    if (registered_) QCoreApplication::instance()->installNativeEventFilter(this);
+    if (registered_) {
+        if (auto* app = QCoreApplication::instance()) app->installNativeEventFilter(this);
+    }
 #elif defined(Q_OS_MACOS)
     EventTypeSpec type{kEventClassKeyboard, kEventHotKeyPressed}; EventHandlerRef handler = nullptr;
     auto callback = +[](EventHandlerCallRef, EventRef, void* context) -> OSStatus { static_cast<GlobalHotkey*>(context)->action_({}); return noErr; };
     if (InstallApplicationEventHandler(callback, 1, &type, this, &handler) == noErr) {
-        handler_ = handler; EventHotKeyRef key = nullptr; EventHotKeyID id{'agtx', 1};
+        handler_ = handler; EventHotKeyRef key = nullptr; EventHotKeyID id{'shst', 1};
         registered_ = RegisterEventHotKey(50, controlKey, id, GetApplicationEventTarget(), 0, &key) == noErr;
         platform_ = key;
     }
@@ -92,7 +97,10 @@ GlobalHotkey::~GlobalHotkey() {
     for (auto* portal : findChildren<PortalShortcut*>()) delete portal; // NOLINT(cppcoreguidelines-owning-memory)
 #endif
 #ifdef Q_OS_WIN
-    if (registered_) { UnregisterHotKey(nullptr, 0xA671); QCoreApplication::instance()->removeNativeEventFilter(this); }
+    if (registered_) {
+        UnregisterHotKey(nullptr, 0xA671);
+        if (auto* app = QCoreApplication::instance()) app->removeNativeEventFilter(this);
+    }
 #elif defined(Q_OS_MACOS)
     if (platform_) UnregisterEventHotKey(static_cast<EventHotKeyRef>(platform_));
     if (handler_) RemoveEventHandler(static_cast<EventHandlerRef>(handler_));
@@ -101,12 +109,13 @@ GlobalHotkey::~GlobalHotkey() {
     if (platform_) XCloseDisplay(static_cast<Display*>(platform_));
 #endif
 }
-bool GlobalHotkey::nativeEventFilter(const QByteArray&, void* message, qintptr* result) {
+bool GlobalHotkey::nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result) {
 #ifdef Q_OS_WIN
+    if (eventType != "windows_generic_MSG" || !message) return false;
     auto msg = static_cast<MSG*>(message);
     if (msg->message == WM_HOTKEY && msg->wParam == 0xA671) { action_({}); if (result) *result = 0; return true; }
 #else
-    (void)message; (void)result;
+    (void)eventType; (void)message; (void)result;
 #endif
     return false;
 }

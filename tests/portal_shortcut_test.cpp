@@ -48,7 +48,7 @@ public:
     bool handleMessage(const QDBusMessage& message, const QDBusConnection& connection) override {
         calls.append(message.member());
         if (message.member() == "Register") {
-            require(message.arguments().at(0).toString() == "local.shellstead.Shellstead", "stable portal app id");
+            require(message.arguments().at(0).toString() == "io.github.vladush.Shellstead", "stable portal app id");
             connection.send(registryError.isEmpty() ? message.createReply() : message.createErrorReply(registryError, "fixture registry error"));
             return true;
         }
