@@ -53,6 +53,12 @@ PortalShortcut::PortalShortcut(QObject* parent, int timeoutMs)
         SLOT(shortcutsChanged(QDBusObjectPath,PortalBindings)));
 }
 PortalShortcut::~PortalShortcut() {
+    bus_.disconnect(service, desktop, shortcuts, QStringLiteral("Activated"), this,
+        SLOT(activation(QDBusObjectPath,QString,qulonglong,QVariantMap)));
+    bus_.disconnect(service, desktop, shortcuts, QStringLiteral("Deactivated"), this,
+        SLOT(deactivation(QDBusObjectPath,QString,qulonglong,QVariantMap)));
+    bus_.disconnect(service, desktop, shortcuts, QStringLiteral("ShortcutsChanged"), this,
+        SLOT(shortcutsChanged(QDBusObjectPath,PortalBindings)));
     clear(true);
     QDBusConnection::disconnectFromBus(connectionName_);
 }
@@ -71,7 +77,7 @@ void PortalShortcut::registerHost() {
     }
     auto message = QDBusMessage::createMethodCall(service, desktop,
         QStringLiteral("org.freedesktop.host.portal.Registry"), QStringLiteral("Register"));
-    message.setArguments({QStringLiteral("local.shellstead.Shellstead"), QVariantMap{}});
+    message.setArguments({QStringLiteral("io.github.vladush.Shellstead"), QVariantMap{}});
     auto* watcher = new QDBusPendingCallWatcher(bus_.asyncCall(message), this); // NOLINT(cppcoreguidelines-owning-memory)
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, generation] {
         const QDBusPendingReply<> reply = *watcher; watcher->deleteLater();
