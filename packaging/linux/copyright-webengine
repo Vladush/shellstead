@@ -1,9 +1,10 @@
-shellstead-webengine local development plugin package
+shellstead-webengine add-on plugin package
+Copyright (c) 2026 Vladimir Orlinski
+License: MIT
 
 This optional add-on package contains only the Shellstead WebEngine startup
 plugin (shellstead-webengine.so) and QML overlay view (WebOverlay.qml).
 It does not redistribute Chromium or Qt WebEngine binaries; instead it
-depends on the distribution's Qt WebEngine packages at runtime.
+dynamically links against the distribution's Qt WebEngine packages at runtime.
 
-The accompanying source code and build instructions reside in the Shellstead
-repository. No project-wide license has been selected for Shellstead.
+Source and build instructions: https://github.com/Vladush/shellstead

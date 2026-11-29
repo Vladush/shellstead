@@ -1,23 +1,39 @@
-shellstead local development package
+Shellstead (https://github.com/Vladush/shellstead)
+Copyright (c) 2026 Vladimir Orlinski
+License: MIT
 
-The application source and build instructions accompany this package in the
-shellstead repository delivery. No project-wide license has been selected for
-shellstead; AppStream records LicenseRef-unlicensed rather than inventing one.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 Third-party code retains its own licenses. The unmodified notices in third-party/
-cover Qt 6.8.3 (qtbase, qtdeclarative, qtwayland, qtsvg), ICU 73.2, Ghostty VT,
-uucode/Unicode data, nlohmann/json, and CLI11. Qt is dynamically linked; its shared
-libraries are replaceable under /usr/lib/shellstead/lib. This package imposes no
-restriction on replacing or debugging those libraries. See Qt's LGPL/GPL and
-third-party license texts in third-party/qtbase/LICENSES and the other modules.
+cover Qt (qtbase, qtdeclarative, qtwayland, qtsvg), ICU, Ghostty VT,
+uucode/Unicode data, nlohmann/json, and CLI11. Qt is dynamically linked; when
+bundled under /usr/lib/shellstead/lib, its shared libraries remain replaceable
+with no restriction on replacing or debugging them. See Qt's LGPL/GPL and
+third-party license texts in third-party/.
 
-Qt and ICU source links and checksums are recorded in third-party/sources.json.
-Qt source: https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
-ICU source: https://github.com/unicode-org/icu/releases/tag/release-73-2
-Ghostty source: https://github.com/ghostty-org/ghostty/tree/83fb95624b0439ee660c2679b43b38c8b63769cd
-uucode source: https://deps.files.ghostty.org/uucode-ea62149739404a73c202b48a33bf6dd2af4bd9b0.tar.gz
-nlohmann/json: https://github.com/nlohmann/json/tree/9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03
-CLI11: https://github.com/CLIUtils/CLI11/tree/6c7b07a878ad834957b98d0f9ce1dbe0cb204fc9
+Upstream sources:
+- Shellstead: https://github.com/Vladush/shellstead
+- Qt: https://download.qt.io/archive/qt/
+- ICU: https://github.com/unicode-org/icu
+- Ghostty: https://github.com/ghostty-org/ghostty/tree/83fb95624b0439ee660c2679b43b38c8b63769cd
+- uucode: https://deps.files.ghostty.org/uucode-ea62149739404a73c202b48a33bf6dd2af4bd9b0.tar.gz
+- nlohmann/json: https://github.com/nlohmann/json/tree/9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03
+- CLI11: https://github.com/CLIUtils/CLI11/tree/6c7b07a878ad834957b98d0f9ce1dbe0cb204fc9
 
-AppStream metadata in this package is dedicated under CC0-1.0. This does not
-change the application or third-party licenses.
+AppStream metadata in this package is dedicated under CC0-1.0.

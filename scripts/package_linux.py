@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[1]
 ASSETS = REPO / "packaging/linux"
-APP_ID = "local.shellstead.Shellstead"
+APP_ID = "io.github.vladush.Shellstead"
 
 
 def run(*args, **kwargs):
@@ -247,7 +247,7 @@ def main():
         if component.find("releases/release").get("version") != version:
             raise RuntimeError("Update AppStream release metadata to match the binary")
         # Local catalog maps this application to the apt/dpkg package for Discover.
-        catalog = ET.Element("components", version="1.0", origin="shellstead-local")
+        catalog = ET.Element("components", version="1.0", origin="shellstead")
         entry = copy.deepcopy(component)
         ET.SubElement(entry, "pkgname").text = "shellstead"
         ET.SubElement(entry, "icon", type="stock").text = APP_ID
@@ -258,7 +258,18 @@ def main():
 
         doc = root / "usr/share/doc/shellstead"
         shutil.copytree(notices, doc / "third-party")
-        copy_file(ASSETS / "copyright", doc / "copyright")
+        if is_system_libdir:
+            copy_file(REPO / "LICENSE", doc / "LICENSE")
+            (doc / "copyright").write_text(
+                f"Shellstead (https://github.com/Vladush/shellstead)\n"
+                f"Copyright (c) 2026 Vladimir Orlinski\n"
+                f"License: MIT\n\n"
+                f"This package dynamically links the system Qt {qt_version} runtime libraries.\n"
+                f"Notices for bundled third-party static/header dependencies reside in third-party/.\n"
+            )
+            (doc / "copyright").chmod(0o644)
+        else:
+            copy_file(ASSETS / "copyright", doc / "copyright")
         copy_file(REPO / "docs/installation-linux.md", doc / "README.md")
         # Ship optional hook tools, but never edit agent configuration on install.
         share = root / "usr/share/shellstead"
@@ -311,14 +322,17 @@ def main():
         control.mkdir()
         size = sum(x.stat().st_size for x in root.rglob("*") if x.is_file()) // 1024
         suggests = f"Suggests: shellstead-webengine (= {version}-{a.revision})\n" if build_webengine_pkg else ""
+        runtime_note = " Dynamically links system Qt libraries." if is_system_libdir else " Includes a private Qt runtime."
         (control / "control").write_text(
             f"Package: shellstead\nVersion: {version}-{a.revision}\nArchitecture: amd64\n"
-            "Section: utils\nPriority: optional\nMaintainer: shellstead local build <noreply@localhost>\n"
+            "Section: utils\nPriority: optional\n"
+            "Maintainer: Vladimir Orlinski <contact.github.submerge594@slmails.com>\n"
+            "Homepage: https://github.com/Vladush/shellstead\n"
             f"Installed-Size: {size}\nDepends: {deps}\nRecommends: fonts-dejavu-mono\n{suggests}"
             "Description: Native terminal with workspaces and persistent sessions\n"
-            " Local development build with a Qt Quick GPU interface, split panes,\n"
-            " scratch terminals and a detached shell daemon. Includes a private\n"
-            " Qt runtime, desktop launcher, icons and AppStream metadata.\n")
+            " Terminal emulator with a Qt Quick GPU interface, split panes,\n"
+            " scratch terminals and a detached shell daemon. Includes desktop\n"
+            f" launcher, icons and AppStream metadata.{runtime_note}\n")
         for name in ("postinst", "postrm"):
             copy_file(ASSETS / "update-caches.sh", control / name)
             (control / name).chmod(0o755)
@@ -386,7 +400,9 @@ def main():
             wsize = max(1, sum(x.stat().st_size for x in wroot.rglob("*") if x.is_file()) // 1024)
             (wcontrol / "control").write_text(
                 f"Package: shellstead-webengine\nVersion: {version}-{a.revision}\nArchitecture: amd64\n"
-                "Section: utils\nPriority: optional\nMaintainer: shellstead local build <noreply@localhost>\n"
+                "Section: utils\nPriority: optional\n"
+                "Maintainer: Vladimir Orlinski <contact.github.submerge594@slmails.com>\n"
+                "Homepage: https://github.com/Vladush/shellstead\n"
                 f"Installed-Size: {wsize}\nDepends: {wdeps}\n"
                 "Description: Optional HTML and URL overlay plugin for Shellstead\n"
                 " Startup plugin and QML overlay view adding Qt WebEngine HTML and\n"
