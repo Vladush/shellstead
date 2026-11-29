@@ -43,12 +43,11 @@ def main():
             "created_utc": datetime.now(timezone.utc).isoformat(),
             "tracked_files": count, "diagrams": 32,
             "bundle_sha256": checksum,
-            "requested_local_path": "/home/vlad/Projects/shellstead",
-            "remote": None,
+            "repository": "https://github.com/Vladush/shellstead",
             "source_export": "shellstead/",
-            "installation": "Extract this ZIP, then run bash install.sh on the intended machine."
+            "installation": "Extract this ZIP, then run bash install.sh /absolute/path/to/shellstead."
         }
-        readme = f"""shellstead — complete local Git handoff
+        readme = f"""shellstead — offline Git bundle export
 
 Commit: {commit}
 Branch: main
@@ -59,14 +58,14 @@ This archive contains:
   shellstead/                 browsable source and documentation export
   shellstead.bundle           complete main-branch Git history
   shellstead.bundle.sha256    bundle checksum
-  install.sh                safe clone into a NEW directory
-  DELIVERY.json             exact delivery metadata
+  install.sh                  safe clone into a NEW directory
+  DELIVERY.json               exact delivery metadata
 
-On the intended Linux machine, after extraction:
+On the target Linux/macOS machine, after extraction:
   bash install.sh
 
 Default destination:
-  /home/vlad/Projects/shellstead
+  $HOME/Projects/shellstead
 
 To choose another new absolute path:
   bash install.sh /absolute/new/path/shellstead

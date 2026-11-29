@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Distributed as install.sh beside shellstead.bundle in the portable handoff.
+# Distributed as install.sh beside shellstead.bundle in offline exports.
 set -euo pipefail
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-destination="${1:-/home/vlad/Projects/shellstead}"
+destination="${1:-$HOME/Projects/shellstead}"
 bundle="${2:-$script_dir/shellstead.bundle}"
 
 if [[ "$destination" != /* ]]; then

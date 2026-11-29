@@ -1,16 +1,26 @@
 /build*/
+build*/
 /vendor/
 /toolchain/
 *.zip
 __pycache__/
+.pytest_cache/
+/.venv/
+/venv/
 /tools/diagrams/node_modules
 *.bundle
+*.deb
+*.ddeb
+*.changes
+*.buildinfo
 .DS_Store
 
-# Local diagnostic output and editor snapshots.
+# Local diagnostic output, editor snapshots, and benchmark artifacts.
 *.log
 .snapshots/
+/docs/remediation-*
 
-# Local clangd compilation database symlink and index cache.
+# Local IDE / CMake configuration and clangd cache.
+CMakeUserPresets.json
 /compile_commands.json
 /.cache/
