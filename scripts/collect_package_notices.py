@@ -47,6 +47,7 @@ def main():
     parser.add_argument("--icu-version", default="73.2")
     for name in ("ghostty", "json", "cli11", "uucode", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--zlib", type=Path, help="optional zlib source directory whose LICENSE notice is bundled statically")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -98,6 +99,17 @@ def main():
         if not count:
             raise RuntimeError(f"No notices found for {name}")
         manifests.append({"name": name, "notice_files": count})
+    if args.zlib:
+        zlib_src = args.zlib.resolve()
+        zcount = 0
+        for file in zlib_src.rglob("*"):
+            if file.is_file() and ".git" not in file.parts and license_name(file.name):
+                target = out / "zlib" / file.relative_to(zlib_src)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(file, target)
+                zcount += 1
+        if zcount:
+            manifests.append({"name": "zlib", "notice_files": zcount})
     url, data = fetch_icu_license(args.icu_version)
     (out / f"ICU-{args.icu_version}-LICENSE.txt").write_bytes(data)
     manifests.append({"name": "ICU", "version": args.icu_version, "license_source": url,
