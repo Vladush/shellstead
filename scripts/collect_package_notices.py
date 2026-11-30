@@ -43,6 +43,7 @@ def fetch_icu_license(version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--platform", choices=("linux", "windows"), default="linux")
     parser.add_argument("--qt-version", default="6.8.3")
     parser.add_argument("--icu-version", default="73.2")
     for name in ("ghostty", "json", "cli11", "uucode", "output"):
@@ -85,8 +86,9 @@ def main():
         return {"name": module, "version": args.qt_version, "source": url,
                 "source_sha256": hashlib.sha256(data).hexdigest(), "notice_files": len(wanted)}
 
+    qt_modules = ("qtbase", "qtdeclarative", "qtwayland", "qtsvg") if args.platform == "linux" else ("qtbase", "qtdeclarative", "qtsvg")
     with ThreadPoolExecutor(max_workers=4) as pool:
-        manifests.extend(pool.map(qt_notices, ("qtbase", "qtdeclarative", "qtwayland", "qtsvg")))
+        manifests.extend(pool.map(qt_notices, qt_modules))
     for name in ("ghostty", "json", "cli11", "uucode"):
         source = getattr(args, name).resolve()
         count = 0
@@ -110,10 +112,11 @@ def main():
                 zcount += 1
         if zcount:
             manifests.append({"name": "zlib", "notice_files": zcount})
-    url, data = fetch_icu_license(args.icu_version)
-    (out / f"ICU-{args.icu_version}-LICENSE.txt").write_bytes(data)
-    manifests.append({"name": "ICU", "version": args.icu_version, "license_source": url,
-                      "license_sha256": hashlib.sha256(data).hexdigest()})
+    if args.platform == "linux":
+        url, data = fetch_icu_license(args.icu_version)
+        (out / f"ICU-{args.icu_version}-LICENSE.txt").write_bytes(data)
+        manifests.append({"name": "ICU", "version": args.icu_version, "license_source": url,
+                          "license_sha256": hashlib.sha256(data).hexdigest()})
     (out / "sources.json").write_text(json.dumps(manifests, indent=2) + "\n")
     print(f"Collected dependency notices in {out}")
 
