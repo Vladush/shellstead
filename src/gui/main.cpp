@@ -24,6 +24,10 @@
 #include <mutex>
 #include <span>
 #include <string>
+#ifdef Q_OS_WIN
+#include <cstdio>
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -66,6 +70,14 @@ struct ScopedQtMessageFilter {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef Q_OS_WIN
+    if (GetStdHandle(STD_OUTPUT_HANDLE) == nullptr && AttachConsole(ATTACH_PARENT_PROCESS) != 0) {
+        FILE* outStream = nullptr;
+        FILE* errStream = nullptr;
+        (void)freopen_s(&outStream, "CONOUT$", "w", stdout);
+        (void)freopen_s(&errStream, "CONERR$", "w", stderr);
+    }
+#endif
     CLI::App cli{"shellstead native terminal"}; argv = cli.ensure_utf8(argv);
     cli.set_version_flag("--version", SHELLSTEAD_VERSION);
     std::string endpoint, token_file, window, screenshot, graphics = "auto", webengine_override;
@@ -146,6 +158,12 @@ int main(int argc, char** argv) {
             QProcess daemon; daemon.setProgram(executable); daemon.setArguments(arguments);
             daemon.setStandardOutputFile(QString::fromStdString(socket_path + ".log"), QIODevice::Append);
             daemon.setStandardErrorFile(QString::fromStdString(socket_path + ".log"), QIODevice::Append);
+#ifdef Q_OS_WIN
+            daemon.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+                args->flags &= ~static_cast<unsigned long>(CREATE_NEW_CONSOLE);
+                args->flags |= CREATE_NO_WINDOW;
+            });
+#endif
             if (!daemon.startDetached()) throw std::runtime_error("could not start shellstead-muxd");
             for (int i = 0; i < 100; ++i) {
                 if (tcp_only && std::filesystem::exists(shellstead::fs_path(ready_file))) {

@@ -115,7 +115,7 @@ if(SHELLSTEAD_BUILD_GUI)
         src/gui/gui_layout_store.cpp src/gui/gui_layout_store.hpp
         src/gui/webengine_plugin.cpp src/gui/webengine_plugin.hpp
         src/gui/terminal_item.cpp src/gui/terminal_item.hpp src/gui/terminal_renderer.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp src/gui/frame_runs.hpp)
-    set_target_properties(shellstead PROPERTIES AUTOMOC ON)
+    set_target_properties(shellstead PROPERTIES AUTOMOC ON WIN32_EXECUTABLE ON)
     # Use the SDK's native private-header target on every platform. A split
     # local SDK can explicitly supply headers without hard-coded user paths.
     set(SHELLSTEAD_QT_GUI_PRIVATE_INCLUDE_DIR "" CACHE PATH "Optional matching QtGui private-header directory containing rhi/qrhi.h")
