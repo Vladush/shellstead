@@ -68,7 +68,7 @@ percentages or time estimates.
 | R08 | P1 | Validate the implemented Wayland portal against live compositor permission dialogs, and verify focus restoration/collision behavior for Win32/Carbon/standalone X11. Exercise single-owner takeover on those desktops. | [`PortalShortcut`](../src/gui/portal_shortcut.cpp) + [`GlobalHotkey`](../src/gui/hotkey.cpp) (`QLockFile` single-owner arbitration + cross-process takeover tested in [`portal_shortcut_test.cpp`](../tests/portal_shortcut_test.cpp)); live KDE/GNOME compositor permission dialog and native Win32/Carbon/standalone X11 validation remain open |
 | R09 | P1 | Exercise failure/lifecycle recovery: daemon crash, stale readiness/token, concurrent launch, malformed/truncated layout, lost viewer, child exit and shutdown under blocked I/O. Add layout schema migration and define startup/service behavior. Acceptance must distinguish daemon survival from fresh-shell recovery. | [Mux](../src/mux.cpp); [launcher](../src/gui/main.cpp); modes 1–3 tested on the covered Linux path |
 | R10 | P1 | Define terminal settings/font/color behavior and complete GUI usability: selection gestures, clipboard behavior, clear error recovery, window focus and complete human-readable CLI output/help. | Basic UI works; one split and one companion level are intentional current limits |
-| R11 | P1 | Produce deployable Windows, macOS and Linux packages with Qt/plugin deployment, dependency notices, reproducible build instructions and upgrade/uninstall tests. Add signing/notarization where appropriate. | Split Linux amd64 `.deb` packages (`shellstead` Chromium-free base + optional `shellstead-webengine` add-on, `0.5.0-10`) include desktop/icon/AppStream metadata, distro/private Qt wiring and notices; extracted-package base and WebEngine smoke checks passed. Actual `apt`/Discover install, upgrade and remove plus Windows/macOS bundles remain open. See [installation](installation-linux.md) |
+| R11 | P1 | Produce deployable Windows, macOS and Linux packages with Qt/plugin deployment, dependency notices, reproducible build instructions and upgrade/uninstall tests. Add signing/notarization where appropriate. | Split Linux amd64 `.deb` packages (`shellstead` Chromium-free base + optional `shellstead-webengine` add-on, `0.5.0-11`) include desktop/icon/AppStream metadata, distro/private Qt wiring and MIT/third-party notices; extracted-package base and WebEngine smoke checks passed. Actual `apt`/Discover install, upgrade and remove plus Windows/macOS bundles remain open. See [installation](installation-linux.md) |
 | R12 | P1 | Extend bounded churn/concurrency coverage to multi-hour workloads with sanitizers and resource tracking; check threads, processes, descriptors/handles, memory, job retention, slow clients and frame-size limits. | Recorded ASan+UBSan/LSan CTest `33/33`; TSan `32/32` excluding the external Qt/D-Bus race in `portal-shortcut`. Live Wayland `gui_smoke.py` passed ASan+UBSan/LSan; 1,000-round sequential Release TCP/AF_UNIX soaks recovered all tracked FDs/threads/children. Rendered GUI TSan and launcher leak checks retain the external-library limitations described above; native and extended soaks remain open |
 
 ## Protocol work in more detail
@@ -87,20 +87,17 @@ The wire model uses {cmd,target?,args?} and response shape {ok,result?,error?}.
 - Treat WSL/container reachability as a tested deployment matrix. Loopback TCP plus
   a token establishes reachability across local environments.
 
-## Confirmed open defects — 2026-11-16
+## Confirmed defects resolved on 2026-12-01
 
-These were reproduced during the source review at `a06ad8c` using temporary
-Linux daemon/PTY and Qt GUI probes. They remain unfixed; the documentation update
-does not change runtime behavior. P1/P2 here are defect priorities, separate from
-the release-gate priorities above.
+D01–D05 (identified during the 2026-11-16 review) plus the C++23/Qt/MCP/hook hardening items are fixed and covered by targeted regression tests:
 
-| ID | Priority | Observed behavior and source | Acceptance condition |
+| ID | Priority | Original defect | Resolution |
 |---|---|---|---|
-| D01 | P1 | A 256 KiB write to a raw-mode child that pauses reading for seven seconds hits the five-second backend deadline. [`PtySession`](../src/pty_session.cpp) treats the false return from [`Pty::write`](../src/pty_posix.cpp) as permanent failure, disabling input and resize even after the live child resumes. The Windows backend has the same timeout-to-false path, not runtime-tested here. | Preserve partial-write progress and distinguish cancellation/transient backpressure from permanent failure. Input must recover after a pause longer than five seconds, while shutdown remains cancellable. |
-| D02 | P1 | `session.rename` accepts `valid\u0000name` and saves it, but the next daemon start rejects the entire layout. Runtime [`plain_name`](../src/mux.cpp) and the [protocol schema](../include/shellstead/protocol_schema.hpp) permit NUL; [`validate_layout`](../src/layout.cpp) rejects it. | Share validation for persisted names and other strings. Accepted values must survive save/restore; rejected mutations must leave state unchanged. Raw terminal byte input needs separate semantics. |
-| D03 | P2 | [`rpc`](../src/ipc_server.cpp) calls blocking `connect()` before enabling nonblocking mode; only reply reads observe the stop token. A full AF_UNIX accept backlog kept a CLI request blocked beyond 6.5 seconds despite the normal five-second reply timeout. [`Bridge`](../src/gui/bridge.cpp) joins that worker on destruction. | Bound and cancel connection setup and request writes, including a full-backlog regression. Preserve intentionally unbounded interactive response waits. |
-| D04 | P2 | In the [picker](../src/gui/qml/Main.qml), Up/Down changes `selectedIndex` without scrolling its delegate into view. With 40 choices and 20 Down presses, Enter can submit an off-screen option. | Keep keyboard selection visible after navigation/filter changes; verify long lists and use a view that avoids constructing all 1,000 supported choices at once. |
-| D05 | P2 | The [main toolbar](../src/gui/qml/Main.qml) overflows at the supported 760×460 minimum window size: Quit's right edge reaches x=789. | Provide responsive layout/overflow actions and keyboard access at minimum size, with long labels and larger desktop fonts. |
+| D01 | P1 | [`PtySession`](../src/pty_session.cpp) treated a 5s [`Pty::write`](../src/pty_posix.cpp) backpressure timeout as fatal, permanently disabling input and resize. | `IPtyProcess::write()` returns structured `PtyWriteResult` (`Ok`, `TimedOut`, `Cancelled`, `Closed`) + written byte count; writer retries unconsumed slices on transient timeout and keeps `resize()` functional. |
+| D02 | P1 | `session.rename`, `window.new`, `cwd`, `context`, `info`, and startup commands permitted `\0`, bricking the next layout restore. | Shared `contains_nul` / length validation across [protocol schema](../include/shellstead/protocol_schema.hpp), [mux](../src/mux.cpp), and [layout validation](../src/layout.cpp) (including `#RRGGBB` `tint` parity). |
+| D03 | P2 | [`rpc`](../src/ipc_server.cpp) called blocking `connect()` before nonblocking mode and uncancellable `send_all()`. | Nonblocking `connect_nonblocking()` and `stop_token`-aware `send_all()` added; `Bridge::loop()` resets epoch cleanly on transport failure. |
+| D04 | P2 | [Picker](../src/gui/qml/Main.qml) changed `selectedIndex` without scrolling and instantiated all choices in a `Column`+`Repeater`. | Replaced with virtualized `ListView` auto-scrolling via `positionViewAtIndex(..., ListView.Contain)` and safe null guards. |
+| D05 | P2 | [Main toolbar](../src/gui/qml/Main.qml) overflowed at the `760×460` minimum window width. | Added compact overflow menu (`⋯`) under `940px` width plus sidebar and dialog height clamping. |
 
 ## Further source and UX work
 
@@ -125,14 +122,10 @@ checkpoint mechanism, not imply that disk layout JSON contains process memory.
 
 ## Recommended execution order
 
-1. Fix D01–D03 and add targeted regression coverage, then fix D04–D05. Maintain
-   the protocol inventory and native build/runtime matrix (R01–R04).
-2. Complete terminal interaction and lifecycle correctness (R05, R08–R09), preserving the
-   existing ownership and independent-reader invariants.
-3. Validate real agents and measure workloads (R06–R07); use measurements to choose
-   concurrency/transport changes.
-4. Finish usability, packages, upgrade behavior and sustained resource checks
-   (R10–R12), then update the release claim from measured evidence.
+1. Complete cross-platform native build/runtime validation on Windows 11 and macOS (R02–R03) and standalone X11 / live Wayland portal testing (R04, R08).
+2. Close terminal interaction gaps: IME preedit, mouse tracking, accessibility, hyperlinks (R05).
+3. Validate real coding agents and measure 16-pane `60 Hz` / sustained workloads (R06–R07, R12).
+4. Finish desktop package upgrade/uninstall checks and Windows/macOS bundles (R11).
 
 ## Existing documentation and repository tooling
 
