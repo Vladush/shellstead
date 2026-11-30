@@ -2,10 +2,10 @@
 
 The local amd64 packages are:
 
-- `shellstead_0.5.0-10_amd64.deb`: base terminal GUI, daemon, CLI, desktop integration
+- `shellstead_0.5.0-11_amd64.deb`: base terminal GUI, daemon, CLI, desktop integration
   and Wayland/X11 platform support, with **no Chromium or Qt WebEngine dependency**
-  (`Suggests: shellstead-webengine (= 0.5.0-10)`).
-- `shellstead-webengine_0.5.0-10_amd64.deb`: optional add-on package providing the
+  (`Suggests: shellstead-webengine (= 0.5.0-11)`).
+- `shellstead-webengine_0.5.0-11_amd64.deb`: optional add-on package providing the
   startup-loaded `shellstead-webengine.so` plugin and `WebOverlay.qml` for HTML and
   HTTP/HTTPS overlays, depending on Kubuntu's distribution Qt WebEngine runtime packages.
 
@@ -16,20 +16,20 @@ and keeps Kubuntu's system Qt and graphics drivers distribution-managed.
 
 ## Install and launch
 
-Download the `.deb` file(s). In Dolphin, open `shellstead_0.5.0-10_amd64.deb` with
+Download the `.deb` file(s). In Dolphin, open `shellstead_0.5.0-11_amd64.deb` with
 Discover and select **Install**. If your file association opens another application, use
 **Open With → Discover**, or run this command in the directory containing the
 downloaded file(s):
 
 ```sh
-sudo apt install ./shellstead_0.5.0-10_amd64.deb
+sudo apt install ./shellstead_0.5.0-11_amd64.deb
 ```
 
 To enable optional HTML and HTTP/HTTPS overlays (`html-overlay`), install the add-on
 package alongside the base package:
 
 ```sh
-sudo apt install ./shellstead_0.5.0-10_amd64.deb ./shellstead-webengine_0.5.0-10_amd64.deb
+sudo apt install ./shellstead_0.5.0-11_amd64.deb ./shellstead-webengine_0.5.0-11_amd64.deb
 ```
 
 Search the application menu for **Shellstead**, or find it in **System**. You can
@@ -52,8 +52,8 @@ normal desktop integration; it does not turn that interface into the Breeze them
 | Control command | `/usr/bin/shellsteadctl` |
 | Private binaries, Qt, QML and plugins | `/usr/lib/shellstead/` |
 | Optional WebEngine startup plugin (`shellstead-webengine`) | `/usr/lib/shellstead/webengine/` |
-| Desktop entry | `/usr/share/applications/local.shellstead.Shellstead.desktop` |
-| Icon | `/usr/share/icons/hicolor/scalable/apps/local.shellstead.Shellstead.svg` |
+| Desktop entry | `/usr/share/applications/io.github.vladush.Shellstead.desktop` |
+| Icon | `/usr/share/icons/hicolor/scalable/apps/io.github.vladush.Shellstead.svg` |
 | Application metadata | `/usr/share/metainfo/` and `/usr/share/swcatalog/xml/shellstead.xml.gz` |
 | Instructions, build manifest and notices | `/usr/share/doc/shellstead/` |
 | Optional hook installer | `/usr/share/shellstead/scripts/install_hooks.py` |
@@ -113,11 +113,11 @@ exit ends live processes; saved layouts can start fresh shells on a later launch
   binding at a time, and applies `XDG_ACTIVATION_TOKEN` when raising the Quick
   window; compositors that withhold or remap the binding still support the
   in-window `Ctrl+\`` shortcut. When launching an uninstalled build directly from
-  a build directory without `local.shellstead.Shellstead.desktop` installed in
+  a build directory without `io.github.vladush.Shellstead.desktop` installed in
   `/usr/share/applications` or `~/.local/share/applications`, Shellstead
   suppresses Qt's host-portal warning and logs a single note that the desktop
   entry is not installed and the global hotkey is inactive; installing the `.deb`
-  or placing `packaging/linux/local.shellstead.Shellstead.desktop` and the SVG
+  or placing `packaging/linux/io.github.vladush.Shellstead.desktop` and the SVG
   icon into your applications and icon directories enables portal registration
   and the global shortcut.
 - Use the notification-area tray icon context menu to **Show Window**, toggle
@@ -152,7 +152,7 @@ python3 scripts/collect_package_notices.py \
   --uucode /path/to/uucode --output build-release/package-notices
 python3 scripts/package_linux.py --build build-release \
   --qt /usr --notices build-release/package-notices \
-  --output build-release/shellstead_0.5.0-10_amd64.deb
+  --output build-release/shellstead_0.5.0-11_amd64.deb
 ```
 
 The first command downloads dependency/Qt source archives when collecting notices (omit
@@ -161,11 +161,11 @@ itself does not download or install anything. Both packages can be inspected wit
 installing:
 
 ```sh
-dpkg-deb --info build-release/shellstead_0.5.0-10_amd64.deb
-dpkg-deb --contents build-release/shellstead_0.5.0-10_amd64.deb
-dpkg-deb --info build-release/shellstead-webengine_0.5.0-10_amd64.deb
-dpkg-deb --contents build-release/shellstead-webengine_0.5.0-10_amd64.deb
-dpkg-deb --extract build-release/shellstead_0.5.0-10_amd64.deb /tmp/shellstead-package
+dpkg-deb --info build-release/shellstead_0.5.0-11_amd64.deb
+dpkg-deb --contents build-release/shellstead_0.5.0-11_amd64.deb
+dpkg-deb --info build-release/shellstead-webengine_0.5.0-11_amd64.deb
+dpkg-deb --contents build-release/shellstead-webengine_0.5.0-11_amd64.deb
+dpkg-deb --extract build-release/shellstead_0.5.0-11_amd64.deb /tmp/shellstead-package
 /tmp/shellstead-package/usr/bin/shellstead --version
 ```
 
