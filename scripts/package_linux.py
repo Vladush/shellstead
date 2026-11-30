@@ -93,7 +93,9 @@ def main():
     p.add_argument("--build", type=Path, required=True)
     p.add_argument("--qt", required=True, help="Qt SDK prefix, /usr, or 'system'")
     p.add_argument("--notices", type=Path, required=True)
-    p.add_argument("--output", type=Path, required=True)
+    out_group = p.add_mutually_exclusive_group(required=True)
+    out_group.add_argument("--output", type=Path, help="Output .deb file path")
+    out_group.add_argument("--output-dir", type=Path, help="Directory for shellstead_<version>_amd64.deb")
     p.add_argument("--revision", default=None)
     p.add_argument("--patchelf", default="patchelf")
     p.add_argument("--webengine-output", type=Path, default=None,
@@ -141,12 +143,15 @@ def main():
     qt_dir = re.search(r"^Qt6_DIR:PATH=(.+)$", cache, re.M)
     if not qt_dir or Path(qt_dir[1]).resolve() != (qt_libs / "cmake/Qt6").resolve():
         p.error("Build and package must use the same Qt SDK")
-    output = a.output.resolve()
-    name_ver = re.search(r"_([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)_amd64\.deb$", output.name)
-    if name_ver and (name_ver[1] != version or name_ver[2] != revision):
-        p.error(
-            f"Output filename {output.name} expects {name_ver[1]}-{name_ver[2]}, "
-            f"but build metadata is {version}-{revision}")
+    if a.output_dir is not None:
+        output = a.output_dir.resolve() / f"shellstead_{version}-{a.revision}_amd64.deb"
+    else:
+        output = a.output.resolve()
+        name_ver = re.search(r"_([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)_amd64\.deb$", output.name)
+        if name_ver and (name_ver[1] != version or name_ver[2] != revision):
+            p.error(
+                f"Output filename {output.name} expects {name_ver[1]}-{name_ver[2]}, "
+                f"but build metadata is {version}-{revision}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="shellstead-deb-") as temporary:
         work = Path(temporary)
