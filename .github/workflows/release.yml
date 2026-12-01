@@ -99,6 +99,9 @@ jobs:
           elif [[ "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)($|[-+]) ]]; then
             REV_ARGS=(-DSHELLSTEAD_PACKAGE_REVISION="${BASH_REMATCH[1]}")
           fi
+          if [ "${{ matrix.native_platform }}" = "Windows" ]; then
+            REV_ARGS+=(-DSHELLSTEAD_TEST_TCP_ONLY=ON)
+          fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" "${REV_ARGS[@]}"
       - name: Build
         run: cmake --build build --config Release --parallel 2

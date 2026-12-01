@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import socket
 import subprocess
 import sys
 import time
@@ -84,7 +85,8 @@ def main():
                                  'result': 'skipped' if case.find('skipped') is not None else
                                            'failed' if case.find('failure') is not None or case.find('error') is not None else 'passed'}
                                 for case in cases]
-    for transport, extra in [('unix', []), ('tcp', ['--tcp-only'])]:
+    transports = [('tcp', ['--tcp-only'])] if (os.name == 'nt' and not hasattr(socket, 'AF_UNIX')) else [('unix', []), ('tcp', ['--tcp-only'])]
+    for transport, extra in transports:
         for fixture in ['persistence', 'overlay', 'wait']:
             run(f'{fixture}-{transport}', [sys.executable, str(ROOT / f'tests/{fixture}_integration.py'),
                 '--daemon', daemon, '--cli', cli, *extra])

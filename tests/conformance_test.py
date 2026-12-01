@@ -111,7 +111,7 @@ def run(opts):
             recent=call('recent.list')['sessions'];assert recent
             reopened=call('recent.open',{'id':recent[0]['id']})['id']
             sid=reopened;call('session.select',{},sid)
-            call('quick',{'mode':'show'});call('quick.type',{'text':'echo quick_probe\n'});call('quick.text')
+            call('quick',{'mode':'show'});call('quick.type',{'text':'echo quick_probe\r\n' if os.name=='nt' else 'echo quick_probe\n'});call('quick.text')
             for cmd in ('font.inc','font.dec','font.reset','theme.list','keymap.list'):call(cmd)
             call('theme.set',{'name':'light'})
             config=Path(directory)/'settings.json';config.write_text('{"fontSize":16,"theme":"dark"}')
@@ -127,11 +127,11 @@ def run(opts):
                 args={'x':10,'y':10} if cmd.endswith('move') else {'width':1000,'height':700} if cmd.endswith('resize') else {'enabled':True}
                 call(cmd,args,ok=any(cap==cmd.replace('.','-') for cap in version['capabilities']))
             # Native content overlay state and file following, without starting an actual UI.
-            content_file=Path(directory)/'follow.txt';content_file.write_text('one\ntwo\n')
+            content_file=Path(directory)/'follow.txt';content_file.write_text('one\ntwo\n',encoding='utf8',newline='\n')
             opened=call('session.overlay.open',{'file':str(content_file),'tail':1,'follow':True},sid)
             node=next(node for space in snapshot()['tree']['workspaces'] for node in space['sessions'] if node['id']==sid)
             assert node['overlays'][0]['content']=='two\n'
-            content_file.write_text('one\ntwo\nthree\n')
+            content_file.write_text('one\ntwo\nthree\n',encoding='utf8',newline='\n')
             eventually(lambda:any(node['id']==sid and node['overlays'][0]['content']=='three\n' for space in snapshot()['tree']['workspaces'] for node in space['sessions']))
             call('session.overlay.close',{},sid)
             if 'html-overlay' not in version['capabilities']:

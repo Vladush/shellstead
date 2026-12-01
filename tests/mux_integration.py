@@ -99,8 +99,9 @@ def run(opts):
         children = []
         try:
             sid = host.sessions()[0]['id']
+            eol = '\r\n' if os.name == 'nt' else '\n'
             anchor = host.command('events','read')['result']['events']
-            host.command('session','type','echo mux_ready\n')
+            host.command('session','type','echo mux_ready' + eol)
             eventually(lambda: re.search(r'(?m)^mux_ready\s*$', host.text()))
             if os.name != 'nt':
                 checks = ' && '.join('[ -n "$SHELLSTEAD_'+k+'" ]'
@@ -121,11 +122,11 @@ def run(opts):
             assert host.rpc('shellstead.snapshot',{'client':other,'frames':[{'id':pane}]})['frames'][0]['full']
             host.rpc('shellstead.detach',target=other)
             host.command('session','split','on','--axis','horizontal')
-            host.command('session','type','echo split_ready\n','--pane','right')
+            host.command('session','type','echo split_ready' + eol,'--pane','right')
             eventually(lambda: re.search(r'(?m)^split_ready\s*$',host.text(pane='right')))
             assert not re.search(r'(?m)^split_ready\s*$',host.text(pane='left'))
             host.command('session','scratch','on')
-            host.command('session','type','echo scratch_ready\n')
+            host.command('session','type','echo scratch_ready' + eol)
             eventually(lambda: re.search(r'(?m)^scratch_ready\s*$',host.text()))
             scratch_id = next(p['paneID'] for p in host.sessions()[0]['surfaces'] if p['kind']=='scratch')
             host.command('session','scratch','off'); host.command('session','scratch','on')
@@ -138,7 +139,7 @@ def run(opts):
             ws = host.command('workspace','new','work')['result']['id']
             new = host.command('session','new','--name','build','--workspace',ws,'--no-select')['result']['id']
             assert len(host.sessions()) == 2
-            host.command('quick','on'); host.command('quick','type','echo quick_ready\n')
+            host.command('quick','on'); host.command('quick','type','echo quick_ready' + eol)
             eventually(lambda: re.search(r'(?m)^quick_ready\s*$',host.command('quick','text')['result']['text']))
             quick_id = snapshot()['quickPane']; host.command('quick','off'); host.command('quick','on')
             assert snapshot()['quickPane'] == quick_id
@@ -236,7 +237,7 @@ def run(opts):
             restored=Host(opts.daemon,opts.cli,d,opts.tcp_only)
             try:
                 assert restored.sessions()[0]['name']=='build' and restored.sessions()[0]['id']!=new
-                restored.command('session','type','echo layout_restored\n')
+                restored.command('session','type','echo layout_restored' + eol)
                 eventually(lambda:re.search(r'(?m)^layout_restored\s*$',restored.text()))
                 if os.name!='nt': assert (Path(d)/'starts.txt').read_text().splitlines()==['started']
             finally:restored.stop()

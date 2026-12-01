@@ -10,6 +10,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -160,7 +161,7 @@ def smoke_test_stage(bin_dir, expected_version, qt_prefix):
         temp = Path(temp_dir)
         agent_home = temp / "agent-home"
         agent_home.mkdir()
-        run(ctl_exe, "agent", "install", "--agent", "claude", "--root", agent_home, "--dry-run", env=env)
+        run(ctl_exe, "agent", "install", "--agent", "claude", "--root", agent_home, "--python", sys.executable, "--dry-run", env=env)
 
         smoke = temp / "smoke"
         smoke.mkdir()
