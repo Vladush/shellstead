@@ -28,8 +28,6 @@ permissions:
 jobs:
   package:
     timeout-minutes: 45
-    env:
-      ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}/zig-cache
     strategy:
       fail-fast: false
       matrix:
@@ -88,7 +86,7 @@ jobs:
       - name: Locate Zig
         shell: bash
         run: |
-          python -c 'import os, pathlib, ziglang; p=pathlib.Path(ziglang.__file__).parent / ("zig.exe" if os.name == "nt" else "zig"); open(os.environ["GITHUB_ENV"], "a").write("SHELLSTEAD_ZIG=" + str(p) + "\n")'
+          python -c 'import os, pathlib, ziglang; p=pathlib.Path(ziglang.__file__).parent / ("zig.exe" if os.name == "nt" else "zig"); cache=pathlib.Path(os.environ["RUNNER_TEMP"]) / "zig-cache"; open(os.environ["GITHUB_ENV"], "a").write(f"SHELLSTEAD_ZIG={p}\nZIG_GLOBAL_CACHE_DIR={cache}\n")'
       - name: Prefetch pinned dependencies
         shell: bash
         run: python scripts/prefetch_ghostty.py --zig "$SHELLSTEAD_ZIG"
