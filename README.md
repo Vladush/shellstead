@@ -59,17 +59,21 @@ Runtime options:
 - `--graphics auto|vulkan|opengl|metal|d3d11|d3d12` — choose QRhi backend (Qt software scenegraph is unsupported).
 - `--tcp-only` — explicit authenticated `127.0.0.1` loopback TCP transport when `AF_UNIX` is unavailable.
 
-## Linux `.deb` Packages
+## Packages & Releases
 
-Split amd64 packages are generated with `scripts/package_linux.py`:
-- `shellstead_0.5.0-11_amd64.deb`: base GUI, daemon, CLI, desktop entry, icon, and AppStream metadata without Chromium/WebEngine (`Suggests: shellstead-webengine (= 0.5.0-11)`).
-- `shellstead-webengine_0.5.0-11_amd64.deb`: optional add-on containing only `shellstead-webengine.so` and `WebOverlay.qml` backed by distribution Qt WebEngine packages.
+GitHub Actions ([CI](.github/workflows/ci.yml) and [tag releases](.github/workflows/release.yml)) build and smoke-test:
+- Linux amd64: `shellstead_<ver>-<rev>_amd64.deb`
+- Windows x64: `shellstead-<ver>-<rev>-windows-x64-setup.exe` and `shellstead-<ver>-<rev>-windows-x64-portable.zip`
+
+Local Linux split amd64 `.deb` packages (`shellstead_0.5.0-11_amd64.deb` + optional `shellstead-webengine_0.5.0-11_amd64.deb` without Chromium in the base package) are generated with `scripts/package_linux.py`:
 
 ```sh
 sudo apt install ./shellstead_0.5.0-11_amd64.deb
 # Optional HTML/URL overlay support:
 sudo apt install ./shellstead_0.5.0-11_amd64.deb ./shellstead-webengine_0.5.0-11_amd64.deb
 ```
+
+On Windows (MSVC + Qt 6.8+ + Inno Setup 6), `scripts/package_windows.py` produces both the portable ZIP and `shellstead-<ver>-<rev>-windows-x64-setup.exe` after running `scripts/collect_package_notices.py --platform windows`.
 
 See [Linux installation & package reproduction](docs/installation-linux.md) for details.
 

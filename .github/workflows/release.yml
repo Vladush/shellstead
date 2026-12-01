@@ -1,0 +1,214 @@
+name: release-packages
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Optional package revision override (for example 12)
+        type: string
+        required: false
+        default: ''
+      prerelease:
+        description: Mark published GitHub Release as a prerelease
+        type: boolean
+        required: false
+        default: false
+      draft:
+        description: Create GitHub Release as a draft
+        type: boolean
+        required: false
+        default: false
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  package:
+    timeout-minutes: 45
+    env:
+      ZIG_GLOBAL_CACHE_DIR: ${{ runner.temp }}/zig-cache
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            native_platform: Linux
+            qt_host: linux
+            qt_arch: linux_gcc_64
+            qt_dir: gcc_64
+          - os: windows-2025
+            native_platform: Windows
+            qt_host: windows
+            qt_arch: win64_msvc2022_64
+            qt_dir: msvc2022_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check generated schema, architecture docs, and branding
+        if: runner.os == 'Linux'
+        run: |
+          python scripts/generate_schema.py --check
+          python scripts/build_architecture_docs.py --check
+          python tests/clean_branding_test.py
+      - name: Install build tools
+        run: python -m pip install cmake==4.4.4 ninja==1.13.2 ziglang==0.17.1 aqtinstall==3.3.0
+      - name: Install Linux build and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          RUNTIME_DEPS=$(python3 -c 'import json; m=json.load(open("packaging/linux/system-libraries.json")); print(" ".join(sorted({v.split()[0] for v in m.values()})))')
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libx11-dev xvfb mesa-vulkan-drivers dbus patchelf desktop-file-utils x11-utils $RUNTIME_DEPS
+      - name: Install matching Qt SDK
+        shell: bash
+        run: |
+          AVAILABLE_MODS=$(python -m aqt list-qt "${{ matrix.qt_host }}" desktop --modules 6.8.3 "${{ matrix.qt_arch }}")
+          QT_MODS=(qtshadertools)
+          for mod in qtwaylandcompositor qtwayland qtsvg; do
+            if printf '%s\n' "$AVAILABLE_MODS" | grep -qw "$mod"; then
+              QT_MODS+=("$mod")
+            fi
+          done
+          python -m aqt install-qt "${{ matrix.qt_host }}" desktop 6.8.3 "${{ matrix.qt_arch }}" -O "$RUNNER_TEMP/Qt" -m "${QT_MODS[@]}"
+      - name: Add Qt runtime libraries to Windows PATH
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "$(cygpath -w "$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}/bin")" >> "$GITHUB_PATH"
+      - name: Install protocol test dependencies
+        run: python -m pip install -r tests/requirements.txt
+      - name: Locate Zig
+        shell: bash
+        run: |
+          python -c 'import os, pathlib, ziglang; p=pathlib.Path(ziglang.__file__).parent / ("zig.exe" if os.name == "nt" else "zig"); open(os.environ["GITHUB_ENV"], "a").write("SHELLSTEAD_ZIG=" + str(p) + "\n")'
+      - name: Prefetch pinned dependencies
+        shell: bash
+        run: python scripts/prefetch_ghostty.py --zig "$SHELLSTEAD_ZIG"
+      - name: Configure
+        shell: bash
+        run: |
+          REV_ARGS=()
+          if [ -n "${{ inputs.revision }}" ]; then
+            REV_ARGS=(-DSHELLSTEAD_PACKAGE_REVISION="${{ inputs.revision }}")
+          elif [[ "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)($|[-+]) ]]; then
+            REV_ARGS=(-DSHELLSTEAD_PACKAGE_REVISION="${BASH_REMATCH[1]}")
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" "${REV_ARGS[@]}"
+      - name: Build
+        run: cmake --build build --config Release --parallel 2
+      - name: Run native validation suite
+        run: python scripts/validate_native.py --build-dir build --configuration Release --expect-platform ${{ matrix.native_platform }} --output build/native-evidence
+      - name: Exercise Qt controls and live GUI restart
+        if: runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: xcb
+          QSG_RHI_BACKEND: opengl
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          XDG_SESSION_TYPE: x11
+        run: |
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" python tests/gui_smoke.py --daemon build/shellstead-muxd --cli build/shellsteadctl --driver build/gui-driver --output build/gui-results
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" python tests/launcher_smoke.py --app build/shellstead --cli build/shellsteadctl --output build/gui-results
+      - name: Build and smoke-test Linux .deb package
+        if: runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: xcb
+          QSG_RHI_BACKEND: opengl
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          XDG_SESSION_TYPE: x11
+        run: |
+          python scripts/collect_package_notices.py --platform linux --qt-version 6.8.3 --ghostty build/_deps/ghostty-src --json build/_deps/json-src --cli11 build/_deps/cli11-src --uucode "$ZIG_GLOBAL_CACHE_DIR/p/uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg" --zlib "$ZIG_GLOBAL_CACHE_DIR/p/N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o" --output build/package-notices
+          python scripts/package_linux.py --build build --qt "$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" --notices build/package-notices --output-dir build/packages
+          rm -rf "$RUNNER_TEMP/deb-extract"
+          dpkg-deb --extract build/packages/shellstead_*_amd64.deb "$RUNNER_TEMP/deb-extract"
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" python tests/package_smoke.py --root "$RUNNER_TEMP/deb-extract" --output build/package-results
+          python -c 'import hashlib, pathlib; d=pathlib.Path("build/packages"); lines=[f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in sorted(d.glob("*.deb"))]; (d/"SHA256SUMS-linux-amd64.txt").write_text("\n".join(lines)+"\n", encoding="utf8")'
+      - name: Build and smoke-test Windows .exe installer and portable .zip
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [ ! -f "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ] && [ ! -f "/c/Program Files/Inno Setup 6/ISCC.exe" ] && ! command -v ISCC >/dev/null 2>&1; then
+            choco install innosetup --no-progress -y
+          fi
+          python scripts/collect_package_notices.py --platform windows --qt-version 6.8.3 --ghostty build/_deps/ghostty-src --json build/_deps/json-src --cli11 build/_deps/cli11-src --uucode "$ZIG_GLOBAL_CACHE_DIR/p/uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg" --zlib "$ZIG_GLOBAL_CACHE_DIR/p/N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o" --output build/package-notices
+          python scripts/package_windows.py --build build --qt "$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" --notices build/package-notices --output-dir build/packages
+          python -c 'import hashlib, pathlib; d=pathlib.Path("build/packages"); lines=[f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in sorted(list(d.glob("*.exe"))+list(d.glob("*.zip")))]; (d/"SHA256SUMS-windows-x64.txt").write_text("\n".join(lines)+"\n", encoding="utf8")'
+      - name: Upload Linux .deb package
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-linux-amd64
+          path: build/packages/*
+          if-no-files-found: error
+      - name: Upload Windows .exe and .zip packages
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-windows-x64
+          path: build/packages/*
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+      - name: Verify release assets and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re
+          dist = pathlib.Path("dist")
+          for old in dist.glob("SHA256SUMS-*.txt"):
+              old.unlink()
+          debs = sorted(dist.glob("shellstead_*_amd64.deb"))
+          exes = sorted(dist.glob("shellstead-*-windows-x64-setup.exe"))
+          zips = sorted(dist.glob("shellstead-*-windows-x64-portable.zip"))
+          assert len(debs) == 1 and len(exes) == 1 and len(zips) == 1, (debs, exes, zips)
+          deb_m = re.fullmatch(r"shellstead_([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)_amd64\.deb", debs[0].name)
+          exe_m = re.fullmatch(r"shellstead-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-windows-x64-setup\.exe", exes[0].name)
+          zip_m = re.fullmatch(r"shellstead-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-windows-x64-portable\.zip", zips[0].name)
+          assert deb_m and exe_m and zip_m
+          assert deb_m.groups() == exe_m.groups() == zip_m.groups(), (deb_m.groups(), exe_m.groups(), zip_m.groups())
+          ver, rev = deb_m.groups()
+          tag = os.environ["GITHUB_REF_NAME"]
+          tag_m = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9]+))?(?:[-+].*)?", tag)
+          assert tag_m and tag_m.group(1) == ver, f"Tag {tag} does not match package version {ver}"
+          if tag_m.group(2) is not None:
+              assert tag_m.group(2) == rev, f"Tag revision {tag_m.group(2)} does not match package revision {rev}"
+          lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in (debs + exes + zips)]
+          (dist / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf8")
+          print((dist / "SHA256SUMS.txt").read_text(encoding="utf8"))
+          PY
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            FLAGS=(--verify-tag --generate-notes)
+            if [ "${{ inputs.prerelease }}" = "true" ] || [[ "$GITHUB_REF_NAME" =~ -(alpha|beta|rc) ]]; then
+              FLAGS+=(--prerelease)
+            fi
+            if [ "${{ inputs.draft }}" = "true" ]; then
+              FLAGS+=(--draft)
+            fi
+            gh release create "$GITHUB_REF_NAME" dist/* "${FLAGS[@]}"
+          fi
