@@ -66,7 +66,7 @@ void GlobalHotkey::registerNative() {
     EventTypeSpec type{kEventClassKeyboard, kEventHotKeyPressed}; EventHandlerRef handler = nullptr;
     auto callback = +[](EventHandlerCallRef, EventRef, void* context) -> OSStatus { static_cast<GlobalHotkey*>(context)->action_({}); return noErr; };
     if (InstallApplicationEventHandler(callback, 1, &type, this, &handler) == noErr) {
-        handler_ = handler; EventHotKeyRef key = nullptr; EventHotKeyID id{'shst', 1};
+        handler_ = handler; EventHotKeyRef key = nullptr; EventHotKeyID id{static_cast<OSType>(0x73687374U), 1};
         registered_ = RegisterEventHotKey(50, controlKey, id, GetApplicationEventTarget(), 0, &key) == noErr;
         platform_ = key;
     }

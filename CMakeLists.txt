@@ -12,6 +12,59 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 include(FetchContent)
 include(CTest)
+include(CheckCXXSourceCompiles)
+include(CMakePushCheckState)
+find_package(Threads REQUIRED)
+
+set(SHELLSTEAD_JTHREAD_COMPILE_OPTIONS "")
+set(SHELLSTEAD_JTHREAD_LINK_OPTIONS "")
+set(SHELLSTEAD_JTHREAD_COMPILE_DEFINITIONS "")
+set(_shellstead_jthread_probe [[
+#include <condition_variable>
+#include <mutex>
+#include <stop_token>
+#include <thread>
+int main() {
+    std::mutex m;
+    std::condition_variable_any cv;
+    std::stop_source src;
+    std::jthread t([&](std::stop_token st) {
+        std::unique_lock lock(m);
+        cv.wait(lock, st, [&] { return st.stop_requested(); });
+    });
+    t.request_stop();
+    src.request_stop();
+    return 0;
+}
+]])
+cmake_push_check_state(RESET)
+set(CMAKE_REQUIRED_LIBRARIES Threads::Threads)
+check_cxx_source_compiles("${_shellstead_jthread_probe}" SHELLSTEAD_HAVE_STD_JTHREAD)
+if(NOT SHELLSTEAD_HAVE_STD_JTHREAD)
+    set(CMAKE_REQUIRED_FLAGS "-fexperimental-library")
+    check_cxx_source_compiles("${_shellstead_jthread_probe}" SHELLSTEAD_JTHREAD_COMPILE_EXPERIMENTAL)
+    if(SHELLSTEAD_JTHREAD_COMPILE_EXPERIMENTAL)
+        set(SHELLSTEAD_JTHREAD_COMPILE_OPTIONS "-fexperimental-library")
+    else()
+        set(CMAKE_REQUIRED_LINK_OPTIONS "-fexperimental-library")
+        check_cxx_source_compiles("${_shellstead_jthread_probe}" SHELLSTEAD_JTHREAD_LINK_EXPERIMENTAL)
+        if(SHELLSTEAD_JTHREAD_LINK_EXPERIMENTAL)
+            set(SHELLSTEAD_JTHREAD_COMPILE_OPTIONS "-fexperimental-library")
+            set(SHELLSTEAD_JTHREAD_LINK_OPTIONS "-fexperimental-library")
+        else()
+            set(CMAKE_REQUIRED_FLAGS "")
+            set(CMAKE_REQUIRED_LINK_OPTIONS "")
+            set(CMAKE_REQUIRED_DEFINITIONS "-D_LIBCPP_ENABLE_EXPERIMENTAL")
+            check_cxx_source_compiles("${_shellstead_jthread_probe}" SHELLSTEAD_JTHREAD_DEFINE_EXPERIMENTAL)
+            if(SHELLSTEAD_JTHREAD_DEFINE_EXPERIMENTAL)
+                set(SHELLSTEAD_JTHREAD_COMPILE_DEFINITIONS "_LIBCPP_ENABLE_EXPERIMENTAL")
+            else()
+                message(FATAL_ERROR "C++20 std::jthread and std::stop_token are unavailable with the selected compiler and standard library")
+            endif()
+        endif()
+    endif()
+endif()
+cmake_pop_check_state()
 option(SHELLSTEAD_BUILD_GUI "Build the Qt 6.8 QRhi terminal GUI" OFF)
 option(SHELLSTEAD_WEBENGINE "Build the optional Qt WebEngine overlay plugin" ON)
 option(SHELLSTEAD_CLANG_TIDY "Run clang-tidy Core Guidelines checks during C++ compilation" OFF)
@@ -36,7 +89,6 @@ add_custom_command(OUTPUT "${PROTOCOL_HEADER}"
     DEPENDS protocol/commands.json scripts/generate_schema.py
     VERBATIM)
 add_custom_target(shellstead_protocol DEPENDS "${PROTOCOL_HEADER}")
-find_package(Threads REQUIRED)
 
 # Immutable source pins. Each dependency can be supplied offline through
 # -DFETCHCONTENT_SOURCE_DIR_<UPPERCASE_NAME>=/path/to/checkout.
@@ -57,6 +109,15 @@ function(shellstead_configure_target target)
         target_compile_options(${target} PRIVATE /W4 /utf-8 /permissive-)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if(SHELLSTEAD_JTHREAD_COMPILE_OPTIONS)
+        target_compile_options(${target} PRIVATE ${SHELLSTEAD_JTHREAD_COMPILE_OPTIONS})
+    endif()
+    if(SHELLSTEAD_JTHREAD_LINK_OPTIONS)
+        target_link_options(${target} PRIVATE ${SHELLSTEAD_JTHREAD_LINK_OPTIONS})
+    endif()
+    if(SHELLSTEAD_JTHREAD_COMPILE_DEFINITIONS)
+        target_compile_definitions(${target} PRIVATE ${SHELLSTEAD_JTHREAD_COMPILE_DEFINITIONS})
     endif()
     if(SHELLSTEAD_CLANG_TIDY)
         set_target_properties(${target} PROPERTIES CXX_CLANG_TIDY "${SHELLSTEAD_CLANG_TIDY_CMD}")
