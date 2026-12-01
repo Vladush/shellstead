@@ -84,14 +84,14 @@ void schema_tests(const std::filesystem::path& cwd) {
     bad([](auto& j) { j["windows"][0]["workspaces"].push_back({{"name", "other"}, {"sessions", Json::array({{{"id", "root"}}})}}); }, "duplicates another session ID");
     bad([&](auto& j) { sessions(j)[1]["cwd"] = shellstead::fs_string(cwd / "missing"); }, "sessions[1].cwd must name an existing directory");
     bad([](auto& j) { sessions(j)[1]["cwd"] = ""; }, "cwd must name an existing directory");
-    for (const char* key : {"name", "cwd", "parent", "command", "splitCommand", "scratchCommand", "axis", "tint", "context", "info"})
-        bad([&](auto& j) { sessions(j)[1][key] = Json::array(); }, std::string(key) + " must be a string");
-    for (const char* key : {"split", "splitVisible", "scratch", "noSelect", "flagged"})
-        bad([&](auto& j) { sessions(j)[1][key] = 1; }, std::string(key) + " must be a boolean");
-    for (const char* key : {"tint", "context", "info"})
-        bad([&](auto& j) { j["windows"][0]["workspaces"][0][key] = 42; }, std::string(key) + " must be a string");
-    for (const char* key : {"flagged", "collapsed"})
-        bad([&](auto& j) { j["windows"][0]["workspaces"][0][key] = "yes"; }, std::string(key) + " must be a boolean");
+    for (const std::string& key : std::vector<std::string>{"name", "cwd", "parent", "command", "splitCommand", "scratchCommand", "axis", "tint", "context", "info"})
+        bad([&](Json& j) { sessions(j)[1][key] = Json::array(); }, key + " must be a string");
+    for (const std::string& key : std::vector<std::string>{"split", "splitVisible", "scratch", "noSelect", "flagged"})
+        bad([&](Json& j) { sessions(j)[1][key] = 1; }, key + " must be a boolean");
+    for (const std::string& key : std::vector<std::string>{"tint", "context", "info"})
+        bad([&](Json& j) { j["windows"][0]["workspaces"][0][key] = 42; }, key + " must be a string");
+    for (const std::string& key : std::vector<std::string>{"flagged", "collapsed"})
+        bad([&](Json& j) { j["windows"][0]["workspaces"][0][key] = "yes"; }, key + " must be a boolean");
     for (const std::string& name : std::vector<std::string>{"", "line\nbreak", "line\rbreak", "tab\tbreak", std::string(257, 'x')})
         bad([&](auto& j) { sessions(j)[1]["name"] = name; }, "name must be nonempty, single-line");
     bad([](auto& j) { sessions(j)[1]["command"] = std::string("bad\0command", 11); }, "must not contain NUL bytes");
