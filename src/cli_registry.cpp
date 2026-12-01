@@ -5,7 +5,7 @@
 #include <optional>
 #include <cctype>
 #ifdef _WIN32
-#include <process.h>
+#include "windows_util.hpp"
 #else
 #include <unistd.h>
 #endif
@@ -95,7 +95,11 @@ std::optional<int> registry_cli(int argc, char** argv) {
     auto version = app.add_subcommand("version", "Report application, protocol and capabilities"); options(version);
     version->callback([&] { command = "version"; });
     auto commands = app.add_subcommand("commands", "List generated command help and schemas"); commands->add_flag("--json", json);
+#ifdef _WIN32
+    std::string agent = "all", root, python = "python", cli;
+#else
     std::string agent = "all", root, python = "python3", cli;
+#endif
     bool dry_run = false, force = false;
     auto install = app.add_subcommand("agent")->require_subcommand(1)->add_subcommand("install", "Provision agent skills, hooks and MCP configuration");
     install->add_option("--agent", agent)->check(CLI::IsMember({"antigravity", "claude", "codex", "pi", "opencode", "all"}));
@@ -151,8 +155,22 @@ std::optional<int> registry_cli(int argc, char** argv) {
             if (force) values.push_back("--force");
             if (dry_run) values.push_back("--dry-run");
 #ifdef _WIN32
-            std::vector<const char*> pointers; for (const auto& value : values) pointers.push_back(value.c_str()); pointers.push_back(nullptr);
-            return static_cast<int>(_spawnvp(_P_WAIT, python.c_str(), pointers.data()));
+            std::wstring command_line;
+            for (const auto& value : values) {
+                if (!command_line.empty()) command_line += L' ';
+                command_line += shellstead::win::quote_argument(shellstead::win::wide(value));
+            }
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            PROCESS_INFORMATION info{};
+            if (!CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &info))
+                throw shellstead::win::error("CreateProcessW");
+            shellstead::win::Handle process(info.hProcess);
+            shellstead::win::Handle thread(info.hThread);
+            WaitForSingleObject(process.get(), INFINITE);
+            DWORD exit_code = 1;
+            if (!GetExitCodeProcess(process.get(), &exit_code)) throw shellstead::win::error("GetExitCodeProcess");
+            return static_cast<int>(exit_code);
 #else
             std::vector<std::string> exec_values(values.begin(), values.end());
             std::vector<char*> pointers;

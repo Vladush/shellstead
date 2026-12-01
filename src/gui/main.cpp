@@ -71,11 +71,12 @@ struct ScopedQtMessageFilter {
 
 int main(int argc, char** argv) {
 #ifdef Q_OS_WIN
-    if (GetStdHandle(STD_OUTPUT_HANDLE) == nullptr && AttachConsole(ATTACH_PARENT_PROCESS) != 0) {
-        FILE* outStream = nullptr;
-        FILE* errStream = nullptr;
-        (void)freopen_s(&outStream, "CONOUT$", "w", stdout);
-        (void)freopen_s(&errStream, "CONERR$", "w", stderr);
+    const bool needOut = GetStdHandle(STD_OUTPUT_HANDLE) == nullptr;
+    const bool needErr = GetStdHandle(STD_ERROR_HANDLE) == nullptr;
+    if ((needOut || needErr) && AttachConsole(ATTACH_PARENT_PROCESS) != 0) {
+        FILE* stream = nullptr;
+        if (needOut) (void)freopen_s(&stream, "CONOUT$", "w", stdout);
+        if (needErr) (void)freopen_s(&stream, "CONOUT$", "w", stderr);
     }
 #endif
     CLI::App cli{"shellstead native terminal"}; argv = cli.ensure_utf8(argv);
