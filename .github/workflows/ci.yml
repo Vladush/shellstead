@@ -1,8 +1,8 @@
 name: native-build-and-test
 on:
   push:
-    tags-ignore:
-      - 'v*'
+    branches:
+      - '**'
   pull_request:
   workflow_dispatch:
 concurrency:
