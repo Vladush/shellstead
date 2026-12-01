@@ -75,9 +75,18 @@ public:
             } guard{attrs};
             if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pc_, sizeof(pc_), nullptr, nullptr))
                 throw win::error("UpdateProcThreadAttribute");
-            STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
+            STARTUPINFOEXW startup{};
+            startup.StartupInfo.cb = sizeof(startup);
+            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup.lpAttributeList = attrs;
             std::wstring command;
-            for (const auto& arg : opts.argv) { if (!command.empty()) command += L' '; command += win::quote_argument(win::wide(arg)); }
+            if (opts.argv.size() == 5 && opts.argv[1] == "/D" && opts.argv[2] == "/S" && opts.argv[3] == "/C") {
+                command = win::quote_argument(win::wide(opts.argv[0])) + L" /D /S /C \"" + win::wide(opts.argv[4]) + L"\"";
+            } else if (opts.argv.size() == 3 && opts.argv[1] == "/D" && opts.argv[2] == "/Q") {
+                command = win::quote_argument(win::wide(opts.argv[0])) + L" /D /Q";
+            } else {
+                for (const auto& arg : opts.argv) { if (!command.empty()) command += L' '; command += win::quote_argument(win::wide(arg)); }
+            }
             std::map<std::wstring, std::wstring, CaseInsensitive> env;
             struct EnvBlockGuard {
                 LPWCH block = nullptr;

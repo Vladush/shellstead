@@ -259,7 +259,8 @@ struct ControlServer::Impl {
         if (!options.unix_enabled && !options.tcp_port) throw std::runtime_error("TCP-only mode requires --tcp-port");
         auto path = fs_path(options.socket_path);
         if (!path.is_absolute()) throw std::runtime_error("--socket must be an absolute path");
-        const auto address = unix_address(options.socket_path); // validate before creating files
+        sockaddr_un address{};
+        if (options.unix_enabled) address = unix_address(options.socket_path); // validate before creating files
         private_directory(fs_string(path.parent_path()));
         auto lock_path = options.socket_path + ".lock";
 #ifdef _WIN32
