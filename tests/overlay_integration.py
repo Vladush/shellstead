@@ -39,18 +39,18 @@ def run(opts):
 
             path.write_bytes(b'bad\xff\npartial\xf0\x9f')
             eventually(lambda: expect('bad�\npartial��'), 'malformed and incomplete UTF-8 replacement')
-            path.write_text('short\n', encoding='utf8')
+            path.write_text('short\n', encoding='utf8', newline='\n')
             eventually(lambda: expect('short\n'), 'file shrink recovery')
             path.rename(root / 'rotated.log')
-            path.write_text('rotated €\n', encoding='utf8')
+            path.write_text('rotated €\n', encoding='utf8', newline='\n')
             eventually(lambda: expect('rotated €\n'), 'rotated file recovery')
             path.unlink()
             eventually(lambda: expect('overlay file cannot be opened'), 'missing-file diagnostic')
-            path.write_text('returned\n', encoding='utf8')
+            path.write_text('returned\n', encoding='utf8', newline='\n')
             eventually(lambda: expect('returned\n'), 'recreated file recovery')
             daemon.rpc('session.overlay.close', {}, sid)
 
-            path.write_text('\nlast\n', encoding='utf8')
+            path.write_text('\nlast\n', encoding='utf8', newline='\n')
             daemon.rpc('session.overlay.open', {
                 'file': str(path), 'format': 'markdown', 'tail': 1}, sid)
             assert expect('last\n')

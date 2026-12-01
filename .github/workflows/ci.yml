@@ -79,11 +79,21 @@ jobs:
         run: python scripts/prefetch_ghostty.py --zig "$SHELLSTEAD_ZIG"
       - name: Configure
         shell: bash
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}"
+        run: |
+          EXTRA_ARGS=()
+          if [ "${{ matrix.native_platform }}" = "Windows" ]; then
+            EXTRA_ARGS+=(-DSHELLSTEAD_TEST_TCP_ONLY=ON)
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" "${EXTRA_ARGS[@]}"
       - name: Build
         run: cmake --build build --config Release --parallel 2
       - name: Test native AF_UNIX, TCP, PTYs and retain an evidence receipt
-        run: python scripts/validate_native.py --build-dir build --configuration Release --expect-platform ${{ matrix.native_platform }} --output build/native-evidence
+        shell: bash
+        run: |
+          if [ "${{ matrix.native_platform }}" = "Darwin" ]; then
+            export TMPDIR=/tmp
+          fi
+          python scripts/validate_native.py --build-dir build --configuration Release --expect-platform ${{ matrix.native_platform }} --output build/native-evidence
       - name: Exercise Qt controls and live GUI restart
         if: runner.os == 'Linux'
         env:

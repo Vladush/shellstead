@@ -94,10 +94,11 @@ with tempfile.TemporaryDirectory(prefix='shellstead-') as directory:
         assert tcp_cli.returncode == 0, tcp_cli.stderr
 
         # Only a standalone output line passes, not the echoed command at the shell prompt.
-        type_text('echo hello_shellstead\n')
+        eol = '\r\n' if os.name == 'nt' else '\n'
+        type_text('echo hello_shellstead' + eol)
         eventually(lambda: re.search(r'(?m)^hello_shellstead\s*$', text()))
         if os.name == 'nt':
-            type_text('echo %SHELLSTEAD_SOCKET%\n')
+            type_text('echo %SHELLSTEAD_SOCKET%' + eol)
         else:
             type_text('printf "socket=<%s>\\n" "$SHELLSTEAD_SOCKET"\n')
         eventually(lambda: cli_endpoint in text())
@@ -158,12 +159,12 @@ with tempfile.TemporaryDirectory(prefix='shellstead-') as directory:
             connection.shutdown(socket.SHUT_WR)
             assert not json.loads(connection.makefile('rb').readline())['ok']
         exit_anchor = run_cli('events', 'read')['result']['events']
-        type_text('exit 7\n')
+        type_text('exit 7' + eol)
         def exited():
             batch = run_cli('events', 'read', '--run', exit_anchor['run'], '--after', str(exit_anchor['next']))['result']['events']
             return any(event['kind'] == 'session.closed' for event in batch['items'])
         eventually(exited)
-        assert not run_cli('session', 'type', 'echo should_not_run\n', ok=False)['ok']
+        assert not run_cli('session', 'type', 'echo should_not_run' + eol, ok=False)['ok']
         # A stalled frame must not stall shutdown or leave detached worker threads alive.
         stalled = socket.create_connection(('127.0.0.1', port), timeout=5)
         stalled.sendall(b'{')

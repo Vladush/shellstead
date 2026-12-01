@@ -1,4 +1,5 @@
 #include "shellstead/mux.hpp"
+#include <fstream>
 #include <iostream>
 #include <thread>
 
@@ -190,11 +191,22 @@ void frame_runs_contract() {
                 "invalid frameFormat rejected");
     }
     f.call("shellstead.resize", {{"cols", 160}, {"rows", 48}}, f.pane);
+#ifdef _WIN32
+    {
+        std::ofstream payload(f.temporary.path / "frame.txt", std::ios::binary);
+        payload << "\x1b[2J\x1b[H"
+                   "PLAIN_ASCII_SPAN            \x1b[1;31mBOLDRED\x1b[0m\r\n"
+                   "\x1b[44m            \x1b[0m  styled spaces and tabs\r\n"
+                   "utf8: caf\xc3\xa9 \xe2\x94\x80 \xe4\xb8\xad\xe6\x96\x87 \xf0\x9f\x9a\x80\r\n";
+    }
+    f.call("shellstead.input", {{"text", "chcp 65001 >nul && type frame.txt\r\n"}}, f.pane);
+#else
     f.call("shellstead.input", {{"text",
         "printf '\\033[2J\\033[H"
         "PLAIN_ASCII_SPAN            \\033[1;31mBOLDRED\\033[0m\\n"
         "\\033[44m            \\033[0m  styled spaces and tabs\\n"
         "utf8: caf\\303\\251 \\342\\224\\200 \\344\\270\\255\\346\\226\\207 \\360\\237\\232\\200\\n'\r"}}, f.pane);
+#endif
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     for (;;) {
         const auto text = f.call("session.text", {}, f.session).at("text").get<std::string>();
