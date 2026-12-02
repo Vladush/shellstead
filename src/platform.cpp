@@ -122,8 +122,23 @@ void write_private_file(const std::string& path, const std::string& contents) {
         fd.reset(); DeleteFileW(win::wide(temp).c_str()); throw win::error("FlushFileBuffers");
     }
     fd.reset();
-    if (!MoveFileExW(win::wide(temp).c_str(), win::wide(path).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(win::wide(temp).c_str()); throw win::error("MoveFileEx(token)");
+    const auto wide_temp = win::wide(temp);
+    const auto wide_path = win::wide(path);
+    bool moved = false;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        if (MoveFileExW(wide_temp.c_str(), wide_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            moved = true;
+            break;
+        }
+        const DWORD last = GetLastError();
+        if (last != ERROR_ACCESS_DENIED && last != ERROR_SHARING_VIOLATION) break;
+        Sleep(5);
+    }
+    if (!moved) {
+        const DWORD last = GetLastError();
+        DeleteFileW(wide_temp.c_str());
+        SetLastError(last);
+        throw win::error("MoveFileEx(token)");
     }
 #else
     UniqueFd fd(::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)); // NOLINT(cppcoreguidelines-pro-type-vararg)

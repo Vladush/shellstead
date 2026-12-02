@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <fstream>
 #include <stdexcept>
+#include <stop_token>
 #include <unordered_set>
 #include <utility>
 
@@ -288,7 +289,7 @@ QVariantMap Bridge::diagnostics() const {
 bool Bridge::deliver(std::stop_token stop, std::function<void()> action) {
     // One GUI invocation at a time. While the GUI is busy, daemon row revisions
     // accumulate damage; no intermediate delta/cursor is dropped or queued.
-    struct Delivery { std::mutex mutex; std::condition_variable_any ready; bool done = false; std::exception_ptr error; };
+    struct Delivery { std::mutex mutex; std::condition_variable ready; bool done = false; std::exception_ptr error; };
     auto delivery = std::make_shared<Delivery>();
     pendingUpdates_ = 1;
     QMetaObject::invokeMethod(this, [this, delivery, action = std::move(action)] {
@@ -296,8 +297,13 @@ bool Bridge::deliver(std::stop_token stop, std::function<void()> action) {
         { std::scoped_lock lock(delivery->mutex); delivery->done = true; pendingUpdates_ = 0; }
         delivery->ready.notify_all();
     }, Qt::QueuedConnection);
+    const std::stop_callback onStop(stop, [delivery] {
+        { std::scoped_lock lock(delivery->mutex); }
+        delivery->ready.notify_all();
+    });
     std::unique_lock lock(delivery->mutex);
-    if (!delivery->ready.wait(lock, stop, [&] { return delivery->done; })) return false;
+    delivery->ready.wait(lock, [&] { return delivery->done || stop.stop_requested(); });
+    if (!delivery->done) return false;
     if (delivery->error) std::rethrow_exception(delivery->error);
     return true;
 }

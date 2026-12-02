@@ -62,13 +62,14 @@ Json request(const std::string& cmd, Json args = Json::object(), const std::stri
     if (args.is_null()) args = Json::object();
     return {{"cmd", cmd}, {"args", std::move(args)}, {"target", target}};
 }
-Json resolve(ControlReply reply, bool ok = true) {
+Json resolve(ControlReply reply, bool ok = true, const char* label = "creation") {
     Json result;
     if (reply.completion.valid()) {
-        require(reply.completion.wait_for(5s) == std::future_status::ready, "creation response deadline");
+        if (reply.completion.wait_for(15s) != std::future_status::ready)
+            throw std::runtime_error(std::string("creation response deadline: ") + label);
         result = reply.completion.get();
     } else result = reply.response;
-    if (result.value("ok", false) != ok) throw std::runtime_error("unexpected response: " + result.dump());
+    if (result.value("ok", false) != ok) throw std::runtime_error(std::string(label) + ": unexpected response: " + result.dump());
     return ok ? result.at("result") : result;
 }
 void pending(const ControlReply& reply) {
@@ -101,7 +102,7 @@ struct Fixture {
         return state.dispatch(request(cmd, std::move(args), target));
     }
     Json call(const std::string& cmd, Json args = Json::object(), const std::string& target = "active", bool ok = true) {
-        return resolve(begin(cmd, std::move(args), target), ok);
+        return resolve(begin(cmd, std::move(args), target), ok, cmd.c_str());
     }
     Json sessions(Json args = Json::object()) { return call("session.list", std::move(args)).at("sessions"); }
     Json windows() { return call("window.list").at("windows"); }

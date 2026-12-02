@@ -228,7 +228,13 @@ def run(opts):
             host.command('session','close','--target',sid)
             assert host.rpc('shellstead.overlay.result',target=job)['overlay']['result']=='cancelled'
             assert len(host.sessions())==1 and host.sessions()[0]['id']==new and host.sessions()[0]['active']
-            eventually(lambda: json.loads((Path(d)/'layout.json').read_text())['windows'][0]['workspaces'][1]['sessions'][0]['name']=='build')
+            def layout_saved():
+                try:
+                    saved = json.loads((Path(d) / 'layout.json').read_text(encoding='utf8'))
+                except (PermissionError, FileNotFoundError, json.JSONDecodeError):
+                    return False
+                return saved['windows'][0]['workspaces'][1]['sessions'][0]['name'] == 'build'
+            eventually(layout_saved)
             if os.name!='nt':
                 startup="printf 'started\\n' >> starts.txt; exec /bin/sh -i"
                 host.command('session','new','--name','startup','--command',startup,'--no-select')
