@@ -94,7 +94,7 @@ class Host:
 
 
 def run(opts):
-    with tempfile.TemporaryDirectory(prefix='shellstead-mux-') as d:
+    with tempfile.TemporaryDirectory(prefix='shellstead-mux-', ignore_cleanup_errors=True) as d:
         host = Host(opts.daemon, opts.cli, d, opts.tcp_only)
         children = []
         try:
@@ -202,6 +202,8 @@ def run(opts):
                 host.rpc('shellstead.paste',{'text':'x'},key_pane)
                 eventually(lambda:'HEX=1b4f411b5b3230307e781b5b3230317e' in host.text(key_sid))
                 host.command('session','close','--target',key_sid)
+            else:
+                client=host.rpc('shellstead.attach')['client']
             host.command('session','select','--target',sid)
             events=host.command('events','read','--run',anchor['run'],'--after',str(anchor['next']))['result']['events']
             again=host.command('events','read','--run',anchor['run'],'--after',str(anchor['next']))['result']['events']

@@ -203,8 +203,8 @@ public:
                     if (fd != write_err.get()) (void)::fcntl(fd, F_SETFD, FD_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
                 }
             }
-            sigset_t mask; ::sigemptyset(&mask); ::sigprocmask(SIG_SETMASK, &mask, nullptr);
-            struct sigaction action{}; action.sa_handler = SIG_DFL; ::sigemptyset(&action.sa_mask);
+            sigset_t mask; sigemptyset(&mask); ::sigprocmask(SIG_SETMASK, &mask, nullptr);
+            struct sigaction action{}; action.sa_handler = SIG_DFL; sigemptyset(&action.sa_mask);
             for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGCHLD, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU}) ::sigaction(sig, &action, nullptr);
             if (::chdir(cwd) == 0) ::execve(exe, argv.data(), envp.data());
             int saved = errno;
