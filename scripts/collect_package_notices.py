@@ -41,6 +41,38 @@ def fetch_icu_license(version):
     raise RuntimeError(f"Could not download ICU {version} license from upstream tags")
 
 
+def collect_source_notices(source_arg, target_dir):
+    source = source_arg.resolve()
+    count = 0
+    if source.is_dir():
+        for file in source.rglob("*"):
+            if file.is_file() and ".git" not in file.parts and license_name(file.name):
+                target = target_dir / file.relative_to(source)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(file, target)
+                count += 1
+        return count
+    archive_path = source if source.is_file() else source.with_name(source.name + ".tar.gz")
+    if archive_path.is_file():
+        with tarfile.open(archive_path, mode="r:*") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
+                    continue
+                relative = PurePosixPath(member.name)
+                if relative.is_absolute() or ".." in relative.parts or ".git" in relative.parts:
+                    continue
+                if not license_name(relative.name):
+                    continue
+                stripped = Path(*relative.parts[1:]) if len(relative.parts) > 1 else Path(relative.name)
+                target = target_dir / stripped
+                target.parent.mkdir(parents=True, exist_ok=True)
+                extracted = archive.extractfile(member)
+                if extracted is not None:
+                    target.write_bytes(extracted.read())
+                    count += 1
+    return count
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=("linux", "windows"), default="linux")
@@ -90,26 +122,12 @@ def main():
     with ThreadPoolExecutor(max_workers=4) as pool:
         manifests.extend(pool.map(qt_notices, qt_modules))
     for name in ("ghostty", "json", "cli11", "uucode"):
-        source = getattr(args, name).resolve()
-        count = 0
-        for file in source.rglob("*"):
-            if file.is_file() and ".git" not in file.parts and license_name(file.name):
-                target = out / name / file.relative_to(source)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(file, target)
-                count += 1
+        count = collect_source_notices(getattr(args, name), out / name)
         if not count:
             raise RuntimeError(f"No notices found for {name}")
         manifests.append({"name": name, "notice_files": count})
     if args.zlib:
-        zlib_src = args.zlib.resolve()
-        zcount = 0
-        for file in zlib_src.rglob("*"):
-            if file.is_file() and ".git" not in file.parts and license_name(file.name):
-                target = out / "zlib" / file.relative_to(zlib_src)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(file, target)
-                zcount += 1
+        zcount = collect_source_notices(args.zlib, out / "zlib")
         if zcount:
             manifests.append({"name": "zlib", "notice_files": zcount})
     if args.platform == "linux":
