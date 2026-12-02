@@ -8,7 +8,7 @@ struct CreationQueue::Impl {
     struct Task { std::function<Json()> work; std::promise<Json> completion; };
     mutable std::mutex mutex;
     std::mutex shutdown_mutex;
-    std::condition_variable_any changed;
+    std::condition_variable changed;
     const std::size_t limit;
     bool stopping = false;
     std::size_t active = 0;
@@ -16,13 +16,13 @@ struct CreationQueue::Impl {
     std::vector<std::jthread> workers;
     Impl(std::size_t capacity, std::size_t count) : limit(capacity) {
         if (!limit || !count || count > 16) throw std::runtime_error("invalid creation capacity");
-        try { for (std::size_t i = 0; i < count; ++i) workers.emplace_back([this](std::stop_token stop) { run(stop); }); }
+        try { for (std::size_t i = 0; i < count; ++i) workers.emplace_back([this] { run(); }); }
         catch (...) { shutdown(); throw; }
     }
-    void run(std::stop_token stop) {
+    void run() {
         std::unique_lock lock(mutex);
         for (;;) {
-            changed.wait(lock, stop, [this] { return stopping || !pending.empty(); });
+            changed.wait(lock, [this] { return stopping || !pending.empty(); });
             if (pending.empty()) return;
             auto task = std::move(pending.front()); pending.pop_front(); ++active;
             lock.unlock();
@@ -38,7 +38,6 @@ struct CreationQueue::Impl {
     void shutdown() noexcept {
         std::scoped_lock shutdown_lock(shutdown_mutex);
         { std::scoped_lock lock(mutex); stopping = true; }
-        for (auto& worker : workers) worker.request_stop();
         changed.notify_all();
         for (auto& worker : workers) if (worker.joinable()) worker.join();
     }

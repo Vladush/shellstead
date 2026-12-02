@@ -38,7 +38,7 @@ struct LayoutStore::Impl {
     Options options;
     mutable std::mutex mutex;
     std::mutex shutdown_mutex;
-    std::condition_variable_any changed;
+    std::condition_variable changed;
     // At most one clear barrier and one latest save, plus the active operation.
     std::deque<std::shared_ptr<Operation>> pending;
     std::shared_ptr<Operation> active;
@@ -56,7 +56,7 @@ struct LayoutStore::Impl {
         };
         options.retry_initial = std::max(options.retry_initial, std::chrono::milliseconds(1));
         options.retry_max = std::max(options.retry_max, options.retry_initial);
-        worker = std::jthread([this](std::stop_token stop_token) { run(stop_token); });
+        worker = std::jthread([this] { run(); });
     }
 
     Json outcome(const Operation& operation, const std::string& error = {}) const {
@@ -141,15 +141,15 @@ struct LayoutStore::Impl {
             {"retryAttempt", retry ? retry->attempts : 0}};
     }
 
-    void run(std::stop_token stop_token) {
+    void run() {
         std::unique_lock lock(mutex);
         for (;;) {
-            changed.wait(lock, stop_token, [this] { return stopping || !pending.empty(); });
+            changed.wait(lock, [this] { return stopping || !pending.empty(); });
             if (stopping && (!drain || pending.empty())) break;
             if (pending.empty()) continue;
             const auto due = pending.front()->due;
             if (!stopping && due > Clock::now()) {
-                changed.wait_until(lock, stop_token, due, [this, due] {
+                changed.wait_until(lock, due, [this, due] {
                     return stopping || pending.empty() || pending.front()->due != due || pending.front()->due <= Clock::now();
                 });
                 continue;
@@ -197,8 +197,7 @@ struct LayoutStore::Impl {
                 if (!drain) cancel_pending("layout persistence stopped before completion");
             }
         }
-        if (!finish_pending) worker.request_stop();
-        changed.notify_one();
+        changed.notify_all();
         if (worker.joinable()) worker.join();
     }
 };

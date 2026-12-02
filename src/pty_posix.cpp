@@ -188,6 +188,8 @@ public:
         winsize size{options.rows, options.cols, 0, 0};
         const char* cwd = options.cwd.c_str();
         const char* exe = executable.c_str();
+        long fd_limit = ::sysconf(_SC_OPEN_MAX);
+        if (fd_limit < 0 || fd_limit > 65536) fd_limit = 65536;
         auto child = ::forkpty(&fd_, nullptr, nullptr, &size);
         if (child == 0) {
             ::close(read_err.get());
@@ -197,9 +199,7 @@ public:
             closed_range = (::close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) == 0);
 #endif
             if (!closed_range) {
-                long limit = ::sysconf(_SC_OPEN_MAX);
-                if (limit < 0 || limit > 65536) limit = 65536;
-                for (int fd = 3; fd < static_cast<int>(limit); ++fd) {
+                for (int fd = 3; fd < static_cast<int>(fd_limit); ++fd) {
                     if (fd != write_err.get()) (void)::fcntl(fd, F_SETFD, FD_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
                 }
             }
