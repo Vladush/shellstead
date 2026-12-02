@@ -94,7 +94,7 @@ std::vector<OwnedProcess> owned_processes(pid_t sid) {
     size = processes.size() * sizeof(kinfo_proc);
     if (::sysctl(mib.data(), static_cast<unsigned int>(mib.size()), processes.data(), &size, nullptr, 0) < 0) return result;
     for (std::size_t i = 0; i < size / sizeof(kinfo_proc); ++i) {
-        auto pid = processes[i].kp_proc.p_pid; std::uint64_t birth = 0;
+        auto pid = processes.at(i).kp_proc.p_pid; std::uint64_t birth = 0;
         if (pid > 0 && process_identity(pid, sid, birth)) result.push_back({pid, birth});
     }
 #else
@@ -150,15 +150,15 @@ public:
         // acquire C++ locks, or call setenv after a multi-threaded fork.
         auto env = inherited_environment();
         for (const auto& [key, value] : options.environment) env[key] = value;
-        std::string executable = options.argv[0];
+        std::string executable = options.argv.at(0);
         if (executable.find('/') == std::string::npos) {
-            const std::string path = env.contains("PATH") ? env["PATH"] : "/usr/bin:/bin";
+            const std::string path = env.contains("PATH") ? env.at("PATH") : "/usr/bin:/bin";
             bool found = false;
             for (std::size_t begin = 0; begin <= path.size();) {
                 auto end = path.find(':', begin); if (end == std::string::npos) end = path.size();
                 auto dir = path.substr(begin, end - begin);
                 if (dir.empty()) dir = options.cwd;
-                else if (dir[0] != '/') dir = options.cwd + "/" + dir;
+                else if (!dir.starts_with('/')) dir = options.cwd + "/" + dir;
                 auto candidate = dir + "/" + executable;
                 struct stat st{};
                 if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(candidate.c_str(), X_OK) == 0) { executable = candidate; found = true; break; }
@@ -183,8 +183,8 @@ public:
         if (::pipe(raw_errors.data()) < 0) throw os_error("pipe");
         for (int fd : raw_errors) set_cloexec(fd);
 #endif
-        UniqueFd read_err(raw_errors[0]);
-        UniqueFd write_err(raw_errors[1]);
+        UniqueFd read_err(raw_errors.at(0));
+        UniqueFd write_err(raw_errors.at(1));
         winsize size{options.rows, options.cols, 0, 0};
         const char* cwd = options.cwd.c_str();
         const char* exe = executable.c_str();
