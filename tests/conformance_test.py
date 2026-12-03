@@ -200,7 +200,8 @@ def run(opts):
             assert next(item for item in host.rpc('session.list')['sessions'] if item['id']==sid)['status']=='idle'
             call('session.scratch',{'mode':'show'},sid)
             call('session.split',{'mode':'on','axis':'vertical'},sid)
-            assert host.sessions()[0]['split'] is True and host.sessions()[0]['scratch'] is False
+            split_node = next(item for item in host.sessions() if item['id'] == sid)
+            assert split_node['split'] is True and split_node['scratch'] is False
             call('session.split.close',{},sid)
             call('shellstead.detach',{},viewer)
             call('window.close',{},window)
