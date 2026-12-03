@@ -79,7 +79,11 @@ def main():
                         def window_properties():
                             result = subprocess.run(["xprop", "-name", "Shellstead", "WM_CLASS", "_NET_WM_ICON"],
                                                     env=env, capture_output=True, text=True)
-                            return result.stdout if result.returncode == 0 else ""
+                            if result.returncode != 0:
+                                return ""
+                            if '"shellstead"' not in result.stdout or "_NET_WM_ICON(CARDINAL)" not in result.stdout:
+                                return ""
+                            return result.stdout
                         props = eventually(window_properties)
                         wm_class = props.splitlines()[0]
                         assert '"shellstead"' in wm_class, wm_class

@@ -374,6 +374,7 @@ void validation_and_restore_clear() {
 }
 
 int main() {
+    std::cout << std::unitbuf;
     try {
         late_spawn_rollback();
         fallback_cwd_validation();

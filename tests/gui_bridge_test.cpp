@@ -127,7 +127,7 @@ void run(bool capable) {
     options.socket_path = (directory.path() + "/unused.sock").toStdString();
     options.token_path = (directory.path() + "/token").toStdString();
     options.unix_enabled = false;
-    options.tcp_port = 0;
+    options.tcp_port = std::uint16_t{0};
     ControlServer server(options, [&](const Json& request) { return peer.respond(request); });
     server.start();
     Bridge bridge("tcp://127.0.0.1:" + std::to_string(server.tcp_port()), read_token(options.token_path), "window");
@@ -306,7 +306,7 @@ void test_dashboard_companions() {
     options.socket_path = (directory.path() + "/unused.sock").toStdString();
     options.token_path = (directory.path() + "/token").toStdString();
     options.unix_enabled = false;
-    options.tcp_port = 0;
+    options.tcp_port = std::uint16_t{0};
     ControlServer server(options, [&](const Json& request) {
         if (request.at("cmd") != "shellstead.snapshot") return peer.respond(request);
         const auto args = request.value("args", Json::object());
@@ -576,7 +576,7 @@ void test_gui_layout_store() {
         dopts.socket_path = (ddir.path() + "/unused.sock").toStdString();
         dopts.token_path = (ddir.path() + "/token").toStdString();
         dopts.unix_enabled = false;
-        dopts.tcp_port = 0;
+        dopts.tcp_port = std::uint16_t{0};
         ControlServer dserver(dopts, [&](const Json& req) { return dpeer.respond(req); });
         dserver.start();
         const auto dtok = read_token(dopts.token_path);

@@ -7,13 +7,13 @@
 
 std::optional<int> extended_cli(int argc, char** argv) {
     if (argc < 2) return {};
-    auto args = std::span<char*>(argv, static_cast<std::size_t>(argc));
-    const std::string domain = args[1];
+    auto cli_args = std::span<char*>(argv, static_cast<std::size_t>(argc));
+    const std::string domain = cli_args[1];
     const std::set<std::string> domains{"workspace", "window", "quick", "overlay", "pick", "ask", "daemon"};
     const std::set<std::string> verbs{"new", "select", "rename", "close", "split", "scratch", "focus", "resize", "overlay", "companion"};
-    if (!domains.contains(domain) && !(domain == "session" && argc > 2 && verbs.contains(args[2]))) return {};
+    if (!domains.contains(domain) && !(domain == "session" && argc > 2 && verbs.contains(cli_args[2]))) return {};
     CLI::App app{"shellstead session and interactive control"}; argv = app.ensure_utf8(argv);
-    args = std::span<char*>(argv, static_cast<std::size_t>(argc));
+    cli_args = std::span<char*>(argv, static_cast<std::size_t>(argc));
     std::string command, socket, token_file, target = "active", window, name, cwd, launch, workspace, parent;
     std::string mode = "toggle", axis, pane, title, message, input, value, placeholder, prompt, query, id, text;
     std::string text_file, markdown_file, image_file, html, url;

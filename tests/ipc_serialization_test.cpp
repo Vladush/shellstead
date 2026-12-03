@@ -27,11 +27,11 @@ int main() {
         ServerOptions options;
         options.socket_path = fs_string(temporary.path / "unused.sock");
         options.token_path = fs_string(temporary.path / "token");
-        options.unix_enabled = false; options.tcp_port = 0;
+        options.unix_enabled = false; options.tcp_port = std::uint16_t{0};
         ControlServer server(options, [](const Json& request) -> ControlReply {
             const auto command = request.at("cmd").get<std::string>();
-            if (command == "throw") throw std::runtime_error(std::string("bad byte: ") + char(0xff));
-            auto result = success({{"value", command == "valid" ? "valid" : std::string(1, char(0xff))}});
+            if (command == "throw") throw std::runtime_error(std::string("bad byte: \xff"));
+            auto result = success({{"value", command == "valid" ? "valid" : std::string("\xff")}});
             if (command == "deferred") {
                 std::promise<Json> completion; completion.set_value(result);
                 return ControlReply(completion.get_future().share(), {});
