@@ -271,13 +271,26 @@ if(SHELLSTEAD_BUILD_GUI)
         target_link_libraries(gui-bridge-test PRIVATE shellstead_control Qt6::Core Qt6::Gui Qt6::Qml Qt6::Widgets Qt6::Test)
         shellstead_configure_target(gui-bridge-test)
         add_test(NAME gui-bridge COMMAND gui-bridge-test)
+        set_tests_properties(gui-bridge PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
+        qt_add_executable(terminal-item-test tests/terminal_item_test.cpp
+            src/gui/bridge.cpp src/gui/bridge.hpp
+            src/gui/gui_layout_store.cpp src/gui/gui_layout_store.hpp
+            src/gui/webengine_plugin.cpp src/gui/webengine_plugin.hpp
+            src/gui/terminal_item.cpp src/gui/terminal_item.hpp
+            src/gui/terminal_renderer.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp
+            src/gui/frame_runs.hpp)
+        set_target_properties(terminal-item-test PROPERTIES AUTOMOC ON)
+        target_include_directories(terminal-item-test PRIVATE src/gui)
+        target_link_libraries(terminal-item-test PRIVATE shellstead_control Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Quick Qt6::Test shellstead_gui_private)
+        shellstead_configure_target(terminal-item-test)
+        add_test(NAME terminal-item COMMAND terminal-item-test)
+        set_tests_properties(terminal-item PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
     add_executable(glyph-atlas-test tests/glyph_atlas_test.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp)
     target_include_directories(glyph-atlas-test PRIVATE src/gui)
     target_link_libraries(glyph-atlas-test PRIVATE Qt6::Core Qt6::Gui)
     shellstead_configure_target(glyph-atlas-test)
     add_test(NAME glyph-atlas COMMAND glyph-atlas-test)
     set_tests_properties(glyph-atlas PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
-        set_tests_properties(gui-bridge PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
         qt_add_executable(gui-driver tests/gui_driver.cpp src/gui/bridge.cpp src/gui/bridge.hpp
             src/gui/gui_layout_store.cpp src/gui/gui_layout_store.hpp
             src/gui/webengine_plugin.cpp src/gui/webengine_plugin.hpp
