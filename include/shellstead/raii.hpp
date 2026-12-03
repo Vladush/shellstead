@@ -18,6 +18,34 @@ struct CDeleter {
 template <class Ptr, auto FreeFn>
 using UniqueCHandle = std::unique_ptr<std::remove_pointer_t<Ptr>, CDeleter<Ptr, FreeFn>>;
 
+template <class Smart>
+class OutPtrProxy {
+public:
+    using pointer = typename Smart::pointer;
+
+    explicit OutPtrProxy(Smart& target) noexcept : target_(&target) {
+        target_->reset();
+    }
+    ~OutPtrProxy() noexcept {
+        if (raw_ != pointer{}) target_->reset(raw_);
+    }
+    OutPtrProxy(const OutPtrProxy&) = delete;
+    OutPtrProxy& operator=(const OutPtrProxy&) = delete;
+    OutPtrProxy(OutPtrProxy&&) = delete;
+    OutPtrProxy& operator=(OutPtrProxy&&) = delete;
+
+    operator pointer*() noexcept { return &raw_; }
+
+private:
+    Smart* target_;
+    pointer raw_{};
+};
+
+template <class Smart>
+[[nodiscard]] OutPtrProxy<Smart> out_ptr(Smart& target) noexcept {
+    return OutPtrProxy<Smart>(target);
+}
+
 template <class F>
 class ScopeExit {
 public:

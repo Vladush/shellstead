@@ -64,7 +64,7 @@ public:
         auto input = make_pipe(false);
         auto output_pipe = make_pipe(true);
         const COORD size{static_cast<SHORT>(opts.cols), static_cast<SHORT>(opts.rows)};
-        const auto hr = CreatePseudoConsole(size, input.conpty.get(), output_pipe.conpty.get(), 0, std::out_ptr(pc_));
+        const auto hr = CreatePseudoConsole(size, input.conpty.get(), output_pipe.conpty.get(), 0, out_ptr(pc_));
         if (FAILED(hr)) throw std::runtime_error("CreatePseudoConsole failed: " + std::to_string(hr));
         input.conpty.reset();
         output_pipe.conpty.reset();

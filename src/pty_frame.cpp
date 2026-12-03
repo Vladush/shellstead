@@ -140,8 +140,8 @@ Json PtySession::frame(std::uint64_t since, FrameFormat format) {
             {"color", rgb(colors.cursor_has_value ? colors.cursor : colors.foreground)}};
         UniqueCHandle<GhosttyRenderStateRowIterator, ghostty_render_state_row_iterator_free> rows;
         UniqueCHandle<GhosttyRenderStateRowCells, ghostty_render_state_row_cells_free> cells;
-        checked(ghostty_render_state_row_iterator_new(nullptr, std::out_ptr(rows)));
-        checked(ghostty_render_state_row_cells_new(nullptr, std::out_ptr(cells)));
+        checked(ghostty_render_state_row_iterator_new(nullptr, out_ptr(rows)));
+        checked(ghostty_render_state_row_cells_new(nullptr, out_ptr(cells)));
         auto* raw_rows = rows.get();
         auto* raw_cells = cells.get();
         checked(ghostty_render_state_get(render_.get(), GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &raw_rows));
@@ -198,9 +198,9 @@ Json PtySession::frame(std::uint64_t since, FrameFormat format) {
     }
     Json changed = Json::array();
     const bool full = since == 0 || since < resized_ || since > revision_;
-    for (auto&& [y, row] : render_rows_ | std::views::enumerate) {
-        const auto row_idx = static_cast<std::size_t>(y);
-        if (!full && row_revisions_[row_idx] <= since) continue;
+    for (std::size_t row_idx = 0; row_idx < render_rows_.size(); ++row_idx) {
+        auto& row = render_rows_.at(row_idx);
+        if (!full && row_revisions_.at(row_idx) <= since) continue;
         if (format == FrameFormat::Runs) {
             if (!row.runs_valid) {
                 row.runs_json = encode_row_runs(row.cells, default_fg_, default_bg_);

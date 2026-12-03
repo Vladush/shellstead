@@ -97,9 +97,9 @@ void GlobalHotkey::registerNative() {
 #elif defined(Q_OS_MACOS)
     EventTypeSpec type{kEventClassKeyboard, kEventHotKeyPressed};
     auto callback = +[](EventHandlerCallRef, EventRef, void* context) -> OSStatus { static_cast<GlobalHotkey*>(context)->action_({}); return noErr; };
-    if (InstallApplicationEventHandler(callback, 1, &type, this, std::out_ptr(platform_->handler)) == noErr) {
+    if (InstallApplicationEventHandler(callback, 1, &type, this, shellstead::out_ptr(platform_->handler)) == noErr) {
         EventHotKeyID id{static_cast<OSType>(0x73687374U), 1};
-        registered_ = RegisterEventHotKey(50, controlKey, id, GetApplicationEventTarget(), 0, std::out_ptr(platform_->hotKey)) == noErr;
+        registered_ = RegisterEventHotKey(50, controlKey, id, GetApplicationEventTarget(), 0, shellstead::out_ptr(platform_->hotKey)) == noErr;
     }
 #elif defined(SHELLSTEAD_HAVE_X11)
     if (qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland") return;

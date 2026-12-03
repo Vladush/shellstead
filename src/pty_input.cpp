@@ -42,8 +42,8 @@ bool PtySession::key_input(const Json& args) {
     std::scoped_lock lock(vt_mutex_);
     UniqueCHandle<GhosttyKeyEncoder, ghostty_key_encoder_free> encoder;
     UniqueCHandle<GhosttyKeyEvent, ghostty_key_event_free> event;
-    if (ghostty_key_encoder_new(nullptr, std::out_ptr(encoder)) != GHOSTTY_SUCCESS ||
-        ghostty_key_event_new(nullptr, std::out_ptr(event)) != GHOSTTY_SUCCESS) {
+    if (ghostty_key_encoder_new(nullptr, out_ptr(encoder)) != GHOSTTY_SUCCESS ||
+        ghostty_key_event_new(nullptr, out_ptr(event)) != GHOSTTY_SUCCESS) {
         throw std::runtime_error("key encoder allocation failed");
     }
     ghostty_key_encoder_setopt_from_terminal(encoder.get(), vt_.get());
