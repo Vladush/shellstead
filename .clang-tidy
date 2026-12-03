@@ -25,4 +25,5 @@ FormatStyle: none
 CheckOptions:
   cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor: false
   cppcoreguidelines-special-member-functions.AllowMissingMoveFunctions: false
+  cppcoreguidelines-pro-bounds-avoid-unchecked-container-access.ExcludeClasses: '::std::map;::std::unordered_map;::std::flat_map;::QMap;::QHash;::nlohmann::.*basic_json'
 ...

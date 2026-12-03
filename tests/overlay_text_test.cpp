@@ -1,7 +1,6 @@
 #include "shellstead/overlay_text.hpp"
 #include "shellstead/protocol.hpp"
 #include "test_support.hpp"
-#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
