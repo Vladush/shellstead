@@ -116,7 +116,16 @@ def run(opts):
             first = snapshot([{'id':pane}])['frames'][0]
             assert len(first['lines']) == first['rows'] and first['full']
             assert 'mux_ready' in ''.join(c[0] for row in first['lines'] for c in row['cells'])
-            assert snapshot([{'id':pane,'since':first['revision']}])['frames'][0]['lines'] == []
+            rev = first['revision']
+            def unchanged_frame():
+                nonlocal rev
+                delta = snapshot([{'id': pane, 'since': rev}])['frames'][0]
+                if delta['revision'] != rev:
+                    rev = delta['revision']
+                    return None
+                return delta
+            unchanged = eventually(unchanged_frame)
+            assert not unchanged['full'] and unchanged['lines'] == []
             # A second viewer always gets its own complete frame.
             other = host.rpc('shellstead.attach')['client']
             assert host.rpc('shellstead.snapshot',{'client':other,'frames':[{'id':pane}]})['frames'][0]['full']
