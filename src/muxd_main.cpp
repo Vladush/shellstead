@@ -32,7 +32,7 @@ int main(int argc, char** argv) {
         options.child_endpoint = options.socket;
         server_options.socket_path = options.socket; server_options.unix_enabled = !tcp_only;
         if (tcp_port >= 0) {
-            server_options.tcp_port = tcp_port;
+            server_options.tcp_port = static_cast<std::uint16_t>(tcp_port);
             if (options.token_file.empty()) options.token_file = shellstead::fs_string(shellstead::fs_path(options.socket).parent_path() / "shellstead.token");
             server_options.token_path = options.token_file;
         }

@@ -77,7 +77,27 @@ def resolve_qt_paths(qt_arg):
     }
 
 
-def find_msvc_crt_dlls():
+def _redist_version_key(path):
+    parts = []
+    for token in path.name.split("."):
+        if not token.isdigit():
+            return (0, ())
+        parts.append(int(token))
+    return (1, tuple(parts))
+
+
+def find_msvc_crt_dlls(cache_text=""):
+    redist_dirs = []
+    compiler_match = re.search(r"^CMAKE_CXX_COMPILER:FILEPATH=(.+)$", cache_text, re.M)
+    if compiler_match:
+        compiler = Path(compiler_match[1].strip()).resolve()
+        for parent in compiler.parents:
+            if parent.name.lower() == "vc":
+                candidate = parent / "Redist/MSVC"
+                if candidate.is_dir():
+                    redist_dirs.append(candidate)
+                break
+
     patterns = []
     redist_env = os.environ.get("VCToolsRedistDir", "").strip()
     if redist_env:
@@ -86,18 +106,31 @@ def find_msvc_crt_dlls():
     vswhere = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
     if vswhere.is_file():
         try:
-            path = run(vswhere, "-latest", "-property", "installationPath")
+            path = run(vswhere, "-latest", "-prerelease", "-property", "installationPath")
             if path:
                 install_roots.append(Path(path))
         except subprocess.CalledProcessError:
             pass
-    for year in ("2022", "2026", "2019"):
+    for year in ("18", "2026", "2022", "2019"):
         for edition in ("Enterprise", "Professional", "Community", "BuildTools"):
             candidate = Path(rf"C:\Program Files\Microsoft Visual Studio\{year}\{edition}")
             if candidate.is_dir():
                 install_roots.append(candidate)
     for root in install_roots:
-        patterns.append(str(root / "VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/*.dll"))
+        candidate = root / "VC/Redist/MSVC"
+        if candidate.is_dir():
+            redist_dirs.append(candidate)
+
+    seen_roots = set()
+    for redist_dir in redist_dirs:
+        key = str(redist_dir.resolve()).lower()
+        if key in seen_roots:
+            continue
+        seen_roots.add(key)
+        subdirs = [d for d in redist_dir.iterdir() if d.is_dir()]
+        subdirs.sort(key=_redist_version_key, reverse=True)
+        for ver_dir in subdirs:
+            patterns.append(str(ver_dir / "x64/Microsoft.VC*.CRT/*.dll"))
 
     wanted_prefixes = ("vcruntime140", "msvcp140", "concrt140")
     found = {}
@@ -302,13 +335,11 @@ def main():
         if missing_qt:
             raise RuntimeError(f"windeployqt missed required Qt runtime files: {missing_qt}")
 
-        crt_dlls = find_msvc_crt_dlls()
+        crt_dlls = find_msvc_crt_dlls(cache)
         if not crt_dlls:
             raise RuntimeError("Could not locate MSVC x64 CRT redistributable DLLs")
         for dll in crt_dlls:
-            dest = bin_dir / dll.name
-            if not dest.exists():
-                copy_file(dll, dest)
+            copy_file(dll, bin_dir / dll.name)
 
         share = stage / "share/shellstead"
         copy_tree_filtered(REPO / "hooks", share / "hooks")
@@ -327,6 +358,7 @@ def main():
             "qt": qt_version,
             "source_commit": run("git", "-C", REPO, "rev-parse", "HEAD"),
             "source_dirty": bool(run("git", "-C", REPO, "status", "--porcelain")),
+            "crt_dll_sources": {dll.name: str(dll) for dll in crt_dlls},
             "bundled_dlls": [str(x.relative_to(bin_dir)).replace("\\", "/") for x in binaries if x.suffix.lower() == ".dll"],
             "binary_sha256": {
                 str(x.relative_to(stage)).replace("\\", "/"): hashlib.sha256(x.read_bytes()).hexdigest()

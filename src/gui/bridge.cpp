@@ -493,8 +493,8 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
                 item.insert("workspaceTint", ws.value("tint"));
                 item.insert("workspaceFlagged", ws.value("flagged"));
             };
-            for (const auto& session : ws.value("sessions").toList()) {
-                auto node = session.toMap();
+            for (const auto& entry : ws.value("sessions").toList()) {
+                auto node = entry.toMap();
                 const auto rootName = node.value("name").toString();
                 attachWorkspace(node);
                 if (dashboard_.size() < 16) dashboard_.push_back(node);

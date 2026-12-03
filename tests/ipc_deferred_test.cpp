@@ -93,7 +93,11 @@ struct Connection {
             require(ready >= 0, "read poll");
             if (!ready) continue;
             std::array<char, 4096> bytes{};
-            const auto n = recv(fd, bytes.data(), bytes.size(), 0);
+#ifdef _WIN32
+            const auto n = recv(fd, bytes.data(), static_cast<int>(bytes.size()), 0);
+#else
+            const auto n = ::recv(fd, bytes.data(), bytes.size(), 0);
+#endif
             require(n > 0, "response ended before newline");
             result.append(bytes.data(), static_cast<std::size_t>(n));
             if (const auto end = result.find('\n'); end != std::string::npos)
@@ -114,7 +118,7 @@ int main() {
         ServerOptions options;
         options.socket_path = fs_string(temporary.path / "unused.sock");
         options.token_path = fs_string(temporary.path / "token");
-        options.unix_enabled = false; options.tcp_port = 0;
+        options.unix_enabled = false; options.tcp_port = std::uint16_t{0};
         options.max_deferred_requests = 16;
         std::mutex records_mutex;
         std::map<int, std::shared_ptr<Completion>> records;

@@ -32,13 +32,13 @@ jobs:
             qt_dir: msvc2022_64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
       - name: Check generated schema, architecture docs, and branding
         run: |
           python scripts/generate_schema.py --check
@@ -136,21 +136,21 @@ jobs:
           python -c 'import hashlib, pathlib; d=pathlib.Path("build/packages"); lines=[f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in sorted(list(d.glob("*.exe"))+list(d.glob("*.zip")))]; (d/"SHA256SUMS-windows-x64.txt").write_text("\n".join(lines)+"\n", encoding="utf8")'
       - name: Upload Linux .deb package
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: packages-linux-amd64
           path: build/packages/*
           if-no-files-found: error
       - name: Upload Windows .exe and .zip packages
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: packages-windows-x64
           path: build/packages/*
           if-no-files-found: error
       - name: Upload diagnostic GUI artifacts
         if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gui-validation
           path: |
@@ -158,7 +158,7 @@ jobs:
             build/package-results
       - name: Upload native validation receipt and logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: native-validation-${{ matrix.native_platform }}
           path: build/native-evidence

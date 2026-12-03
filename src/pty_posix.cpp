@@ -256,7 +256,8 @@ public:
                     if (errno == EINTR) continue;
                     break;
                 }
-                if (info.si_pid == pid_) {
+                if (info.si_pid == pid_ &&
+                    (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED)) {
                     if (exited) exited(info.si_code == CLD_EXITED ? info.si_status : 128 + info.si_status);
                     break;
                 }
@@ -293,7 +294,7 @@ public:
     }
     void cancel_io() noexcept override { input_cancelled_ = true; }
     void stop() noexcept override {
-        if (fd_ < 0) return;
+        if (fd_ < 0 && pid_ <= 0) return;
         cancel_io();
         stopping_ = true;
         if (reader_.joinable()) reader_.join();
@@ -304,13 +305,15 @@ public:
                 // the shell exited. Re-scan after grace to catch newly forked
                 // descendants and groups whose leader has already exited.
                 const auto initial = owned_processes(pid_);
-                for (const auto& child : initial) signal_owned(child, pid_, SIGHUP);
+                for (const auto& child : initial) {
+                    signal_owned(child, pid_, SIGHUP);
+                    signal_owned(child, pid_, SIGCONT);
+                }
                 for (int pass = 0; pass < 20; ++pass) {
-                    bool alive = false;
-                    for (const auto& child : initial) {
+                    const bool alive = std::ranges::any_of(initial, [this](const OwnedProcess& child) {
                         std::uint64_t birth = 0;
-                        alive |= process_identity(child.pid, pid_, birth) && birth == child.birth;
-                    }
+                        return process_identity(child.pid, pid_, birth) && birth == child.birth;
+                    });
                     if (!alive) break;
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
@@ -325,10 +328,13 @@ public:
                 // ID. Allocation/proc-table failure must not skip shell cleanup.
                 ::kill(-pid_, SIGKILL);
             }
+            if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
+            ::kill(-pid_, SIGKILL);
             ::kill(pid_, SIGKILL);
             while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
+            pid_ = -1;
         }
-        ::close(fd_); fd_ = -1; pid_ = -1;
+        if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
     }
 private:
     int fd_ = -1; pid_t pid_ = -1;
