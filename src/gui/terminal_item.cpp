@@ -53,9 +53,10 @@ void TerminalItem::SurfaceLease::bind(Bridge* bridge, QString paneId) {
     if (bridge_) bridge_->addSurface(paneId_);
 }
 void TerminalItem::SurfaceLease::reset() {
-    if (bridge_) bridge_->removeSurface(paneId_);
+    auto* previousBridge = bridge_.data();
+    const auto previousPane = std::exchange(paneId_, {});
     bridge_.clear();
-    paneId_.clear();
+    if (previousBridge && !previousPane.isEmpty()) previousBridge->removeSurface(previousPane);
 }
 void TerminalItem::setFontSize(int size) {
     size = qBound(6, size, 72); if (fontSize_ == size) return; fontSize_ = size;
@@ -72,7 +73,7 @@ void TerminalItem::setBridge(Bridge* value) {
     if (value) {
         connect(value, &Bridge::frameReceived, this, &TerminalItem::receive);
         connect(value, &Bridge::frameReset, this, [this](const QString& resetId) {
-            if (resetId != lease_.paneId()) return;
+            if (resetId.isEmpty() || resetId != lease_.paneId()) return;
             frame_.clear(); lastSize_ = {}; selectionStart_ = selectionEnd_ = {-1, -1}; update(); scheduleResize();
         });
         receive(id, value->cachedFrame(id));
@@ -88,7 +89,7 @@ void TerminalItem::setPaneId(const QString& value) {
     emit paneIdChanged(); update(); scheduleResize();
 }
 void TerminalItem::receive(const QString& id, const QVariantMap& delta) {
-    if (id != lease_.paneId() || delta.isEmpty()) return;
+    if (id.isEmpty() || id != lease_.paneId() || delta.isEmpty()) return;
     if (frame_.value(QStringLiteral("revision")) == delta.value(QStringLiteral("revision"))) return;
     auto lines = frame_.value(QStringLiteral("lines")).toList();
     const int count = delta.value(QStringLiteral("rows")).toInt();

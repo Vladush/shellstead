@@ -84,7 +84,6 @@ private:
         QPointer<Bridge> bridge_;
         QString paneId_;
     };
-    SurfaceLease lease_;
     QVariantMap frame_;
     QSize cellSize_{9, 19}, lastSize_;
     int fontSize_ = 14;
@@ -92,4 +91,6 @@ private:
     QTimer resizeTimer_, blinkTimer_;
     QPoint selectionStart_{-1, -1}, selectionEnd_{-1, -1};
     AtlasStats atlasStats_;
+    // Declare last so ~SurfaceLease() runs before frame_ and timers are destroyed.
+    SurfaceLease lease_;
 };
