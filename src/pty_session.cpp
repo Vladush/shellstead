@@ -19,8 +19,8 @@ PtySession::PtySession() : PtySession(make_pty_process()) {}
 
 PtySession::PtySession(std::unique_ptr<IPtyProcess> process) : process_(std::move(process)) {
     if (!process_) throw std::invalid_argument("PTY process is required");
-    check(ghostty_terminal_new(nullptr, std::out_ptr(vt_), cols_, rows_), "ghostty_terminal_new");
-    check(ghostty_render_state_new(nullptr, std::out_ptr(render_)), "render state");
+    check(ghostty_terminal_new(nullptr, out_ptr(vt_), cols_, rows_), "ghostty_terminal_new");
+    check(ghostty_render_state_new(nullptr, out_ptr(render_)), "render state");
     std::size_t lines = 20000;
     std::size_t bytes = 32UZ * 1024UZ * 1024UZ;
     check(ghostty_terminal_set(vt_.get(), GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines), "scrollback lines");
@@ -123,7 +123,7 @@ std::string PtySession::dump_text(bool all) const {
     options.trim = true;
     options.selection = all ? nullptr : &selection;
     UniqueCHandle<GhosttyFormatter, ghostty_formatter_free> formatter;
-    check(ghostty_formatter_terminal_new(nullptr, std::out_ptr(formatter), vt_.get(), options), "formatter new");
+    check(ghostty_formatter_terminal_new(nullptr, out_ptr(formatter), vt_.get(), options), "formatter new");
     std::size_t length = 0;
     const auto result = ghostty_formatter_format_buf(formatter.get(), nullptr, 0, &length);
     if (result != GHOSTTY_SUCCESS && result != GHOSTTY_OUT_OF_SPACE) check(result, "formatter size");

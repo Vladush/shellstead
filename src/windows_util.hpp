@@ -73,10 +73,10 @@ public:
         std::vector<unsigned char> buffer(size);
         if (!GetTokenInformation(token.get(), TokenUser, buffer.data(), size, &size)) throw error("GetTokenInformation");
         UniqueCHandle<LPWSTR, LocalFree> sid;
-        if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, std::out_ptr(sid))) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, out_ptr(sid))) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
             throw error("ConvertSidToStringSid");
         std::wstring sddl = L"D:P(A;;GA;;;" + std::wstring(sid.get()) + L")";
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, std::out_ptr(descriptor_), nullptr))
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, out_ptr(descriptor_), nullptr))
             throw error("security descriptor");
         attributes_ = {sizeof(SECURITY_ATTRIBUTES), descriptor_.get(), FALSE};
     }

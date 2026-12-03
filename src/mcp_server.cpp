@@ -205,10 +205,10 @@ int run_mcp_server(const McpOptions& options) {
     };
     struct ActiveCalls {
         std::mutex mutex;
-        std::map<std::string, std::shared_ptr<Call>, std::less<>> map;
+        std::map<std::string, std::unique_ptr<Call>, std::less<>> map;
         ActiveCalls() = default;
         ~ActiveCalls() noexcept {
-            std::vector<std::shared_ptr<Call>> remaining;
+            std::vector<std::unique_ptr<Call>> remaining;
             {
                 std::scoped_lock lock(mutex);
                 remaining.reserve(map.size());
@@ -218,7 +218,7 @@ int run_mcp_server(const McpOptions& options) {
                 }
                 map.clear();
             }
-            remaining.clear(); // jthread destructors join while emit/send/invoke remain alive.
+            remaining.clear(); // jthread destructors join on this thread while emit/send/invoke remain alive.
         }
         ActiveCalls(const ActiveCalls&) = delete;
         ActiveCalls& operator=(const ActiveCalls&) = delete;
@@ -326,18 +326,19 @@ int run_mcp_server(const McpOptions& options) {
                 const auto call_key = id.dump();
                 if (active_calls.map.contains(call_key)) { error(id, -32600, "Duplicate in-flight request ID"); continue; }
                 if (active_calls.map.size() >= 16) { error(id, -32000, "Too many in-flight requests"); continue; }
-                auto call = std::make_shared<Call>();
-                active_calls.map.emplace(call_key, call);
+                auto call = std::make_unique<Call>();
+                Call* raw_call = call.get();
+                active_calls.map.emplace(call_key, std::move(call));
                 try {
-                    call->worker = std::jthread([&, call, name, args = std::move(args), id, modern] {
-                        const ScopeExit done_guard([call]() noexcept { call->done.store(true); });
+                    raw_call->worker = std::jthread([&, raw_call, name, args = std::move(args), id, modern] {
+                        const ScopeExit done_guard([raw_call]() noexcept { raw_call->done.store(true); });
                         auto send_reply = [&](Json payload) {
                             Json value = tool_result(std::move(payload));
                             if (modern) value["resultType"] = "complete";
-                            if (!call->stop.stop_requested()) emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(value)}});
+                            if (!raw_call->stop.stop_requested()) emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(value)}});
                         };
                         try {
-                            send_reply(invoke(name, args, call->stop.get_token()));
+                            send_reply(invoke(name, args, raw_call->stop.get_token()));
                         } catch (const std::exception& e) {
                             try { send_reply(failure(e.what())); } catch (...) {}
                         } catch (...) {

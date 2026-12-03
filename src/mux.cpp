@@ -1295,8 +1295,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
 
     Json layout_snapshot() const {
         Json saved = {{"version", 1}, {"restoreMode", options.restore_mode}, {"windows", Json::array()}};
-        for (const auto& [wi, w] : windows | std::views::enumerate) {
-            if (w.id == selected_window) saved.emplace("selectedWindow", static_cast<std::size_t>(wi));
+        for (std::size_t wi = 0; wi < windows.size(); ++wi) {
+            const auto& w = windows.at(wi);
+            if (w.id == selected_window) saved.emplace("selectedWindow", wi);
             Json win = {{"name", w.name},
                         {"ui", {{"fontSize", w.ui.at("fontSize")}, {"theme", w.ui.at("theme")}}},
                         {"workspaces", Json::array()}};
@@ -1772,7 +1773,8 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             const auto& choices = j->args.at(j->kind == JobKind::pick ? "items" : "buttons");
             Json result;
             bool found = false;
-            for (const auto& [index, item] : choices | std::views::enumerate) {
+            for (std::size_t index = 0; index < choices.size(); ++index) {
+                const auto& item = choices.at(index);
                 if (item.at("id") == chosen) {
                     result = {{"result", j->kind == JobKind::pick ? "picked" : "answered"},
                         {"id", chosen}, {"label", item.at("label")}, {"index", index}};
