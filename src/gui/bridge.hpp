@@ -88,7 +88,7 @@ private:
     void loop(std::stop_token);
     bool deliver(std::stop_token, std::function<void()>);
     void beginEpoch(std::uint64_t);
-    void apply(shellstead::Json, std::uint64_t, const std::map<std::string, std::uint64_t>&);
+    void apply(shellstead::Json, std::uint64_t, const std::map<std::string, std::uint64_t, std::less<>>&);
     void dropFrame(const QString&, bool resetSurface);
     void trimCache();
     void failure(const QString&);
@@ -96,10 +96,9 @@ private:
     mutable std::mutex mutex_;
     std::deque<shellstead::Json> commands_;
     struct Subscription { int references = 0; std::uint64_t generation = 0, revision = 0; bool owned = false; };
-    std::map<std::string, Subscription> surfaces_;
+    std::map<std::string, Subscription, std::less<>> surfaces_;
     std::atomic<std::uint64_t> epoch_{0};
     std::atomic<int> pendingUpdates_{0};
-    std::jthread worker_;
     QVariantList workspaces_, dashboard_, dialogs_;
     QVariantMap selected_, ui_, geometry_;
     QString windowName_;
@@ -123,4 +122,5 @@ private:
     bool quickVisible_ = false, shuttingDown_ = false;
     std::atomic<bool> connected_{false};
     std::uint64_t stateRevision_ = 0, activation_ = 0;
+    std::jthread worker_;
 };

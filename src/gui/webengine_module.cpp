@@ -128,13 +128,6 @@ class ShellsteadWebEnginePlugin final : public QObject, public shellstead::WebEn
     Q_PLUGIN_METADATA(IID "io.github.vladush.WebEnginePluginInterface/1.0" FILE "webengine_metadata.json")
 
 public:
-    ShellsteadWebEnginePlugin() = default;
-    ~ShellsteadWebEnginePlugin() override = default;
-    ShellsteadWebEnginePlugin(const ShellsteadWebEnginePlugin&) = delete;
-    ShellsteadWebEnginePlugin& operator=(const ShellsteadWebEnginePlugin&) = delete;
-    ShellsteadWebEnginePlugin(ShellsteadWebEnginePlugin&&) = delete;
-    ShellsteadWebEnginePlugin& operator=(ShellsteadWebEnginePlugin&&) = delete;
-
     [[nodiscard]] bool initializeBeforeApplication(
         const QString& pluginDir, QString* qmlImportPath, QString* diagnostic) override {
         const QString qmlDir = find_qt_webengine_qml_import_dir(pluginDir);

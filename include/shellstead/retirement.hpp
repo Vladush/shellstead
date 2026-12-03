@@ -17,15 +17,15 @@ public:
     RetirementQueue& operator=(const RetirementQueue&) = delete;
     RetirementQueue(RetirementQueue&&) = delete;
     RetirementQueue& operator=(RetirementQueue&&) = delete;
-    std::shared_ptr<void> reserve();
+    [[nodiscard]] std::shared_ptr<void> reserve();
     void retire(std::function<void()> cleanup, std::shared_ptr<std::promise<void>> completion);
     [[nodiscard]] std::uint64_t checkpoint() const;
     // A successful close reply is delivered only after all retirements up to
     // this sequence finish, including out-of-order worker completion.
-    std::shared_future<Json> after(std::uint64_t sequence, Json response);
+    [[nodiscard]] std::shared_future<Json> after(std::uint64_t sequence, Json response);
     // Fences detached owners even when operation leases delay their final release
     // and no cleanup has been enqueued yet. Futures must belong to this queue.
-    std::shared_future<Json> after(std::vector<std::shared_future<void>> owners, Json response);
+    [[nodiscard]] std::shared_future<Json> after(std::vector<std::shared_future<void>> owners, Json response);
     void drain();
     void shutdown() noexcept;
     [[nodiscard]] Json status() const;

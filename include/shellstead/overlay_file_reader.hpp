@@ -28,8 +28,8 @@ public:
     OverlayFileReader& operator=(OverlayFileReader&&) = delete;
     // Null means admission is full or shutdown has begun. No queued owner is
     // abandoned: cancelled active requests still occupy capacity until drained.
-    Ticket submit(std::string job, std::uint64_t generation,
-                  std::filesystem::path path, std::optional<int> tail);
+    [[nodiscard]] Ticket submit(std::string job, std::uint64_t generation,
+                                std::filesystem::path path, std::optional<int> tail);
     [[nodiscard]] std::vector<Completion> take_completed();
     void shutdown() noexcept;
     [[nodiscard]] Json status() const;

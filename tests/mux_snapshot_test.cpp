@@ -1,4 +1,5 @@
 #include "shellstead/mux.hpp"
+#include "test_support.hpp"
 #include <fstream>
 #include <iostream>
 #include <thread>
@@ -6,16 +7,8 @@
 namespace {
 using namespace shellstead;
 using namespace std::chrono_literals;
-void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
-struct TemporaryDirectory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() / ("ss-snapshot-" + uuid());
-    TemporaryDirectory() { std::filesystem::create_directory(path); }
-    ~TemporaryDirectory() { std::error_code error; std::filesystem::remove_all(path, error); }
-    TemporaryDirectory(const TemporaryDirectory&) = delete;
-    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
-    TemporaryDirectory(TemporaryDirectory&&) = delete;
-    TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
-};
+using shellstead::test::require;
+using shellstead::test::TemporaryDirectory;
 struct Fixture {
     TemporaryDirectory temporary;
     MuxState state;

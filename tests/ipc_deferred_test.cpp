@@ -1,4 +1,5 @@
 #include "shellstead/ipc.hpp"
+#include "test_support.hpp"
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -8,6 +9,7 @@
 #include <mutex>
 #include <stop_token>
 #include <thread>
+#include <tuple>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -27,56 +29,51 @@ static void close_test_socket(TestSocket fd) { ::close(fd); }
 namespace {
 using namespace shellstead;
 using namespace std::chrono_literals;
-void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+using shellstead::test::require;
+using shellstead::test::TemporaryDirectory;
 template <typename F> void eventually(F condition, const char* message) {
-    const auto deadline = std::chrono::steady_clock::now() + 3s;
-    while (!condition()) {
-        require(std::chrono::steady_clock::now() < deadline, message);
-        std::this_thread::sleep_for(5ms);
-    }
+    shellstead::test::eventually(std::move(condition), message, 3s, 5ms);
 }
-struct TemporaryDirectory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() / ("shellstead-deferred-" + uuid());
-    TemporaryDirectory() {
-        std::filesystem::create_directory(path);
-        std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+struct SocketGuard {
+    TestSocket fd = invalid_socket;
+    explicit SocketGuard(TestSocket value = invalid_socket) noexcept : fd(value) {}
+    ~SocketGuard() { close(); }
+    SocketGuard(const SocketGuard&) = delete;
+    SocketGuard& operator=(const SocketGuard&) = delete;
+    SocketGuard(SocketGuard&&) = delete;
+    SocketGuard& operator=(SocketGuard&&) = delete;
+    void close() noexcept {
+        if (fd != invalid_socket) {
+            close_test_socket(fd);
+            fd = invalid_socket;
+        }
     }
-    TemporaryDirectory(const TemporaryDirectory&) = delete;
-    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
-    TemporaryDirectory(TemporaryDirectory&&) = delete;
-    TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
-    ~TemporaryDirectory() { std::error_code ec; std::filesystem::remove_all(path, ec); }
 };
 struct Connection {
-    TestSocket fd = invalid_socket;
+    SocketGuard sock;
     struct RawFrame { std::string_view data; };
     Connection(std::uint16_t port, const Json& request, bool slow = false)
         : Connection(port, RawFrame{request.dump()}, slow) {}
     Connection(std::uint16_t port, RawFrame raw_payload, bool slow = false)
-        : fd(::socket(AF_INET, SOCK_STREAM, 0)) {
-        require(fd != invalid_socket, "create socket");
+        : sock(::socket(AF_INET, SOCK_STREAM, 0)) {
+        require(sock.fd != invalid_socket, "create socket");
         if (slow) {
             int receive_buffer = 1024;
-            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&receive_buffer), sizeof(receive_buffer)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            setsockopt(sock.fd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&receive_buffer), sizeof(receive_buffer)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         }
         sockaddr_in address{}; address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK); address.sin_port = htons(port);
-        require(::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "connect socket"); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        require(::connect(sock.fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "connect socket"); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         std::string bytes(raw_payload.data);
         bytes.push_back('\n');
-        require(send(fd, bytes.data(), static_cast<int>(bytes.size()), 0) == static_cast<int>(bytes.size()), "write request");
+        require(send(sock.fd, bytes.data(), static_cast<int>(bytes.size()), 0) == static_cast<int>(bytes.size()), "write request");
     }
-    ~Connection() { close(); }
-    Connection(const Connection&) = delete;
-    Connection& operator=(const Connection&) = delete;
-    Connection(Connection&&) = delete;
-    Connection& operator=(Connection&&) = delete;
-    void close() { if (fd != invalid_socket) { close_test_socket(fd); fd = invalid_socket; } }
+    void close() noexcept { sock.close(); }
     [[nodiscard]] bool readable() const {
 #ifdef _WIN32
-        WSAPOLLFD p{fd, POLLIN, 0}; const auto ready = WSAPoll(&p, 1, 0);
+        WSAPOLLFD p{sock.fd, POLLIN, 0}; const auto ready = WSAPoll(&p, 1, 0);
 #else
-        pollfd p{fd, POLLIN, 0}; const auto ready = ::poll(&p, 1, 0);
+        pollfd p{sock.fd, POLLIN, 0}; const auto ready = ::poll(&p, 1, 0);
 #endif
         require(ready >= 0, "readiness poll");
         return ready && (p.revents & POLLIN);
@@ -86,17 +83,17 @@ struct Connection {
         std::string result;
         while (std::chrono::steady_clock::now() < deadline) {
 #ifdef _WIN32
-            WSAPOLLFD p{fd, POLLIN, 0}; const auto ready = WSAPoll(&p, 1, 20);
+            WSAPOLLFD p{sock.fd, POLLIN, 0}; const auto ready = WSAPoll(&p, 1, 20);
 #else
-            pollfd p{fd, POLLIN, 0}; const auto ready = ::poll(&p, 1, 20);
+            pollfd p{sock.fd, POLLIN, 0}; const auto ready = ::poll(&p, 1, 20);
 #endif
             require(ready >= 0, "read poll");
             if (!ready) continue;
             std::array<char, 4096> bytes{};
 #ifdef _WIN32
-            const auto n = recv(fd, bytes.data(), static_cast<int>(bytes.size()), 0);
+            const auto n = recv(sock.fd, bytes.data(), static_cast<int>(bytes.size()), 0);
 #else
-            const auto n = ::recv(fd, bytes.data(), bytes.size(), 0);
+            const auto n = ::recv(sock.fd, bytes.data(), bytes.size(), 0);
 #endif
             require(n > 0, "response ended before newline");
             result.append(bytes.data(), static_cast<std::size_t>(n));
@@ -198,7 +195,7 @@ int main() {
         for (int id = 200; id < 230; ++id) {
             auto client = connect(id);
             eventually([&] { return server.deferred_requests() == 1; }, "race request admitted");
-            std::thread complete([item = record(id)] { item->promise.set_value(success()); });
+            std::jthread complete([item = record(id)] { item->promise.set_value(success()); });
             client->close();
             complete.join();
             eventually([&] { return server.deferred_requests() == 0; }, "race request drained");
@@ -219,7 +216,7 @@ int main() {
         const auto cancel_start = std::chrono::steady_clock::now();
         bool cancelled_threw = false;
         try {
-            (void)rpc("tcp://127.0.0.1:" + std::to_string(server.tcp_port()), {{"cmd", "version"}, {"token", token}}, 5, pre_cancelled.get_token());
+            std::ignore = rpc("tcp://127.0.0.1:" + std::to_string(server.tcp_port()), {{"cmd", "version"}, {"token", token}}, 5, pre_cancelled.get_token());
         } catch (const std::exception&) {
             cancelled_threw = true;
         }

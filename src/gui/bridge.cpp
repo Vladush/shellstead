@@ -10,11 +10,15 @@
 #include <QTimer>
 #include <QUrl>
 #include <QGuiApplication>
+#include <algorithm>
 #include <cmath>
 #include <condition_variable>
 #include <fstream>
+#include <numeric>
+#include <ranges>
 #include <stdexcept>
 #include <stop_token>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -155,12 +159,10 @@ qsizetype jsonEncodedBytes(const Json& value) noexcept {
         return 12;
     case Json::value_t::string:
         return static_cast<qsizetype>(value.get_ref<const std::string&>().size()) + 2;
-    case Json::value_t::array: {
-        qsizetype total = 2;
-        if (!value.empty()) total += static_cast<qsizetype>(value.size()) - 1;
-        for (const auto& item : value) total += jsonEncodedBytes(item);
-        return total;
-    }
+    case Json::value_t::array:
+        return std::ranges::fold_left(
+            value, static_cast<qsizetype>(2) + (value.empty() ? 0 : static_cast<qsizetype>(value.size()) - 1),
+            [](qsizetype acc, const Json& item) { return acc + jsonEncodedBytes(item); });
     case Json::value_t::object: {
         qsizetype total = 2;
         if (!value.empty()) total += static_cast<qsizetype>(value.size()) - 1;
@@ -376,8 +378,8 @@ void Bridge::loop(std::stop_token stop) {
         try {
             if (client.empty()) {
                 const auto capabilities = send({{"cmd", "version"}}).at("result").value("capabilities", Json::array());
-                metadataCursor = std::find(capabilities.begin(), capabilities.end(), "snapshot-metadata-cursor") != capabilities.end();
-                frameRuns = std::find(capabilities.begin(), capabilities.end(), "snapshot-frame-runs") != capabilities.end();
+                metadataCursor = std::ranges::find(capabilities, "snapshot-metadata-cursor") != capabilities.end();
+                frameRuns = std::ranges::find(capabilities, "snapshot-frame-runs") != capabilities.end();
                 auto attached = send({{"cmd", "shellstead.attach"},
                                       {"args", {{"platform", platform_}, {"webengine", webengineEnabled_}}}}).at("result");
                 client = attached.at("client"); window_ = attached.at("window"); metadataRevision = 0;
@@ -411,7 +413,7 @@ void Bridge::loop(std::stop_token stop) {
             }
             if (stop.stop_requested()) break;
             Json frames = Json::array();
-            std::map<std::string, std::uint64_t> tickets;
+            std::map<std::string, std::uint64_t, std::less<>> tickets;
             { std::scoped_lock lock(mutex_);
               std::vector<std::string> eligible;
               for (const auto& [id, subscription] : surfaces_) if (subscription.owned) eligible.push_back(id);
@@ -447,10 +449,10 @@ void Bridge::loop(std::stop_token stop) {
     }
     // Stop cancels an active RPC, but still attempt the small lease release when live.
     if (!client.empty() && connected_.load()) {
-        try { shellstead::rpc(endpoint_, {{"cmd", "shellstead.detach"}, {"target", client}, {"token", token_}}, 1); } catch (...) {}
+        try { std::ignore = shellstead::rpc(endpoint_, {{"cmd", "shellstead.detach"}, {"target", client}, {"token", token_}}, 1); } catch (...) {}
     }
 }
-void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, std::uint64_t>& tickets) {
+void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, std::uint64_t, std::less<>>& tickets) {
     if (epoch != epoch_) return;
     auto frames = std::move(data.at("frames")); data.erase("frames");
     if (!data.value("metadataIncluded", true) && stateRevision_ == 0) throw std::runtime_error("snapshot omitted initial metadata");
@@ -458,12 +460,12 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
     if (data.value("metadataIncluded", true) && data.at("revision").get<std::uint64_t>() != stateRevision_) {
         QSet<QString> owned;
         auto add = [&](const Json& id) { if (!id.get_ref<const std::string&>().empty()) owned.insert(QString::fromStdString(id)); };
-        std::function<void(const Json&)> session = [&](const Json& node) {
+        auto visitSession = [&](auto& self, const Json& node) -> void {
             for (const auto& surface : node.value("surfaces", Json::array())) add(surface.at("paneID"));
             for (const auto& overlay : node.value("overlays", Json::array())) add(overlay.at("paneID"));
-            for (const auto& child : node.value("companions", Json::array())) session(child);
+            for (const auto& child : node.value("companions", Json::array())) self(self, child);
         };
-        for (const auto& workspace : data.at("tree").at("workspaces")) for (const auto& node : workspace.at("sessions")) session(node);
+        for (const auto& workspace : data.at("tree").at("workspaces")) for (const auto& node : workspace.at("sessions")) visitSession(visitSession, node);
         add(data.at("quickPane")); ownedPanes_ = std::move(owned);
         std::vector<QString> retired;
         { std::scoped_lock lock(mutex_); for (auto& [id, subscription] : surfaces_) {
@@ -524,8 +526,10 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
               subscription->second.generation != ticket->second) continue; }
         std::vector<qsizetype> updatedRowSizes;
         const auto& rawLines = frame.at("lines");
-        updatedRowSizes.reserve(rawLines.size());
-        for (const auto& rawLine : rawLines) updatedRowSizes.push_back(jsonEncodedBytes(rawLine));
+        if (rawLines.is_array()) {
+            updatedRowSizes.reserve(rawLines.size());
+            for (const auto& rawLine : rawLines) updatedRowSizes.push_back(jsonEncodedBytes(rawLine));
+        }
         qsizetype headerBytes = 2;
         for (auto it = frame.begin(); it != frame.end(); ++it) {
             if (it.key() != "lines")
@@ -538,12 +542,12 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         if (cached != cache_.end() && cached->frame.value("revision") == delta.value("revision")) { cached->touched = ++cacheClock_; continue; }
         auto full = cached == cache_.end() ? QVariantMap{} : cached->frame; auto lines = full.value("lines").toList();
         std::vector<qsizetype> rowSizes = cached == cache_.end() ? std::vector<qsizetype>{} : cached->rowSizes;
-        const int rows = delta.value("rows").toInt();
+        const int rows = qMax(0, delta.value("rows").toInt());
         const bool isFull = delta.value("full").toBool() || lines.size() != rows || std::cmp_not_equal(rowSizes.size(), rows);
         if (isFull) {
             lines.clear(); lines.reserve(rows);
             for (int y = 0; y < rows; ++y) lines.append(QVariantMap{{"y", y}, {"cells", QVariantList{}}});
-            rowSizes.assign(static_cast<std::size_t>(qMax(0, rows)), 14);
+            rowSizes.assign(static_cast<std::size_t>(rows), 14);
         }
         const auto deltaLines = delta.value("lines").toList();
         for (qsizetype i = 0; i < deltaLines.size(); ++i) {
@@ -551,12 +555,13 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
             const int y = lineMap.value("y").toInt();
             if (y >= 0 && y < lines.size()) {
                 lines[y] = lineMap;
-                rowSizes[static_cast<std::size_t>(y)] = updatedRowSizes[static_cast<std::size_t>(i)];
+                if (std::cmp_less(i, updatedRowSizes.size()))
+                    rowSizes[static_cast<std::size_t>(y)] = updatedRowSizes[static_cast<std::size_t>(i)];
             }
         }
         full = delta; full["lines"] = lines; full["full"] = true;
-        qsizetype bytes = headerBytes;
-        for (const auto rowCost : rowSizes) bytes += rowCost + 1;
+        const qsizetype bytes = std::ranges::fold_left(
+            rowSizes, headerBytes, [](qsizetype acc, qsizetype rowCost) { return acc + rowCost + 1; });
         if (cached != cache_.end()) cacheBytes_ -= cached->bytes;
         cache_[id] = {std::move(full), std::move(rowSizes), headerBytes, bytes, ++cacheClock_}; cacheBytes_ += bytes;
         { std::scoped_lock lock(mutex_); auto subscription = surfaces_.find(key);

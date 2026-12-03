@@ -1,4 +1,5 @@
 #include "hotkey.hpp"
+#include "shellstead/raii.hpp"
 #include <QCoreApplication>
 #include <QSocketNotifier>
 #include <QGuiApplication>
@@ -17,7 +18,35 @@
 #include <X11/keysym.h>
 #endif
 
-GlobalHotkey::GlobalHotkey(std::function<void(const QString&)> action, QObject* parent) : QObject(parent), action_(std::move(action)) {
+struct GlobalHotkey::PlatformState {
+#ifdef SHELLSTEAD_HAVE_PORTAL
+    std::unique_ptr<PortalShortcut> portal;
+#endif
+#ifdef Q_OS_WIN
+    GlobalHotkey* owner = nullptr;
+    bool hotKeyRegistered = false;
+    PlatformState() = default;
+    ~PlatformState() {
+        if (hotKeyRegistered) {
+            UnregisterHotKey(nullptr, 0xA671);
+            if (auto* app = QCoreApplication::instance()) app->removeNativeEventFilter(owner);
+        }
+    }
+    PlatformState(const PlatformState&) = delete;
+    PlatformState& operator=(const PlatformState&) = delete;
+    PlatformState(PlatformState&&) = delete;
+    PlatformState& operator=(PlatformState&&) = delete;
+#elif defined(Q_OS_MACOS)
+    shellstead::UniqueCHandle<EventHandlerRef, RemoveEventHandler> handler;
+    shellstead::UniqueCHandle<EventHotKeyRef, UnregisterEventHotKey> hotKey;
+#elif defined(SHELLSTEAD_HAVE_X11)
+    shellstead::UniqueCHandle<Display*, XCloseDisplay> display;
+    std::unique_ptr<QSocketNotifier> notifier;
+#endif
+};
+
+GlobalHotkey::GlobalHotkey(std::function<void(const QString&)> action, QObject* parent)
+    : QObject(parent), action_(std::move(action)), platform_(std::make_unique<PlatformState>()) {
     // The first GUI owns the shortcut and routes Quick to its logical window.
     // Other GUIs take over after it exits; denial never opens a prompt per window.
     const auto directory = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
@@ -43,7 +72,8 @@ void GlobalHotkey::tryRegister() {
     ownershipTimer_.stop();
 #ifdef SHELLSTEAD_HAVE_PORTAL
     if (QGuiApplication::platformName().startsWith(QStringLiteral("wayland")) || qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland") {
-        auto* portal = new PortalShortcut(this); // NOLINT(cppcoreguidelines-owning-memory)
+        platform_->portal = std::make_unique<PortalShortcut>(this);
+        auto* portal = platform_->portal.get();
         connect(portal, &PortalShortcut::registrationChanged, this, [this](bool registered) { registered_ = registered; });
         connect(portal, &PortalShortcut::unavailable, this, &GlobalHotkey::unavailable);
         connect(portal, &PortalShortcut::activated, this, [this](const QString& token) { action_(token); });
@@ -59,63 +89,49 @@ void GlobalHotkey::tryRegister() {
 void GlobalHotkey::registerNative() {
 #ifdef Q_OS_WIN
     registered_ = RegisterHotKey(nullptr, 0xA671, MOD_CONTROL | MOD_NOREPEAT, VK_OEM_3);
+    platform_->owner = this;
+    platform_->hotKeyRegistered = registered_;
     if (registered_) {
         if (auto* app = QCoreApplication::instance()) app->installNativeEventFilter(this);
     }
 #elif defined(Q_OS_MACOS)
-    EventTypeSpec type{kEventClassKeyboard, kEventHotKeyPressed}; EventHandlerRef handler = nullptr;
+    EventTypeSpec type{kEventClassKeyboard, kEventHotKeyPressed};
     auto callback = +[](EventHandlerCallRef, EventRef, void* context) -> OSStatus { static_cast<GlobalHotkey*>(context)->action_({}); return noErr; };
-    if (InstallApplicationEventHandler(callback, 1, &type, this, &handler) == noErr) {
-        handler_ = handler; EventHotKeyRef key = nullptr; EventHotKeyID id{static_cast<OSType>(0x73687374U), 1};
-        registered_ = RegisterEventHotKey(50, controlKey, id, GetApplicationEventTarget(), 0, &key) == noErr;
-        platform_ = key;
+    if (InstallApplicationEventHandler(callback, 1, &type, this, std::out_ptr(platform_->handler)) == noErr) {
+        EventHotKeyID id{static_cast<OSType>(0x73687374U), 1};
+        registered_ = RegisterEventHotKey(50, controlKey, id, GetApplicationEventTarget(), 0, std::out_ptr(platform_->hotKey)) == noErr;
     }
 #elif defined(SHELLSTEAD_HAVE_X11)
     if (qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland") return;
-    auto display = XOpenDisplay(nullptr); if (!display) return;
-    const auto key = XKeysymToKeycode(display, XK_grave);
-    if (!key) { XCloseDisplay(display); return; }
+    shellstead::UniqueCHandle<Display*, XCloseDisplay> display(XOpenDisplay(nullptr));
+    if (!display) return;
+    const auto key = XKeysymToKeycode(display.get(), XK_grave);
+    if (!key) return;
     // A shortcut already owned by another app is a recoverable registration failure.
     static std::atomic<bool> grab_failed{false}; grab_failed.store(false, std::memory_order_relaxed);
     const auto previous = XSetErrorHandler(+[](Display*, XErrorEvent*) { grab_failed.store(true, std::memory_order_relaxed); return 0; });
-    for (auto mask : {0, LockMask, Mod2Mask, LockMask | Mod2Mask}) XGrabKey(display, key, ControlMask | mask, DefaultRootWindow(display), False, GrabModeAsync, GrabModeAsync);
-    XSync(display, False); XSetErrorHandler(previous);
+    for (auto mask : {0, LockMask, Mod2Mask, LockMask | Mod2Mask}) XGrabKey(display.get(), key, ControlMask | mask, DefaultRootWindow(display.get()), False, GrabModeAsync, GrabModeAsync);
+    XSync(display.get(), False); XSetErrorHandler(previous);
     if (grab_failed.load(std::memory_order_relaxed)) {
-        XUngrabKey(display, key, AnyModifier, DefaultRootWindow(display)); XFlush(display); XCloseDisplay(display); return;
+        XUngrabKey(display.get(), key, AnyModifier, DefaultRootWindow(display.get())); XFlush(display.get()); return;
     }
-    platform_ = display;
+    platform_->display = std::move(display);
     registered_ = true;
-    auto notifier = new QSocketNotifier(ConnectionNumber(display), QSocketNotifier::Read, this); // NOLINT(cppcoreguidelines-owning-memory)
-    connect(notifier, &QSocketNotifier::activated, this, [this, display] {
-        while (XPending(display)) { XEvent event{}; XNextEvent(display, &event); if (event.type == KeyPress) action_({}); }
+    platform_->notifier = std::make_unique<QSocketNotifier>(ConnectionNumber(platform_->display.get()), QSocketNotifier::Read, this);
+    auto* rawDisplay = platform_->display.get();
+    connect(platform_->notifier.get(), &QSocketNotifier::activated, this, [this, rawDisplay] {
+        while (XPending(rawDisplay)) { XEvent event{}; XNextEvent(rawDisplay, &event); if (event.type == KeyPress) action_({}); }
     });
 #endif
 }
-GlobalHotkey::~GlobalHotkey() {
-    // Retire the portal connection before releasing the ownership lock.
-#ifdef SHELLSTEAD_HAVE_PORTAL
-    for (auto* portal : findChildren<PortalShortcut*>()) delete portal; // NOLINT(cppcoreguidelines-owning-memory)
-#endif
-#ifdef Q_OS_WIN
-    if (registered_) {
-        UnregisterHotKey(nullptr, 0xA671);
-        if (auto* app = QCoreApplication::instance()) app->removeNativeEventFilter(this);
-    }
-#elif defined(Q_OS_MACOS)
-    if (platform_) UnregisterEventHotKey(static_cast<EventHotKeyRef>(platform_));
-    if (handler_) RemoveEventHandler(static_cast<EventHandlerRef>(handler_));
-#elif defined(SHELLSTEAD_HAVE_X11)
-    for (auto notifier : findChildren<QSocketNotifier*>()) notifier->setEnabled(false);
-    if (platform_) XCloseDisplay(static_cast<Display*>(platform_));
-#endif
-}
-bool GlobalHotkey::nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result) {
+GlobalHotkey::~GlobalHotkey() = default;
+bool GlobalHotkey::nativeEventFilter([[maybe_unused]] const QByteArray& eventType,
+                                     [[maybe_unused]] void* message,
+                                     [[maybe_unused]] qintptr* result) {
 #ifdef Q_OS_WIN
     if (eventType != "windows_generic_MSG" || !message) return false;
     auto msg = static_cast<MSG*>(message);
     if (msg->message == WM_HOTKEY && msg->wParam == 0xA671) { action_({}); if (result) *result = 0; return true; }
-#else
-    (void)eventType; (void)message; (void)result;
 #endif
     return false;
 }

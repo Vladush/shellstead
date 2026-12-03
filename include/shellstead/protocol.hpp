@@ -1,12 +1,15 @@
 #pragma once
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <istream>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -34,8 +37,9 @@ public:
     }
     [[nodiscard]] int get() const noexcept { return fd_; }
     [[nodiscard]] explicit operator bool() const noexcept { return fd_ >= 0; }
-    int release() noexcept { return std::exchange(fd_, -1); }
+    [[nodiscard]] int release() noexcept { return std::exchange(fd_, -1); }
     void reset(int fd = -1) noexcept {
+        if (fd_ == fd) return;
         if (fd_ >= 0) ::close(fd_);
         fd_ = fd;
     }
@@ -86,17 +90,17 @@ std::string random_hex(std::size_t bytes);
 std::string uuid();
 std::string environment_value(const char* key);
 std::string default_socket();
-void private_directory(const std::string& path);
-void write_private_file(const std::string& path, const std::string& contents);
-std::string read_token(const std::string& path);
-int current_process_id();
+void private_directory(std::string_view path);
+void write_private_file(std::string_view path, std::string_view contents);
+[[nodiscard]] std::string read_token(std::string_view path);
+[[nodiscard]] int current_process_id();
 
 // Wire model: {cmd,target?,args?}, {ok,result?,error?}. Do not flatten args/result.
 class EventRingBuffer {
 public:
     static constexpr std::size_t capacity = 4096;
     explicit EventRingBuffer(std::string run = uuid()) : run_(std::move(run)) {}
-    void publish(std::string kind, const std::string& session, Json payload = Json::object()) {
+    void publish(std::string kind, std::string_view session, Json payload = Json::object()) {
         std::scoped_lock lock(mutex_);
         const auto seq = ++head_;
         Json event = {{"seq", seq}, {"ts", std::chrono::duration<double>(
@@ -106,7 +110,7 @@ public:
         ring_.at((seq - 1) % capacity) = std::move(event);
     }
     [[nodiscard]] Json read(const std::optional<std::pair<std::string, std::uint64_t>>& cursor,
-              const std::set<std::string>& kinds = {}, std::size_t limit = 100) const {
+              const std::set<std::string, std::less<>>& kinds = {}, std::size_t limit = 100) const {
         std::scoped_lock lock(mutex_);
         Json batch = {{"run", run_}, {"next", head_}, {"items", Json::array()}};
         auto error = [&](const char* message) {
@@ -120,7 +124,7 @@ public:
         for (auto seq = cursor->second; seq < head_;) {
             ++seq;
             const auto& event = ring_.at((seq - 1) % capacity);
-            if (!kinds.empty() && !kinds.contains(event.at("kind").get<std::string>())) continue;
+            if (!kinds.empty() && !kinds.contains(event.at("kind").get_ref<const std::string&>())) continue;
             batch["items"].push_back(event);
             if (batch["items"].size() == limit) { batch["next"] = seq; break; }
         }
@@ -134,16 +138,11 @@ private:
 };
 
 template <std::unsigned_integral UInt>
-[[nodiscard]] inline bool parse_uint(std::string_view text, UInt& value) noexcept {
+[[nodiscard]] constexpr bool parse_uint(std::string_view text, UInt& value) noexcept {
     if (text.empty()) return false;
-    UInt result = 0;
-    for (unsigned char ch : text) {
-        if (ch < '0' || ch > '9') return false;
-        const auto digit = static_cast<UInt>(ch - '0');
-        if (result > (std::numeric_limits<UInt>::max() - digit) / 10) return false;
-        result = result * 10 + digit;
-    }
-    value = result;
-    return true;
+    const auto* const begin = std::to_address(text.begin());
+    const auto* const end = std::to_address(text.end());
+    const auto [ptr, ec] = std::from_chars(begin, end, value);
+    return ec == std::errc{} && ptr == end;
 }
 }

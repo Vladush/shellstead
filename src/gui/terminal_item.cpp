@@ -32,18 +32,31 @@ TerminalItem::TerminalItem(QQuickItem* parent) : QQuickRhiItem(parent) {
     QFontMetrics metrics(font); cellSize_ = {metrics.horizontalAdvance('M'), metrics.height() + 2};
     resizeTimer_.setSingleShot(true); resizeTimer_.setInterval(40);
     connect(&resizeTimer_, &QTimer::timeout, this, [this] {
-        if (!bridge_ || paneId_.isEmpty() || viewOnly_ || !isVisible() ||
+        const auto* activeBridge = bridge();
+        const auto& id = lease_.paneId();
+        if (!activeBridge || id.isEmpty() || viewOnly_ || !isVisible() ||
             width() < cellSize_.width() || height() < cellSize_.height()) return;
-        QSize size(qBound(1, int(width()) / cellSize_.width(), 512), qBound(1, int(height()) / cellSize_.height(), 256));
+        const QSize size(qBound(1, static_cast<int>(width()) / cellSize_.width(), 512),
+                         qBound(1, static_cast<int>(height()) / cellSize_.height(), 256));
         if (size == lastSize_) return;
-        lastSize_ = size; bridge_->command("shellstead.resize", {{"cols", size.width()}, {"rows", size.height()}}, paneId_);
+        lastSize_ = size; bridge()->command("shellstead.resize", {{"cols", size.width()}, {"rows", size.height()}}, id);
     });
     blinkTimer_.setInterval(530);
     connect(&blinkTimer_, &QTimer::timeout, this, [this] { cursorOn_ = !cursorOn_; if (frame_.value("cursor").toMap().value("blink").toBool()) update(); });
     blinkTimer_.start();
     connect(this, &QQuickItem::visibleChanged, this, &TerminalItem::scheduleResize);
 }
-TerminalItem::~TerminalItem() { if (bridge_) bridge_->removeSurface(paneId_); }
+void TerminalItem::SurfaceLease::bind(Bridge* bridge, QString paneId) {
+    reset();
+    bridge_ = bridge;
+    paneId_ = std::move(paneId);
+    if (bridge_) bridge_->addSurface(paneId_);
+}
+void TerminalItem::SurfaceLease::reset() {
+    if (bridge_) bridge_->removeSurface(paneId_);
+    bridge_.clear();
+    paneId_.clear();
+}
 void TerminalItem::setFontSize(int size) {
     size = qBound(6, size, 72); if (fontSize_ == size) return; fontSize_ = size;
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont); font.setPixelSize(size);
@@ -51,28 +64,31 @@ void TerminalItem::setFontSize(int size) {
     scheduleResize(); emit fontSizeChanged(); update();
 }
 void TerminalItem::setBridge(Bridge* value) {
-    if (bridge_ == value) return;
-    if (bridge_) { bridge_->removeSurface(paneId_); disconnect(bridge_, nullptr, this, nullptr); }
-    bridge_ = value; frame_.clear(); lastSize_ = {};
-    if (bridge_) {
-        bridge_->addSurface(paneId_); connect(bridge_, &Bridge::frameReceived, this, &TerminalItem::receive);
-        connect(bridge_, &Bridge::frameReset, this, [this](const QString& id) {
-            if (id != paneId_) return;
+    if (bridge() == value) return;
+    if (auto* previous = bridge()) disconnect(previous, nullptr, this, nullptr);
+    const QString id = lease_.paneId();
+    lease_.bind(value, id);
+    frame_.clear(); lastSize_ = {};
+    if (value) {
+        connect(value, &Bridge::frameReceived, this, &TerminalItem::receive);
+        connect(value, &Bridge::frameReset, this, [this](const QString& resetId) {
+            if (resetId != lease_.paneId()) return;
             frame_.clear(); lastSize_ = {}; selectionStart_ = selectionEnd_ = {-1, -1}; update(); scheduleResize();
         });
-        receive(paneId_, bridge_->cachedFrame(paneId_));
+        receive(id, value->cachedFrame(id));
     }
     emit bridgeChanged(); scheduleResize();
 }
 void TerminalItem::setPaneId(const QString& value) {
-    if (value == paneId_) return;
-    if (bridge_) bridge_->removeSurface(paneId_);
-    paneId_ = value; frame_.clear(); lastSize_ = {};
-    if (bridge_) { bridge_->addSurface(paneId_); receive(paneId_, bridge_->cachedFrame(paneId_)); }
+    if (value == lease_.paneId()) return;
+    Bridge* activeBridge = bridge();
+    lease_.bind(activeBridge, value);
+    frame_.clear(); lastSize_ = {};
+    if (activeBridge) receive(value, activeBridge->cachedFrame(value));
     emit paneIdChanged(); update(); scheduleResize();
 }
 void TerminalItem::receive(const QString& id, const QVariantMap& delta) {
-    if (id != paneId_ || delta.isEmpty()) return;
+    if (id != lease_.paneId() || delta.isEmpty()) return;
     if (frame_.value(QStringLiteral("revision")) == delta.value(QStringLiteral("revision"))) return;
     auto lines = frame_.value(QStringLiteral("lines")).toList();
     const int count = delta.value(QStringLiteral("rows")).toInt();
@@ -103,8 +119,9 @@ void TerminalItem::receive(const QString& id, const QVariantMap& delta) {
 }
 void TerminalItem::scheduleResize() { resizeTimer_.start(); }
 void TerminalItem::geometryChange(const QRectF& now, const QRectF& old) { QQuickRhiItem::geometryChange(now, old); scheduleResize(); }
-void TerminalItem::send(const QString& text) {
-    if (!viewOnly_ && bridge_ && !paneId_.isEmpty()) bridge_->command("shellstead.input", {{"text", text}}, paneId_);
+void TerminalItem::send(const QString& text) const {
+    if (!viewOnly_ && bridge() && !lease_.paneId().isEmpty())
+        bridge()->command("shellstead.input", {{"text", text}}, lease_.paneId());
 }
 void TerminalItem::keyPressEvent(QKeyEvent* event) {
     if (viewOnly_) { event->ignore(); return; }
@@ -122,8 +139,8 @@ void TerminalItem::keyReleaseEvent(QKeyEvent* event) {
     if (event->isAutoRepeat() || !pressed_.remove(event->key())) return;
     sendKey(event, 0); event->accept();
 }
-void TerminalItem::sendKey(QKeyEvent* event, int action) {
-    if (viewOnly_ || !bridge_ || paneId_.isEmpty()) return;
+void TerminalItem::sendKey(QKeyEvent* event, int action) const {
+    if (viewOnly_ || !bridge() || lease_.paneId().isEmpty()) return;
     auto mods = event->modifiers(); int bits = 0;
     if (mods & Qt::ShiftModifier) bits |= 1;
 #ifdef Q_OS_MACOS
@@ -154,8 +171,8 @@ void TerminalItem::sendKey(QKeyEvent* event, int action) {
     else if (code >= 32 && code < 127) unshifted = code;
     // AltGr produces text, rather than a Control+Alt shortcut.
     int consumed = mods & Qt::GroupSwitchModifier ? 6 : 0;
-    bridge_->command("shellstead.key", {{"key",key},{"mods",bits},{"consumed",consumed},
-        {"codepoint",unshifted},{"text",text},{"action",action}}, paneId_);
+    bridge()->command("shellstead.key", {{"key",key},{"mods",bits},{"consumed",consumed},
+        {"codepoint",unshifted},{"text",text},{"action",action}}, lease_.paneId());
 }
 void TerminalItem::inputMethodEvent(QInputMethodEvent* event) {
     if (!event->commitString().isEmpty()) send(event->commitString());
@@ -177,26 +194,26 @@ void TerminalItem::mousePressEvent(QMouseEvent* event) {
         return;
     }
     if (event->button() == Qt::MiddleButton) {
-        if (bridge_ && !viewOnly_) {
+        if (bridge() && !viewOnly_) {
             const auto* clipboard = QGuiApplication::clipboard();
             QString text = clipboard->supportsSelection() ? clipboard->text(QClipboard::Selection) : QString{};
             if (text.isEmpty()) text = clipboard->text(QClipboard::Clipboard);
-            if (!text.isEmpty()) bridge_->command("shellstead.paste", {{"text", text}}, paneId_);
+            if (!text.isEmpty()) bridge()->command("shellstead.paste", {{"text", text}}, lease_.paneId());
         }
         event->accept();
         return;
     }
     if (cellSize_.width() > 0 && cellSize_.height() > 0) {
-        selectionStart_ = selectionEnd_ = {int(event->position().x()) / cellSize_.width(),
-                                           int(event->position().y()) / cellSize_.height()};
+        selectionStart_ = selectionEnd_ = {static_cast<int>(event->position().x()) / cellSize_.width(),
+                                           static_cast<int>(event->position().y()) / cellSize_.height()};
         update();
     }
     event->accept();
 }
 void TerminalItem::mouseMoveEvent(QMouseEvent* event) {
     if ((event->buttons() & Qt::LeftButton) && cellSize_.width() > 0 && cellSize_.height() > 0) {
-        selectionEnd_ = {int(event->position().x()) / cellSize_.width(),
-                         int(event->position().y()) / cellSize_.height()};
+        selectionEnd_ = {static_cast<int>(event->position().x()) / cellSize_.width(),
+                         static_cast<int>(event->position().y()) / cellSize_.height()};
         update();
     }
     event->accept();
@@ -209,7 +226,7 @@ void TerminalItem::mouseDoubleClickEvent(QMouseEvent* event) {
     }
     const int cols = frame_.value(QStringLiteral("cols")).toInt();
     const auto lines = frame_.value(QStringLiteral("lines")).toList();
-    const int y = int(event->position().y()) / cellSize_.height();
+    const int y = static_cast<int>(event->position().y()) / cellSize_.height();
     if (cols < 1 || y < 0 || std::cmp_greater_equal(y, lines.size())) {
         event->accept();
         return;
@@ -237,7 +254,7 @@ void TerminalItem::mouseDoubleClickEvent(QMouseEvent* event) {
         return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('-') ||
                ch == QLatin1Char('.') || ch == QLatin1Char('/');
     };
-    const int x = qBound(0, int(event->position().x()) / cellSize_.width(), cols - 1);
+    const int x = qBound(0, static_cast<int>(event->position().x()) / cellSize_.width(), cols - 1);
     int startCol = x;
     int endCol = x;
     if (isWordChar(chars[x])) {
@@ -251,7 +268,7 @@ void TerminalItem::mouseDoubleClickEvent(QMouseEvent* event) {
 }
 void TerminalItem::wheelEvent(QWheelEvent* event) {
     const int rows = -event->angleDelta().y() / 40;
-    if (rows != 0 && bridge_ && !viewOnly_) bridge_->command("shellstead.scroll", {{"rows", rows}}, paneId_);
+    if (rows != 0 && bridge() && !viewOnly_) bridge()->command("shellstead.scroll", {{"rows", rows}}, lease_.paneId());
     event->accept();
 }
 
@@ -270,7 +287,7 @@ QString TerminalItem::visibleText() const {
             },
             [&](int, int count, const QString& cellText, std::uint32_t, std::uint32_t, int, int wide) {
                 if (wide == 2 || cellText.isEmpty()) return;
-                for (int i = 0; i < count; ++i) out += cellText;
+                out += cellText.repeated(count);
             });
         out += QLatin1Char('\n');
     }
@@ -312,13 +329,13 @@ void TerminalItem::copy() {
                 const int hi = qMin(x + count, rowLast + 1);
                 if (lo >= hi) return;
                 const QString fill = cellText.isEmpty() ? QStringLiteral(" ") : cellText;
-                for (int i = lo; i < hi; ++i) text += fill;
+                text += fill.repeated(hi - lo);
             });
         if (y < last / cols) text += QLatin1Char('\n');
     }
     QGuiApplication::clipboard()->setText(text);
 }
-void TerminalItem::paste() { if (bridge_ && !viewOnly_) bridge_->command("shellstead.paste", {{"text", QGuiApplication::clipboard()->text()}}, paneId_); }
+void TerminalItem::paste() { if (bridge() && !viewOnly_) bridge()->command("shellstead.paste", {{"text", QGuiApplication::clipboard()->text()}}, lease_.paneId()); }
 void TerminalItem::selectAllVisible() {
     const int cols = frame_.value(QStringLiteral("cols")).toInt();
     const int rows = frame_.value(QStringLiteral("rows")).toInt();

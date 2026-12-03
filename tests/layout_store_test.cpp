@@ -1,4 +1,5 @@
 #include "shellstead/layout_store.hpp"
+#include "test_support.hpp"
 #include <condition_variable>
 #include <cstdlib>
 #include <iostream>
@@ -12,9 +13,8 @@ using shellstead::Json;
 using shellstead::LayoutStore;
 
 namespace {
-void require(bool condition, const char* message) {
-    if (!condition) { std::cerr << message << '\n'; std::exit(1); }
-}
+using shellstead::test::require;
+using shellstead::test::ScopeExit;
 Json result(const std::shared_future<Json>& future) {
     require(future.wait_for(2s) == std::future_status::ready, "layout completion timed out");
     return future.get();
@@ -161,9 +161,10 @@ void destruction_cancels_queued_completion() {
     auto store = std::make_unique<LayoutStore>("fixture", backend.options());
     auto first = store->submit({{"value", 1}}); backend.await_writes(1);
     auto pending = store->submit({{"value", 2}});
-    std::thread destroyer([&] { store.reset(); });
+    std::jthread destroyer([&] { store.reset(); });
+    ScopeExit release_on_exit([&] { backend.release(); });
     require(!ok(result(pending)), "destruction must resolve canceled capture futures");
-    backend.release(); destroyer.join();
+    backend.release(); release_on_exit.release(); destroyer.join();
     require(ok(result(first)), "destructor may join a write already in progress");
     require(backend.writes == 1, "destructor must not begin a queued write");
 }
@@ -203,14 +204,19 @@ void serialization_failure_does_not_escape_worker() {
 }
 
 int main() {
-    coalesces_latest_snapshot();
-    clear_fences_inflight_and_later_save();
-    failure_is_observable_and_latest_state_recovers();
-    failed_latest_operation_retries_automatically();
-    failed_delete_retries_and_flush_reports_result();
-    clear_supersedes_failed_save_retry();
-    destruction_cancels_queued_completion();
-    shutdown_is_bounded_and_destructor_never_retries();
-    serialization_failure_does_not_escape_worker();
-    std::cout << "layout store: coalescing, clear fencing, errors, recovery, retry, shutdown passed\n";
+    try {
+        coalesces_latest_snapshot();
+        clear_fences_inflight_and_later_save();
+        failure_is_observable_and_latest_state_recovers();
+        failed_latest_operation_retries_automatically();
+        failed_delete_retries_and_flush_reports_result();
+        clear_supersedes_failed_save_retry();
+        destruction_cancels_queued_completion();
+        shutdown_is_bounded_and_destructor_never_retries();
+        serialization_failure_does_not_escape_worker();
+        std::cout << "layout store: coalescing, clear fencing, errors, recovery, retry, shutdown passed\n";
+    } catch (const std::exception& error) {
+        std::cerr << "Layout store test: " << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
 }

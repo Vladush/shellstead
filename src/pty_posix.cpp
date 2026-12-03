@@ -1,5 +1,6 @@
 #ifndef _WIN32
 #include "shellstead/pty_session.hpp"
+#include "posix_util.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -12,14 +13,17 @@
 #include <fstream>
 #include <mutex>
 #include <poll.h>
+#include <ranges>
 #include <span>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 #ifdef __APPLE__
 #include <util.h>
 #include <crt_externs.h>
@@ -27,16 +31,19 @@
 #include <sys/sysctl.h>
 #else
 #include <pty.h>
-#include <sys/syscall.h>
 #endif
 
 namespace shellstead {
 namespace {
-std::runtime_error os_error(const char* what) { return std::runtime_error(std::string(what) + ": " + std::system_category().message(errno)); }
+std::runtime_error os_error(const char* what) {
+    return std::runtime_error(std::string(what) + ": " + std::system_category().message(errno));
+}
+
 std::string_view cstr_view(std::span<const char> buffer) {
     const auto nul = std::ranges::find(buffer, '\0');
     return {buffer.data(), static_cast<std::size_t>(std::distance(buffer.begin(), nul))};
 }
+
 std::map<std::string, std::string> inherited_environment() {
     std::map<std::string, std::string> env;
 #ifdef __APPLE__
@@ -45,19 +52,55 @@ std::map<std::string, std::string> inherited_environment() {
     char** inherited = environ;
 #endif
     for (auto p = inherited; p != nullptr && *p != nullptr; ++p) { // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-        const std::string entry(*p);
-        const auto eq = entry.find('=');
-        if (eq != std::string::npos) env[entry.substr(0, eq)] = entry.substr(eq + 1);
+        const std::string_view entry(*p);
+        if (const auto eq = entry.find('='); eq != std::string_view::npos) {
+            env.emplace(entry.substr(0, eq), entry.substr(eq + 1));
+        }
     }
     return env;
 }
+
 void set_cloexec(int fd) {
-    if (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) throw os_error("fcntl(F_SETFD)"); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (posix::fcntl_setfd_cloexec(fd) < 0) throw os_error("fcntl(F_SETFD)");
 }
+
 void set_nonblocking_fd(int fd) {
-    const int flags = ::fcntl(fd, F_GETFL); // NOLINT(cppcoreguidelines-pro-type-vararg)
-    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) throw os_error("fcntl(F_SETFL)"); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    const int flags = posix::fcntl_getfl(fd);
+    if (flags < 0 || posix::fcntl_setfl(fd, flags | O_NONBLOCK) < 0) throw os_error("fcntl(F_SETFL)");
 }
+
+// Reaps an unattached forked child if spawn setup throws before committing.
+class UniqueChildPid {
+public:
+    UniqueChildPid() noexcept = default;
+    explicit UniqueChildPid(pid_t pid) noexcept : pid_(pid) {}
+    ~UniqueChildPid() noexcept { wait_and_clear(true); }
+    UniqueChildPid(const UniqueChildPid&) = delete;
+    UniqueChildPid& operator=(const UniqueChildPid&) = delete;
+    UniqueChildPid(UniqueChildPid&& other) noexcept : pid_(std::exchange(other.pid_, -1)) {}
+    UniqueChildPid& operator=(UniqueChildPid&& other) noexcept {
+        if (this != &other) {
+            wait_and_clear(true);
+            pid_ = other.release();
+        }
+        return *this;
+    }
+
+    [[nodiscard]] pid_t get() const noexcept { return pid_; }
+    [[nodiscard]] pid_t release() noexcept { return std::exchange(pid_, -1); }
+    void wait_and_clear(bool kill_first) noexcept {
+        if (pid_ <= 0) return;
+        if (kill_first) {
+            ::kill(-pid_, SIGKILL);
+            ::kill(pid_, SIGKILL);
+        }
+        while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
+        pid_ = -1;
+    }
+
+private:
+    pid_t pid_ = -1;
+};
 
 // Keep the direct child waitable until teardown, pinning this session ID. Children
 // that deliberately create a different session (setsid) are outside our ownership.
@@ -66,66 +109,73 @@ struct OwnedProcess { pid_t pid; std::uint64_t birth; };
 #ifndef __APPLE__
 bool process_identity(pid_t pid, pid_t sid, std::uint64_t& birth) {
     std::ifstream input("/proc/" + std::to_string(pid) + "/stat");
-    std::string line; if (!std::getline(input, line)) return false;
-    auto end = line.rfind(')'); if (end == std::string::npos || end + 2 >= line.size()) return false;
+    std::string line;
+    if (!std::getline(input, line)) return false;
+    const auto end = line.rfind(')');
+    if (end == std::string::npos || end + 2 >= line.size()) return false;
     std::istringstream fields(line.substr(end + 2));
-    char state = '\0'; pid_t parent = 0, group = 0, session = 0;
+    char state = '\0';
+    pid_t parent = 0, group = 0, session = 0;
     if (!(fields >> state >> parent >> group >> session) || session != sid || state == 'Z' || state == 'X') return false;
     std::string ignored;
     // starttime is field 22; session was field 6.
-    for (int field = 7; field < 22; ++field) if (!(fields >> ignored)) return false;
+    for (int field = 7; field < 22; ++field) {
+        if (!(fields >> ignored)) return false;
+    }
     return static_cast<bool>(fields >> birth);
 }
 #else
 bool process_identity(pid_t pid, pid_t sid, std::uint64_t& birth) {
     std::array<int, 4> mib{CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
-    kinfo_proc info{}; std::size_t size = sizeof(info);
-    if (::sysctl(mib.data(), static_cast<unsigned int>(mib.size()), &info, &size, nullptr, 0) < 0 || size == 0 || info.kp_proc.p_stat == SZOMB || ::getsid(pid) != sid) return false;
+    kinfo_proc info{};
+    std::size_t size = sizeof(info);
+    if (::sysctl(mib.data(), static_cast<unsigned int>(mib.size()), &info, &size, nullptr, 0) < 0 ||
+        size == 0 || info.kp_proc.p_stat == SZOMB || ::getsid(pid) != sid) {
+        return false;
+    }
     birth = static_cast<std::uint64_t>(info.kp_proc.p_starttime.tv_sec) * 1000000 + info.kp_proc.p_starttime.tv_usec;
     return true;
 }
 #endif
+
 std::vector<OwnedProcess> owned_processes(pid_t sid) {
     std::vector<OwnedProcess> result;
 #ifdef __APPLE__
-    std::array<int, 4> mib{CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0}; std::size_t size = 0;
+    std::array<int, 4> mib{CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    std::size_t size = 0;
     if (::sysctl(mib.data(), static_cast<unsigned int>(mib.size()), nullptr, &size, nullptr, 0) < 0) return result;
     std::vector<kinfo_proc> processes(size / sizeof(kinfo_proc) + 64);
     size = processes.size() * sizeof(kinfo_proc);
     if (::sysctl(mib.data(), static_cast<unsigned int>(mib.size()), processes.data(), &size, nullptr, 0) < 0) return result;
-    for (std::size_t i = 0; i < size / sizeof(kinfo_proc); ++i) {
-        auto pid = processes.at(i).kp_proc.p_pid; std::uint64_t birth = 0;
+    for (const auto& proc : std::span<const kinfo_proc>(processes.data(), size / sizeof(kinfo_proc))) {
+        const auto pid = proc.kp_proc.p_pid;
+        std::uint64_t birth = 0;
         if (pid > 0 && process_identity(pid, sid, birth)) result.push_back({pid, birth});
     }
 #else
-    DIR* directory = ::opendir("/proc"); if (!directory) return result;
-    struct Guard {
-        DIR* dir = nullptr;
-        explicit Guard(DIR* value) noexcept : dir(value) {}
-        ~Guard() { ::closedir(dir); }
-        Guard(const Guard&) = delete;
-        Guard& operator=(const Guard&) = delete;
-        Guard(Guard&&) = delete;
-        Guard& operator=(Guard&&) = delete;
-    } guard{directory};
-    while (auto entry = ::readdir(directory)) {
+    const UniqueCHandle<DIR*, ::closedir> directory(::opendir("/proc"));
+    if (!directory) return result;
+    while (auto* entry = ::readdir(directory.get())) {
         std::uint32_t value = 0;
         if (!parse_uint(cstr_view(entry->d_name), value) || value == 0 || value > INT32_MAX) continue;
-        auto pid = static_cast<pid_t>(value); std::uint64_t birth = 0;
+        const auto pid = static_cast<pid_t>(value);
+        std::uint64_t birth = 0;
         if (process_identity(pid, sid, birth)) result.push_back({pid, birth});
     }
 #endif
     return result;
 }
+
 void signal_owned(const OwnedProcess& process, pid_t sid, int signal) {
 #if defined(__linux__) && defined(SYS_pidfd_open) && defined(SYS_pidfd_send_signal)
     // A pidfd targets the original process even if its numeric PID is reused
     // between this identity check and delivery. Never fall back after ESRCH.
-    const UniqueFd handle(static_cast<int>(::syscall(SYS_pidfd_open, process.pid, 0))); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    const UniqueFd handle(posix::pidfd_open_fd(process.pid));
     if (handle) {
         std::uint64_t birth = 0;
-        if (process_identity(process.pid, sid, birth) && birth == process.birth)
-            ::syscall(SYS_pidfd_send_signal, handle.get(), signal, nullptr, 0); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        if (process_identity(process.pid, sid, birth) && birth == process.birth) {
+            posix::pidfd_send_sig(handle.get(), signal);
+        }
         return;
     }
     if (errno != ENOSYS && errno != EINVAL) return;
@@ -136,6 +186,7 @@ void signal_owned(const OwnedProcess& process, pid_t sid, int signal) {
     std::uint64_t birth = 0;
     if (process_identity(process.pid, sid, birth) && birth == process.birth) ::kill(process.pid, signal);
 }
+
 class PosixPty final : public IPtyProcess {
 public:
     PosixPty() = default;
@@ -144,8 +195,9 @@ public:
     PosixPty& operator=(const PosixPty&) = delete;
     PosixPty(PosixPty&&) = delete;
     PosixPty& operator=(PosixPty&&) = delete;
+
     void spawn(const SpawnOptions& options, Output output, Exit exited) override {
-        if (fd_ >= 0 || options.argv.empty()) throw std::runtime_error("invalid or repeated PTY spawn");
+        if (fd_ || options.argv.empty()) throw std::runtime_error("invalid or repeated PTY spawn");
         // Resolve PATH and construct all strings/vectors before fork. The child must not allocate,
         // acquire C++ locks, or call setenv after a multi-threaded fork.
         auto env = inherited_environment();
@@ -153,27 +205,36 @@ public:
         std::string executable = options.argv.at(0);
         if (executable.find('/') == std::string::npos) {
             const std::string path = env.contains("PATH") ? env.at("PATH") : "/usr/bin:/bin";
+            const std::string fallback_cwd = options.cwd.empty() ? "." : options.cwd;
             bool found = false;
-            for (std::size_t begin = 0; begin <= path.size();) {
-                auto end = path.find(':', begin); if (end == std::string::npos) end = path.size();
-                auto dir = path.substr(begin, end - begin);
-                if (dir.empty()) dir = options.cwd;
-                else if (!dir.starts_with('/')) dir = options.cwd + "/" + dir;
+            for (const auto part : std::views::split(std::string_view(path), ':')) {
+                const std::string_view raw_dir(part);
+                std::string dir;
+                if (raw_dir.empty()) dir = fallback_cwd;
+                else if (raw_dir.starts_with('/')) dir = std::string(raw_dir);
+                else dir = fallback_cwd + "/" + std::string(raw_dir);
                 auto candidate = dir + "/" + executable;
                 struct stat st{};
-                if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(candidate.c_str(), X_OK) == 0) { executable = candidate; found = true; break; }
-                begin = end + 1;
+                if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(candidate.c_str(), X_OK) == 0) {
+                    executable = std::move(candidate);
+                    found = true;
+                    break;
+                }
             }
             if (!found) throw std::runtime_error("executable not found: " + executable);
         }
         std::vector<std::string> environment;
+        environment.reserve(env.size());
         for (const auto& [k, v] : env) environment.push_back(k + "=" + v);
         std::vector<std::string> child_argv = options.argv;
         std::vector<char*> envp, argv;
+        envp.reserve(environment.size() + 1);
         for (auto& s : environment) envp.push_back(s.data());
         envp.push_back(nullptr);
+        argv.reserve(child_argv.size() + 1);
         for (auto& s : child_argv) argv.push_back(s.data());
         argv.push_back(nullptr);
+
         std::array<int, 2> raw_errors{-1, -1};
         static std::mutex spawn_fork_mutex;
         std::unique_lock fork_lock(spawn_fork_mutex);
@@ -190,7 +251,8 @@ public:
         const char* exe = executable.c_str();
         long fd_limit = ::sysconf(_SC_OPEN_MAX);
         if (fd_limit < 0 || fd_limit > 65536) fd_limit = 65536;
-        auto child = ::forkpty(&fd_, nullptr, nullptr, &size);
+        int raw_master = -1;
+        const auto child = ::forkpty(&raw_master, nullptr, nullptr, &size);
         if (child == 0) {
             ::close(read_err.get());
             bool closed_range = false;
@@ -200,13 +262,19 @@ public:
 #endif
             if (!closed_range) {
                 for (int fd = 3; fd < static_cast<int>(fd_limit); ++fd) {
-                    if (fd != write_err.get()) (void)::fcntl(fd, F_SETFD, FD_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
+                    if (fd != write_err.get()) (void)posix::fcntl_setfd_cloexec(fd);
                 }
             }
-            sigset_t mask; sigemptyset(&mask); ::sigprocmask(SIG_SETMASK, &mask, nullptr);
-            struct sigaction action{}; action.sa_handler = SIG_DFL; sigemptyset(&action.sa_mask);
-            for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGCHLD, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU}) ::sigaction(sig, &action, nullptr);
-            if (::chdir(cwd) == 0) ::execve(exe, argv.data(), envp.data());
+            sigset_t mask;
+            sigemptyset(&mask);
+            ::sigprocmask(SIG_SETMASK, &mask, nullptr);
+            struct sigaction action{};
+            action.sa_handler = SIG_DFL;
+            sigemptyset(&action.sa_mask);
+            for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGCHLD, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU}) {
+                ::sigaction(sig, &action, nullptr);
+            }
+            if (*cwd == '\0' || ::chdir(cwd) == 0) ::execve(exe, argv.data(), envp.data());
             int saved = errno;
             // <= PIPE_BUF, so the error fits in one atomic write.
             while (::write(write_err.get(), &saved, sizeof(saved)) < 0 && errno == EINTR) {}
@@ -214,12 +282,18 @@ public:
         }
         const int fork_errno = errno;
         write_err.reset();
-        if (child < 0) { errno = fork_errno; throw os_error("forkpty"); }
-        set_cloexec(fd_);
-        set_nonblocking_fd(fd_);
+        if (child < 0) {
+            errno = fork_errno;
+            throw os_error("forkpty");
+        }
+        // Destroy master fd before waiting on child_guard so XNU ttywait cannot stall on unwind.
+        UniqueChildPid child_guard(child);
+        UniqueFd master(raw_master);
+        set_cloexec(master.get());
+        set_nonblocking_fd(master.get());
         fork_lock.unlock();
-        pid_ = child;
-        int child_error = 0; ssize_t n = 0;
+        int child_error = 0;
+        ssize_t n = 0;
         for (;;) {
             n = ::read(read_err.get(), &child_error, sizeof(child_error));
             if (n >= 0 || errno != EINTR) break;
@@ -227,21 +301,29 @@ public:
         if (n < 0) child_error = errno;
         read_err.reset();
         if (n != 0) {
-            ::close(fd_); fd_ = -1;
-            if (n < 0) ::kill(-pid_, SIGKILL);
-            while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
-            pid_ = -1;
+            master.reset();
+            child_guard.wait_and_clear(n < 0);
             throw std::runtime_error("PTY child startup failed: " + std::system_category().message(child_error));
         }
-        stopping_ = false; input_cancelled_ = false;
+        fd_ = std::move(master);
+        pid_ = child_guard.release();
+        stopping_ = false;
+        input_cancelled_ = false;
         reader_ = std::jthread([this, output = std::move(output)] {
             std::array<char, 65536> buffer{};
             while (!stopping_) {
-                pollfd p{fd_, POLLIN, 0}; const auto ready = ::poll(&p, 1, 50);
-                if (ready < 0) { if (errno == EINTR) continue; break; }
+                pollfd p{fd_.get(), POLLIN, 0};
+                const auto ready = ::poll(&p, 1, 50);
+                if (ready < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
                 if (ready == 0) continue;
-                const auto bytes = ::read(fd_, buffer.data(), buffer.size());
-                if (bytes > 0) { output({buffer.data(), static_cast<std::size_t>(bytes)}); continue; }
+                const auto bytes = ::read(fd_.get(), buffer.data(), buffer.size());
+                if (bytes > 0) {
+                    output({buffer.data(), static_cast<std::size_t>(bytes)});
+                    continue;
+                }
                 if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) continue;
                 // Linux PTY EOF is EIO; macOS returns zero.
                 break;
@@ -265,11 +347,12 @@ public:
             }
         });
     }
+
     PtyWriteResult write(std::string_view bytes) override {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         std::size_t total = 0;
         while (!bytes.empty() && !input_cancelled_) {
-            const auto n = ::write(fd_, bytes.data(), bytes.size());
+            const auto n = ::write(fd_.get(), bytes.data(), bytes.size());
             if (n > 0) {
                 const auto wrote = static_cast<std::size_t>(n);
                 total += wrote;
@@ -279,22 +362,27 @@ public:
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                 if (std::chrono::steady_clock::now() > deadline) return {PtyWriteStatus::TimedOut, total};
-                pollfd p{fd_, POLLOUT, 0}; ::poll(&p, 1, 50); continue;
+                pollfd p{fd_.get(), POLLOUT, 0};
+                ::poll(&p, 1, 50);
+                continue;
             }
             return {PtyWriteStatus::Closed, total};
         }
         if (bytes.empty()) return {PtyWriteStatus::Ok, total};
         return {PtyWriteStatus::Cancelled, total};
     }
+
     void resize(std::uint16_t cols, std::uint16_t rows) override {
         winsize size{rows, cols, 0, 0};
-        while (::ioctl(fd_, TIOCSWINSZ, &size) < 0) { // NOLINT(cppcoreguidelines-pro-type-vararg)
+        while (posix::ioctl_winsize(fd_.get(), size) < 0) {
             if (errno != EINTR) throw os_error("TIOCSWINSZ");
         }
     }
+
     void cancel_io() noexcept override { input_cancelled_ = true; }
+
     void stop() noexcept override {
-        if (fd_ < 0 && pid_ <= 0) return;
+        if (!fd_ && pid_ <= 0) return;
         cancel_io();
         stopping_ = true;
         if (reader_.joinable()) reader_.join();
@@ -328,20 +416,23 @@ public:
                 // ID. Allocation/proc-table failure must not skip shell cleanup.
                 ::kill(-pid_, SIGKILL);
             }
-            if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
+            fd_.reset();
             ::kill(-pid_, SIGKILL);
             ::kill(pid_, SIGKILL);
             while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
             pid_ = -1;
         }
-        if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
+        fd_.reset();
     }
+
 private:
-    int fd_ = -1; pid_t pid_ = -1;
+    UniqueFd fd_;
+    pid_t pid_ = -1;
     std::atomic<bool> stopping_{false}, input_cancelled_{false};
     std::jthread reader_, waiter_;
 };
-}
+} // namespace
+
 std::unique_ptr<IPtyProcess> make_pty_process() { return std::make_unique<PosixPty>(); }
-}
+} // namespace shellstead
 #endif

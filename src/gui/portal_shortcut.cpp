@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QUuid>
 #include <algorithm>
+#include <ranges>
 
 namespace {
 const QString service = QStringLiteral("org.freedesktop.portal.Desktop");
@@ -17,7 +18,7 @@ const QString shortcutId = QStringLiteral("toggle-quick");
 QString token() { return QStringLiteral("shellstead_") + QUuid::createUuid().toString(QUuid::Id128); }
 QString senderPath(const QDBusConnection& bus) { return bus.baseService().mid(1).replace('.', '_'); }
 bool containsShortcut(const PortalBindings& bindings) {
-    return std::any_of(bindings.begin(), bindings.end(), [](const auto& binding) { return binding.id == shortcutId; });
+    return std::ranges::find(bindings, shortcutId, &PortalBinding::id) != bindings.end();
 }
 }
 
@@ -30,6 +31,7 @@ const QDBusArgument& operator>>(const QDBusArgument& argument, PortalBinding& bi
 
 PortalShortcut::PortalShortcut(QObject* parent, int timeoutMs)
     : QObject(parent), connectionName_(token()),
+      busGuard_(connectionName_),
       bus_(QDBusConnection::connectToBus(QDBusConnection::SessionBus, connectionName_)),
       service_(service, bus_, QDBusServiceWatcher::WatchForOwnerChange) {
     qDBusRegisterMetaType<PortalBinding>(); qDBusRegisterMetaType<PortalBindings>();
@@ -60,7 +62,6 @@ PortalShortcut::~PortalShortcut() {
     bus_.disconnect(service, desktop, shortcuts, QStringLiteral("ShortcutsChanged"), this,
         SLOT(shortcutsChanged(QDBusObjectPath,PortalBindings)));
     clear(true);
-    QDBusConnection::disconnectFromBus(connectionName_);
 }
 void PortalShortcut::start() {
     if (started_) return;
@@ -78,9 +79,12 @@ void PortalShortcut::registerHost() {
     auto message = QDBusMessage::createMethodCall(service, desktop,
         QStringLiteral("org.freedesktop.host.portal.Registry"), QStringLiteral("Register"));
     message.setArguments({QStringLiteral("io.github.vladush.Shellstead"), QVariantMap{}});
-    auto* watcher = new QDBusPendingCallWatcher(bus_.asyncCall(message), this); // NOLINT(cppcoreguidelines-owning-memory)
+    registerWatcher_ = UniqueWatcher(
+        std::make_unique<QDBusPendingCallWatcher>(bus_.asyncCall(message), this).release());
+    auto* watcher = registerWatcher_.get();
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, generation] {
-        const QDBusPendingReply<> reply = *watcher; watcher->deleteLater();
+        const QDBusPendingReply<> reply = *watcher;
+        if (watcher == registerWatcher_.get()) registerWatcher_.reset();
         if (generation != generation_) return;
         // Older portals predate Registry. Other errors must not be masked.
         if (reply.isError() && reply.error().type() != QDBusError::UnknownMethod
@@ -113,9 +117,12 @@ void PortalShortcut::request(const QString& method, QVariantList arguments, QVar
     arguments.append(options);
     auto message = QDBusMessage::createMethodCall(service, desktop, shortcuts, method);
     message.setArguments(arguments);
-    auto* watcher = new QDBusPendingCallWatcher(bus_.asyncCall(message), this); // NOLINT(cppcoreguidelines-owning-memory)
+    requestWatcher_ = UniqueWatcher(
+        std::make_unique<QDBusPendingCallWatcher>(bus_.asyncCall(message), this).release());
+    auto* watcher = requestWatcher_.get();
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, serial, generation] {
-        const QDBusPendingReply<QDBusObjectPath> reply = *watcher; watcher->deleteLater();
+        const QDBusPendingReply<QDBusObjectPath> reply = *watcher;
+        if (watcher == requestWatcher_.get()) requestWatcher_.reset();
         if (generation != generation_ || serial != requestSerial_ || requestPath_.isEmpty()) return;
         if (reply.isError()) { fail(reply.error().message()); return; }
         if (reply.value().path() != requestPath_) {

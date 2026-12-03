@@ -1,30 +1,43 @@
 #include "shellstead/ipc.hpp"
 #include "shellstead/pty_session.hpp"
+#include "shellstead/signal_flag.hpp"
 #include <CLI/CLI.hpp>
 #include <algorithm>
-#include <charconv>
-#include <csignal>
+#include <array>
+#include <cctype>
 #include <filesystem>
 #include <iostream>
-#include <regex>
-#include <sstream>
+#include <ranges>
+#include <string_view>
 
 namespace {
-volatile std::sig_atomic_t interrupted = 0; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-void signal_handler(int) { interrupted = 1; }
 using shellstead::Json;
+
 std::uint64_t sequence(std::string_view text) {
     std::uint64_t value = 0;
     if (!shellstead::parse_uint(text, value)) throw std::runtime_error("invalid event cursor");
     return value;
 }
-bool valid_uuid(const std::string& s) {
-    static const std::regex pattern("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
-    return std::regex_match(s, pattern);
+
+constexpr bool valid_uuid(std::string_view s) noexcept {
+    if (s.size() != 36) return false;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (s[i] != '-') return false;
+            continue;
+        }
+        const auto ch = static_cast<unsigned char>(s[i]);
+        const bool is_hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+        if (!is_hex) return false;
+    }
+    return true;
 }
-const std::set<std::string> event_kinds = {"status", "notify", "session.created", "session.closed", "session.selected",
+
+constexpr std::array<std::string_view, 13> event_kinds{
+    "status", "notify", "session.created", "session.closed", "session.selected",
     "tree.changed", "pane.split", "pane.scratch", "pane.focused", "remote.opened", "remote.closed", "app.launched", "message"};
-}
+} // namespace
+
 int main(int argc, char** argv) {
     CLI::App app{"shellstead Milestone 1: one real headless PTY session"};
     argv = app.ensure_utf8(argv);
@@ -32,10 +45,13 @@ int main(int argc, char** argv) {
     int tcp_port = -1, cols = 80, rows = 24;
     bool tcp_only = false;
     std::vector<std::string> program;
-    app.add_option("--socket", socket); app.add_option("--tcp-port", tcp_port)->check(CLI::Range(0, 65535));
-    app.add_option("--token-file", token_file); app.add_option("--cwd", cwd);
+    app.add_option("--socket", socket);
+    app.add_option("--tcp-port", tcp_port)->check(CLI::Range(0, 65535));
+    app.add_option("--token-file", token_file);
+    app.add_option("--cwd", cwd);
     app.add_flag("--tcp-only", tcp_only, "Explicit authenticated TCP-only mode; AF_UNIX is normally enabled");
-    app.add_option("--name", name); app.add_option("--cols", cols)->check(CLI::Range(1, 32767));
+    app.add_option("--name", name);
+    app.add_option("--cols", cols)->check(CLI::Range(1, 32767));
     app.add_option("--rows", rows)->check(CLI::Range(1, 32767));
     app.add_option("program", program)->expected(-1);
     CLI11_PARSE(app, argc, argv);
@@ -46,9 +62,11 @@ int main(int argc, char** argv) {
         cwd = shellstead::fs_string(std::filesystem::absolute(shellstead::fs_path(cwd)));
         if (program.empty()) {
 #ifdef _WIN32
-            auto shell = shellstead::environment_value("COMSPEC"); program = {shell.empty() ? "cmd.exe" : shell};
+            auto shell = shellstead::environment_value("COMSPEC");
+            program = {shell.empty() ? "cmd.exe" : shell};
 #else
-            auto shell = shellstead::environment_value("SHELL"); program = {shell.empty() ? "/bin/sh" : shell, "-i"};
+            auto shell = shellstead::environment_value("SHELL");
+            program = {shell.empty() ? "/bin/sh" : shell, "-i"};
 #endif
         }
         const auto sid = shellstead::uuid(), wid = shellstead::uuid(), workspace = shellstead::uuid(), pane = shellstead::uuid();
@@ -65,7 +83,7 @@ int main(int argc, char** argv) {
         if (tcp_port >= 0) server_options.tcp_port = static_cast<std::uint16_t>(tcp_port);
         shellstead::ControlServer server(server_options, [&](const Json& request) -> Json {
             if (!started) return shellstead::failure("session is starting");
-            const auto cmd = request.at("cmd").get<std::string>();
+            const auto& cmd = request.at("cmd").get_ref<const std::string&>();
             const auto args = request.value("args", Json::object());
             if (!args.is_object()) return shellstead::failure("invalid request: args must be an object");
             if (cmd == "shellstead.shutdown") { quit = true; return shellstead::success(); }
@@ -75,25 +93,26 @@ int main(int argc, char** argv) {
                 if (args.contains("run")) {
                     auto run = args.at("run").get<std::string>();
                     if (!valid_uuid(run)) return shellstead::failure("invalid event run id");
-                    std::transform(run.begin(), run.end(), run.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-                    cursor = std::pair(run, sequence(args.at("after").get<std::string>()));
+                    std::ranges::transform(run, run.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                    cursor = std::pair(std::move(run), sequence(args.at("after").get_ref<const std::string&>()));
                 }
-                std::set<std::string> kinds;
+                std::set<std::string, std::less<>> kinds;
                 for (const auto& field : args.value("kinds", std::vector<std::string>{})) {
-                    for (std::size_t begin = 0;;) {
-                        auto end = field.find(',', begin); if (end == std::string::npos) end = field.size();
-                        auto kind = field.substr(begin, end - begin);
-                        auto first = kind.find_first_not_of(" \t\n\r"), last = kind.find_last_not_of(" \t\n\r");
-                        kind = first == std::string::npos ? "" : kind.substr(first, last - first + 1);
-                        if (!event_kinds.contains(kind)) return shellstead::failure("invalid event kind: " + kind);
-                        kinds.insert(kind);
-                        if (end == field.size()) break;
-                        begin = end + 1;
+                    for (const auto part : std::views::split(std::string_view(field), ',')) {
+                        std::string_view kind(part);
+                        const auto first = kind.find_first_not_of(" \t\n\r");
+                        if (first == std::string_view::npos) kind = {};
+                        else {
+                            const auto last = kind.find_last_not_of(" \t\n\r");
+                            kind = kind.substr(first, last - first + 1);
+                        }
+                        if (!std::ranges::contains(event_kinds, kind)) return shellstead::failure("invalid event kind: " + std::string(kind));
+                        kinds.emplace(kind);
                     }
                 }
                 return events.read(cursor, kinds, args.value("limit", 100));
             }
-            auto window = args.value("window", std::string("active"));
+            const auto window = args.value("window", std::string("active"));
             if (window != "active" && (window.empty() || !wid.starts_with(window))) return shellstead::failure("window not found");
             if (cmd == "tree") {
                 std::scoped_lock lock(state_mutex);
@@ -101,14 +120,16 @@ int main(int argc, char** argv) {
                     {"overlay", false}, {"scratch", false}, {"flagged", false}, {"status", status},
                     {"surfaces", Json::array({{{"id", sid + ":left"}, {"kind", "primary"}, {"active", true}, {"visible", true}, {"paneID", pane}}})}};
                 return shellstead::success({{"tree", {{"workspaces", Json::array({{{"id", workspace}, {"name", "default"},
-                    {"active", true}, {"sessions", Json::array({node})}}})}}}});
+                    {"active", true}, {"sessions", Json::array({std::move(node)})}}})}}}});
             }
-            if (cmd != "session.type" && cmd != "session.text" && cmd != "session.status" && cmd != "shellstead.resize")
+            if (cmd != "session.type" && cmd != "session.text" && cmd != "session.status" && cmd != "shellstead.resize") {
                 return shellstead::failure("unsupported command in milestone 1: " + cmd);
+            }
             auto target = request.value("target", std::string("active"));
-            auto target_pane = std::string("left");
-            if (auto sep = target.find(':'); sep != std::string::npos) {
-                target_pane = target.substr(sep + 1); target.resize(sep);
+            std::string target_pane = "left";
+            if (const auto sep = target.find(':'); sep != std::string::npos) {
+                target_pane = target.substr(sep + 1);
+                target.resize(sep);
             }
             if (target != "active" && (target.empty() || !sid.starts_with(target))) return shellstead::failure("session not found");
             auto requested_pane = args.value("pane", target_pane);
@@ -116,20 +137,21 @@ int main(int argc, char** argv) {
                 if (args["paneID"] == pane) requested_pane = "left";
                 else if (!args.contains("pane") && cmd != "session.status") return shellstead::failure("pane not found");
             }
-            if (requested_pane != "left" && requested_pane != "primary" && requested_pane != "top")
+            if (requested_pane != "left" && requested_pane != "primary" && requested_pane != "top") {
                 return shellstead::failure("only the primary pane exists in milestone 1");
+            }
             if (cmd == "session.type") {
                 if (!args.contains("text")) return shellstead::failure("session.type requires text");
                 auto text = args.at("text").get<std::string>();
-                if (text.find('\0') != std::string::npos) return shellstead::failure("text must not contain NUL");
+                if (shellstead::contains_nul(text)) return shellstead::failure("text must not contain NUL");
                 // shellstead types real Return presses: LF becomes CR, not a bracketed paste.
-                std::replace(text.begin(), text.end(), '\n', '\r');
+                std::ranges::replace(text, '\n', '\r');
                 if (exited || !session.write_input(text)) return shellstead::failure("session unavailable or input queue full");
                 return shellstead::success({{"id", sid}, {"pane", "left"}});
             }
             if (cmd == "session.text") {
-                bool all = args.value("all", false);
-                int lines = args.value("lines", 0);
+                const bool all = args.value("all", false);
+                const int lines = args.value("lines", 0);
                 if (all && args.contains("lines")) return shellstead::failure("use either --all or --lines, not both");
                 if (args.contains("lines") && lines <= 0) return shellstead::failure("--lines must be greater than 0");
                 auto text = session.dump_text(all || lines > 0);
@@ -143,20 +165,23 @@ int main(int argc, char** argv) {
                     }
                     if (position != std::string::npos && position > 0) text.erase(0, position + 1);
                 }
-                return shellstead::success({{"id", sid}, {"pane", "left"}, {"text", text}});
+                return shellstead::success({{"id", sid}, {"pane", "left"}, {"text", std::move(text)}});
             }
             if (cmd == "session.status") {
-                const auto value = args.at("status").get<std::string>();
-                if (value != "idle" && value != "active" && value != "blocked" && value != "completed")
+                const auto& value = args.at("status").get_ref<const std::string&>();
+                if (value != "idle" && value != "active" && value != "blocked" && value != "completed") {
                     return shellstead::failure("invalid agent status");
+                }
                 // UI-only status decoration is not silently claimed as implemented.
-                for (auto key : {"blink", "autoReset", "sound", "color", "shape"})
+                for (const auto* key : {"blink", "autoReset", "sound", "color", "shape"}) {
                     if (args.contains(key)) return shellstead::failure(std::string(key) + " requires the GUI milestone");
-                std::scoped_lock lock(state_mutex); status = value;
+                }
+                std::scoped_lock lock(state_mutex);
+                status = value;
                 events.publish("status", sid, {{"name", name}, {"status", status}, {"pane", "left"}});
                 return shellstead::success({{"id", sid}});
             }
-            auto width = args.at("cols").get<int>(), height = args.at("rows").get<int>();
+            const auto width = args.at("cols").get<int>(), height = args.at("rows").get<int>();
             if (width < 1 || width > 32767 || height < 1 || height > 32767) return shellstead::failure("invalid terminal size");
             std::scoped_lock lock(state_mutex);
             session.resize(static_cast<std::uint16_t>(width), static_cast<std::uint16_t>(height));
@@ -174,14 +199,27 @@ int main(int argc, char** argv) {
         if (tcp_only) {
             options.environment["SHELLSTEAD_SOCKET"] = "tcp://127.0.0.1:" + std::to_string(server.tcp_port());
         }
-        events.publish("app.launched", ""); events.publish("session.created", sid, {{"name", name}});
-        session.spawn(options, [&](int code) { exit_code = code; exited = true; events.publish("session.closed", sid, {{"name", name}}); });
+        events.publish("app.launched", "");
+        events.publish("session.created", sid, {{"name", name}});
+        session.spawn(options, [&](int code) {
+            exit_code = code;
+            exited = true;
+            events.publish("session.closed", sid, {{"name", name}});
+        });
         started = true;
-        std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
-        Json ready = {{"ready", true}, {"socket", options.environment["SHELLSTEAD_SOCKET"]}, {"session", sid}, {"paneID", pane}, {"window", wid}, {"workspace", workspace}};
+        shellstead::install_termination_handlers();
+        Json ready = {{"ready", true}, {"socket", options.environment["SHELLSTEAD_SOCKET"]},
+            {"session", sid}, {"paneID", pane}, {"window", wid}, {"workspace", workspace}};
         if (tcp_port >= 0) ready["tcp_port"] = server.tcp_port();
         std::cout << ready.dump() << '\n' << std::flush;
-        while (!quit && !interrupted) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        server.stop(); session.stop(); return 0;
-    } catch (const std::exception& error) { std::cerr << "shellstead-headless: " << error.what() << '\n'; return 1; }
+        while (!quit && !shellstead::termination_requested()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        server.stop();
+        session.stop();
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "shellstead-headless: " << error.what() << '\n';
+        return 1;
+    }
 }

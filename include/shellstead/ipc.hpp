@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <stop_token>
+#include <string_view>
 
 namespace shellstead {
 // A deferred response keeps this one request/connection open. cancel is invoked
@@ -45,5 +46,5 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 // A tcp://127.0.0.1:PORT endpoint is a loopback TCP transport for platforms without AF_UNIX.
-std::string rpc(const std::string& endpoint, const Json& request, int timeout_seconds = 5, std::stop_token cancel = {});
+[[nodiscard]] std::string rpc(std::string_view endpoint, const Json& request, int timeout_seconds = 5, std::stop_token cancel = {});
 }

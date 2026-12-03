@@ -1,4 +1,5 @@
 #include "shellstead/layout.hpp"
+#include "test_support.hpp"
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -8,9 +9,8 @@
 
 namespace {
 using shellstead::Json;
-void require(bool condition, const std::string& message) {
-    if (!condition) throw std::runtime_error(message);
-}
+using shellstead::test::require;
+using shellstead::test::TemporaryDirectory;
 template<class Operation> void rejects(Operation operation, const std::string& diagnostic) {
     try { operation(); }
     catch (const std::runtime_error& error) {
@@ -20,16 +20,6 @@ template<class Operation> void rejects(Operation operation, const std::string& d
     }
     throw std::runtime_error("expected rejection: " + diagnostic);
 }
-struct TemporaryDirectory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("shellstead-layout-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    TemporaryDirectory() { require(std::filesystem::create_directory(path), "create fixture directory"); }
-    ~TemporaryDirectory() { std::error_code ec; std::filesystem::remove_all(path, ec); }
-    TemporaryDirectory(const TemporaryDirectory&) = delete;
-    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
-    TemporaryDirectory(TemporaryDirectory&&) = delete;
-    TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
-};
 Json& sessions(Json& layout) { return layout["windows"][0]["workspaces"][0]["sessions"]; }
 Json sample(const std::filesystem::path& cwd) {
     return {{"version", 1}, {"restoreMode", "layout"}, {"windows", Json::array({

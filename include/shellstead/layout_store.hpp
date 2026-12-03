@@ -36,7 +36,7 @@ public:
     // Wait for the latest queued operation; retry a previously failed attempt
     // immediately. This method returns a future and never waits under a caller's
     // model lock. Its result is a normal protocol success/failure envelope.
-    std::shared_future<Json> flush();
+    [[nodiscard]] std::shared_future<Json> flush();
     [[nodiscard]] Json status() const;
 
     // Stop accepting changes, interrupt backoff, and attempt remaining queued

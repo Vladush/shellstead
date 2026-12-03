@@ -17,8 +17,8 @@ public:
     PaneOperations& operator=(PaneOperations&&) = delete;
     // Throws before admission if full/stopping. Disconnect may skip queued reads;
     // accepted mutations continue even if the requesting connection disappears.
-    ControlReply submit(std::vector<std::string> keys, std::function<Json()> work,
-                        bool cancel_on_disconnect = true);
+    [[nodiscard]] ControlReply submit(std::vector<std::string> keys, std::function<Json()> work,
+                                      bool cancel_on_disconnect = true);
     void shutdown() noexcept; // cancel queued tasks, finish active tasks, join
     [[nodiscard]] Json status() const;
 private:

@@ -26,11 +26,15 @@ set(_shellstead_jthread_probe [[
 #include <thread>
 int main() {
     std::mutex m;
-    std::condition_variable_any cv;
+    std::condition_variable cv;
     std::stop_source src;
     std::jthread t([&](std::stop_token st) {
+        const std::stop_callback cb(st, [&] {
+            std::scoped_lock lock(m);
+            cv.notify_all();
+        });
         std::unique_lock lock(m);
-        cv.wait(lock, st, [&] { return st.stop_requested(); });
+        cv.wait(lock, [&] { return st.stop_requested(); });
     });
     t.request_stop();
     src.request_stop();
@@ -170,7 +174,7 @@ if(SHELLSTEAD_BUILD_GUI)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Quick QuickControls2 ShaderTools)
     add_library(shellstead_hotkey STATIC src/gui/hotkey.cpp src/gui/hotkey.hpp)
     set_target_properties(shellstead_hotkey PROPERTIES AUTOMOC ON)
-    target_include_directories(shellstead_hotkey PUBLIC src/gui)
+    target_include_directories(shellstead_hotkey PUBLIC src/gui PRIVATE include)
     target_link_libraries(shellstead_hotkey PUBLIC Qt6::Core Qt6::Gui)
     shellstead_configure_target(shellstead_hotkey)
     qt_add_executable(shellstead src/gui/main.cpp src/gui/bridge.cpp src/gui/bridge.hpp src/gui/window_activation.hpp

@@ -20,16 +20,11 @@ public:
     };
 
     explicit TerminalItem(QQuickItem* parent = nullptr);
-    ~TerminalItem() override;
-    TerminalItem(const TerminalItem&) = delete;
-    TerminalItem& operator=(const TerminalItem&) = delete;
-    TerminalItem(TerminalItem&&) = delete;
-    TerminalItem& operator=(TerminalItem&&) = delete;
     [[nodiscard]] int fontSize() const { return fontSize_; }
     void setFontSize(int size);
-    [[nodiscard]] Bridge* bridge() const { return bridge_; }
+    [[nodiscard]] Bridge* bridge() const { return lease_.bridge(); }
     void setBridge(Bridge*);
-    [[nodiscard]] QString paneId() const { return paneId_; }
+    [[nodiscard]] QString paneId() const { return lease_.paneId(); }
     void setPaneId(const QString&);
     [[nodiscard]] bool viewOnly() const { return viewOnly_; }
     void setViewOnly(bool value) { viewOnly_ = value; emit viewOnlyChanged(); }
@@ -69,12 +64,27 @@ protected:
     void wheelEvent(QWheelEvent*) override;
 private:
     void receive(const QString&, const QVariantMap&);
-    void send(const QString&);
-    void sendKey(QKeyEvent*, int action);
+    void send(const QString&) const;
+    void sendKey(QKeyEvent*, int action) const;
     QSet<int> pressed_;
     void scheduleResize();
-    QPointer<Bridge> bridge_;
-    QString paneId_;
+    class SurfaceLease {
+    public:
+        SurfaceLease() = default;
+        ~SurfaceLease() { reset(); }
+        SurfaceLease(const SurfaceLease&) = delete;
+        SurfaceLease& operator=(const SurfaceLease&) = delete;
+        SurfaceLease(SurfaceLease&&) = delete;
+        SurfaceLease& operator=(SurfaceLease&&) = delete;
+        void bind(Bridge* bridge, QString paneId);
+        void reset();
+        [[nodiscard]] Bridge* bridge() const noexcept { return bridge_; }
+        [[nodiscard]] const QString& paneId() const noexcept { return paneId_; }
+    private:
+        QPointer<Bridge> bridge_;
+        QString paneId_;
+    };
+    SurfaceLease lease_;
     QVariantMap frame_;
     QSize cellSize_{9, 19}, lastSize_;
     int fontSize_ = 14;

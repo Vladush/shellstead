@@ -11,7 +11,9 @@ using Clock = std::chrono::steady_clock;
 struct SyntheticProcess final : IPtyProcess {
     Output output;
     void spawn(const SpawnOptions&, Output callback, Exit) override { output = std::move(callback); }
-    bool write(std::string_view) override { return true; }
+    [[nodiscard]] PtyWriteResult write(std::string_view data) override {
+        return {PtyWriteStatus::Ok, data.size()};
+    }
     void resize(std::uint16_t, std::uint16_t) override {}
     void cancel_io() noexcept override {}
     void stop() noexcept override {}
@@ -20,7 +22,7 @@ double milliseconds(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 Json distribution(std::vector<double> values) {
-    std::sort(values.begin(), values.end());
+    std::ranges::sort(values);
     return {{"median_ms", (values[49] + values[50]) / 2}, {"p95_ms", values[94]}, {"max_ms", values.back()}};
 }
 Json scenario(std::uint16_t cols, std::uint16_t rows, PtySession::FrameFormat format,

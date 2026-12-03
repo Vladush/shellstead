@@ -1,14 +1,12 @@
 #include "glyph_atlas.hpp"
+#include "test_support.hpp"
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QHash>
 #include <iostream>
-#include <stdexcept>
 
 namespace {
-void require(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
-}
+using shellstead::test::require;
 
 void capacity_and_reserved_slots() {
     GlyphAtlas atlas;

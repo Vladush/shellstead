@@ -1,5 +1,6 @@
 #pragma once
 #include "shellstead/protocol.hpp"
+#include "shellstead/raii.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -41,7 +42,7 @@ protected:
 public:
     virtual void spawn(const SpawnOptions&, Output, Exit) = 0;
     // Called only by the session's dedicated input writer; bounded/cancellable.
-    virtual PtyWriteResult write(std::string_view) = 0;
+    [[nodiscard]] virtual PtyWriteResult write(std::string_view) = 0;
     virtual void resize(std::uint16_t, std::uint16_t) = 0;
     // Wake blocked input without closing handles or stopping the output reader.
     // The session joins its writer before calling stop() to release resources.
@@ -76,9 +77,9 @@ public:
     PtySession(PtySession&&) = delete;
     PtySession& operator=(PtySession&&) = delete;
     void spawn(const SpawnOptions&, IPtyProcess::Exit on_exit = {});
-    bool write_input(std::string_view);
-    bool key_input(const Json&);
-    bool paste_input(std::string);
+    [[nodiscard]] bool write_input(std::string_view);
+    [[nodiscard]] bool key_input(const Json&);
+    [[nodiscard]] bool paste_input(std::string_view);
     [[nodiscard]] std::string dump_text(bool all = false) const;
     [[nodiscard]] Json frame(std::uint64_t since = 0, FrameFormat format = FrameFormat::Cells);
     void scroll(int rows);
@@ -91,8 +92,8 @@ private:
     // stop/resize may depend on the output reader continuing to drain.
     std::mutex lifecycle_mutex_;
     bool spawned_ = false;
-    GhosttyTerminal vt_ = nullptr;
-    GhosttyRenderState render_ = nullptr;
+    UniqueCHandle<GhosttyTerminal, ghostty_terminal_free> vt_;
+    UniqueCHandle<GhosttyRenderState, ghostty_render_state_free> render_;
     std::uint64_t revision_ = 1, captured_ = 0, resized_ = 1;
     std::uint32_t default_fg_ = 0xE4E9F2U, default_bg_ = 0x10151EU;
     std::vector<FrameRow> render_rows_;

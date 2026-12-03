@@ -8,6 +8,10 @@
 #include <QTimer>
 #include <QVariantMap>
 #include <cstdint>
+#include <memory>
+#include <utility>
+
+class QDBusPendingCallWatcher;
 
 struct PortalBinding {
     QString id;
@@ -52,10 +56,29 @@ private:
     void fail(const QString& reason);
     void setRegistered(bool value);
     void close(const QString& path, const QString& interface);
+    struct BusConnectionGuard {
+        QString name;
+        explicit BusConnectionGuard(QString connectionName) noexcept : name(std::move(connectionName)) {}
+        ~BusConnectionGuard() { QDBusConnection::disconnectFromBus(name); }
+        BusConnectionGuard(const BusConnectionGuard&) = delete;
+        BusConnectionGuard& operator=(const BusConnectionGuard&) = delete;
+        BusConnectionGuard(BusConnectionGuard&&) = delete;
+        BusConnectionGuard& operator=(BusConnectionGuard&&) = delete;
+    };
+    struct DeleteLater {
+        void operator()(QObject* object) const noexcept {
+            if (object) object->deleteLater();
+        }
+    };
+    using UniqueWatcher = std::unique_ptr<QDBusPendingCallWatcher, DeleteLater>;
+
     QString connectionName_;
+    BusConnectionGuard busGuard_;
     QDBusConnection bus_;
     QDBusServiceWatcher service_;
     QTimer timeout_;
+    UniqueWatcher registerWatcher_;
+    UniqueWatcher requestWatcher_;
     QString requestPath_, sessionPath_;
     Phase phase_ = Phase::Idle;
     quint64 generation_ = 0, requestSerial_ = 0;

@@ -1,6 +1,7 @@
 // Runs against a real, isolated session bus and an adversarial fake portal.
 #include "portal_shortcut.hpp"
 #include "hotkey.hpp"
+#include "test_support.hpp"
 #include <QDBusMetaType>
 #include <QDBusVirtualObject>
 #include <QFile>
@@ -13,10 +14,10 @@
 #include <span>
 
 namespace {
+using shellstead::test::require;
 const QString service = QStringLiteral("org.freedesktop.portal.Desktop");
 const QString desktop = QStringLiteral("/org/freedesktop/portal/desktop");
 const QString shortcuts = QStringLiteral("org.freedesktop.portal.GlobalShortcuts");
-void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
 template<class Predicate> void wait(Predicate predicate, const char* message) {
     require(QTest::qWaitFor(predicate, 4000), message);
 }

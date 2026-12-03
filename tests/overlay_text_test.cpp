@@ -1,5 +1,6 @@
 #include "shellstead/overlay_text.hpp"
 #include "shellstead/protocol.hpp"
+#include "test_support.hpp"
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -11,10 +12,9 @@
 
 namespace {
 using shellstead::overlay_text_limit;
+using shellstead::test::require;
+using shellstead::test::TemporaryDirectory;
 const std::string replacement = "\xef\xbf\xbd";
-void require(bool condition, const std::string& message) {
-    if (!condition) throw std::runtime_error(message);
-}
 template<class Operation> void rejects(Operation operation, const std::string& diagnostic) {
     try { operation(); }
     catch (const std::runtime_error& error) {
@@ -24,16 +24,6 @@ template<class Operation> void rejects(Operation operation, const std::string& d
     }
     throw std::runtime_error("expected rejection: " + diagnostic);
 }
-struct TemporaryDirectory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("shellstead-overlay-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    TemporaryDirectory() { require(std::filesystem::create_directory(path), "create fixture directory"); }
-    ~TemporaryDirectory() { std::error_code ec; std::filesystem::remove_all(path, ec); }
-    TemporaryDirectory(const TemporaryDirectory&) = delete;
-    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
-    TemporaryDirectory(TemporaryDirectory&&) = delete;
-    TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
-};
 void write(const std::filesystem::path& path, const std::string& bytes) {
     std::ofstream output(path, std::ios::binary | std::ios::trunc); output << bytes;
     require(bool(output), "write overlay fixture");

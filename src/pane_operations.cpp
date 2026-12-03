@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <ranges>
 #include <thread>
 
 namespace shellstead {
@@ -31,7 +32,7 @@ struct PaneOperations::Impl {
         auto blocked = active_keys;
         for (auto it = pending.begin(); it != pending.end(); ++it) {
             if (stopping || it->cancelled->load()) return it;
-            if (std::none_of(it->keys.begin(), it->keys.end(), [&](const auto& key) { return blocked.contains(key); })) return it;
+            if (std::ranges::none_of(it->keys, [&](const auto& key) { return blocked.contains(key); })) return it;
             // An older multi-pane operation reserves its position on every key,
             // including those not currently active, so newer mutations cannot pass it.
             blocked.insert(it->keys.begin(), it->keys.end());
