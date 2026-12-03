@@ -2409,6 +2409,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 s->split_visible = visible;
                 s->axis = *axis;
                 s->split_focused = visible;
+                if (visible) s->scratch_visible = false;
                 events.publish("pane.split", s->id, {{"shown", visible}});
                 const auto focused = pane(s, Json::object());
                 events.publish("pane.focused", s->id, {{"pane", focused->role}, {"paneID", focused->id}});
@@ -2435,6 +2436,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     dest_s->split_visible = true;
                     dest_s->axis = axis_val;
                     dest_s->split_focused = true;
+                    dest_s->scratch_visible = false;
                     events.publish("pane.split", dest_s->id, {{"shown", true}});
                     const auto focused = pane(dest_s, Json::object());
                     events.publish("pane.focused", dest_s->id, {{"pane", focused->role}, {"paneID", focused->id}});

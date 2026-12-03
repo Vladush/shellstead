@@ -5,6 +5,7 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import statistics
 import sys
@@ -17,7 +18,30 @@ ROOT = Path(__file__).resolve().parent.parent
 COMMANDS = json.loads((ROOT/'protocol/commands.json').read_text())['commands']
 
 
+def validate_qml_commands():
+    command_re = re.compile(r'controller\.command\(\s*"([^"]+)"\s*,\s*\{([^}]*)\}')
+    arg_re = re.compile(r'(?:^|,)\s*(\w+)\s*:\s*([^,}]+)')
+    literal_re = re.compile(r'^"([^"]*)"$')
+    for qml in sorted((ROOT / 'src/gui/qml').glob('*.qml')):
+        for line_no, line in enumerate(qml.read_text(encoding='utf-8').splitlines(), 1):
+            for match in command_re.finditer(line):
+                cmd, body = match.group(1), match.group(2)
+                assert cmd in COMMANDS, f'{qml}:{line_no}: unknown QML command {cmd!r}'
+                args_schema = COMMANDS[cmd].get('args', {})
+                for arg_match in arg_re.finditer(body):
+                    key, raw_value = arg_match.group(1), arg_match.group(2).strip()
+                    assert key in args_schema, f'{qml}:{line_no}: unknown arg {key!r} for {cmd!r}'
+                    value_match = literal_re.match(raw_value)
+                    if value_match and 'enum' in args_schema[key]:
+                        value = value_match.group(1)
+                        allowed = args_schema[key]['enum']
+                        assert value in allowed, (
+                            f'{qml}:{line_no}: invalid {cmd} {key}={value!r}; expected one of {allowed}'
+                        )
+
+
 def run(opts):
+    validate_qml_commands()
     covered = set()
     with tempfile.TemporaryDirectory(prefix='shellstead-conformance-') as directory:
         host = Host(opts.daemon, opts.cli, directory, opts.tcp_only)
@@ -56,6 +80,10 @@ def run(opts):
             right = host.sessions()[0]['surfaces'][1]['paneID']
             call('session.focus',{'paneID':right},sid)
             call('session.resize',{'splitRatio':.4},sid)
+            call('session.scratch',{'mode':'show'},sid)
+            assert host.sessions()[0]['scratch'] is True
+            call('session.split',{'mode':'on','axis':'vertical'},sid)
+            assert host.sessions()[0]['split'] is True and host.sessions()[0]['scratch'] is False
             call('session.scratch',{'mode':'show'},sid)
             call('session.go',{'pane':'left'},sid)
             call('session.type',{'text':'echo probe_ok\r\n' if os.name=='nt' else 'printf "probe_%s\\n" "ok"\n','pane':'left'},sid)
@@ -170,6 +198,10 @@ def run(opts):
             call('session.status',{'pane':'right','status':'blocked'},sid)
             call('session.split.close',{},sid)
             assert next(item for item in host.rpc('session.list')['sessions'] if item['id']==sid)['status']=='idle'
+            call('session.scratch',{'mode':'show'},sid)
+            call('session.split',{'mode':'on','axis':'vertical'},sid)
+            assert host.sessions()[0]['split'] is True and host.sessions()[0]['scratch'] is False
+            call('session.split.close',{},sid)
             call('shellstead.detach',{},viewer)
             call('window.close',{},window)
             events=call('events.read',{'run':anchor['run'],'after':str(anchor['next']),'limit':1000})['events']['items']

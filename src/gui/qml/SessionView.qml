@@ -393,12 +393,17 @@ Item {
         MenuItem {
             text: "Split Right"
             enabled: !root.viewOnly && !!root.safeSession.id
-            onTriggered: controller.command("session.split", {mode: "open", axis: "vertical"}, root.safeSession.id)
+            onTriggered: controller.command("session.split", {mode: "on", axis: "vertical"}, root.safeSession.id)
         }
         MenuItem {
             text: "Split Down"
             enabled: !root.viewOnly && !!root.safeSession.id
-            onTriggered: controller.command("session.split", {mode: "open", axis: "horizontal"}, root.safeSession.id)
+            onTriggered: controller.command("session.split", {mode: "on", axis: "horizontal"}, root.safeSession.id)
+        }
+        MenuItem {
+            text: "Close Split"
+            enabled: !root.viewOnly && !!root.safeSession.id && !!root.safeSession.split
+            onTriggered: controller.command("session.split.close", {}, root.safeSession.id)
         }
         MenuItem {
             text: "Toggle Scratch"
