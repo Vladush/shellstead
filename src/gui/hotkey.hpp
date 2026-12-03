@@ -20,12 +20,12 @@ public:
 signals:
     void unavailable(const QString& reason);
 private:
+    struct PlatformState;
     void tryRegister();
     void registerNative();
     std::function<void(const QString&)> action_;
     std::unique_ptr<QLockFile> ownership_;
     QTimer ownershipTimer_;
     bool registered_ = false;
-    void* platform_ = nullptr;
-    void* handler_ = nullptr;
+    std::unique_ptr<PlatformState> platform_;
 };

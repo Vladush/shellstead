@@ -4,6 +4,8 @@
 #include <QPainter>
 #include <QPointF>
 #include <QtGlobal>
+#include <algorithm>
+#include <ranges>
 
 namespace {
 constexpr qsizetype maxIncrementalDirtyRects = 64;
@@ -86,10 +88,13 @@ QRect GlyphAtlas::acquire(const QString& text, int flags, std::uint64_t frame, b
         return rect;
     }
 
-    for (auto rit = lru_.rbegin(); rit != lru_.rend(); ++rit) {
+    const auto reverseView = lru_ | std::views::reverse;
+    const auto rit = std::ranges::find_if(reverseView, [&](const QString& candidate) {
+        const auto victim = entries_.find(candidate);
+        return victim != entries_.end() && !victim->pinned && victim->lastUsedFrame < frame;
+    });
+    if (rit != reverseView.end()) {
         auto victim = entries_.find(*rit);
-        if (victim == entries_.end() || victim->pinned || victim->lastUsedFrame >= frame)
-            continue;
         const int slot = victim->slot;
         const QRect rect = victim->rect;
         const auto pos = victim->lruPos;

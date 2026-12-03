@@ -1,9 +1,14 @@
 #include "shellstead/ipc.hpp"
 #include "shellstead/protocol_schema.hpp"
 #include <CLI/CLI.hpp>
+#include <algorithm>
+#include <array>
+#include <cctype>
 #include <iostream>
 #include <optional>
-#include <cctype>
+#include <ranges>
+#include <span>
+#include <string_view>
 #ifdef _WIN32
 #include "windows_util.hpp"
 #else
@@ -12,9 +17,12 @@
 
 namespace {
 std::optional<int> generated_command_cli(int argc, char** argv) {
-    static const std::set<std::string> convenience = {"tree", "events", "events.read", "quick", "quick.type", "quick.text", "window.new", "workspace.new",
-        "session.new", "session.companion.new", "session.select", "session.rename", "session.close", "session.split", "session.split.close", "session.scratch", "session.focus", "session.resize",
-        "session.type", "session.text", "session.status", "session.overlay.open", "session.overlay.close", "pick.open", "pick.result", "pick.cancel", "ask.open", "ask.result", "ask.cancel"};
+    static constexpr std::array<std::string_view, 29> convenience{
+        "tree", "events", "events.read", "quick", "quick.type", "quick.text", "window.new", "workspace.new",
+        "session.new", "session.companion.new", "session.select", "session.rename", "session.close",
+        "session.split", "session.split.close", "session.scratch", "session.focus", "session.resize",
+        "session.type", "session.text", "session.status", "session.overlay.open", "session.overlay.close",
+        "pick.open", "pick.result", "pick.cancel", "ask.open", "ask.result", "ask.cancel"};
     const auto& registry = shellstead::command_registry().at("commands");
     const auto initial_args = std::span<char*>(argv, static_cast<std::size_t>(argc));
     std::string prefix, command;
@@ -22,112 +30,165 @@ std::optional<int> generated_command_cli(int argc, char** argv) {
     for (std::size_t i = 1; i < initial_args.size() && !std::string_view(initial_args[i]).starts_with('-'); ++i) {
         if (!prefix.empty()) prefix += '.';
         prefix += initial_args[i];
-        if (registry.contains(prefix)) { command = prefix; command_tokens = i; }
-        else for (auto it = registry.begin(); it != registry.end(); ++it)
-            for (const auto& alias : it.value().value("aliases", shellstead::Json::array()))
-                if (alias == prefix) { command = it.key(); command_tokens = i; }
+        if (registry.contains(prefix)) {
+            command = prefix;
+            command_tokens = i;
+        } else {
+            for (auto it = registry.begin(); it != registry.end(); ++it) {
+                const auto& aliases = shellstead::detail::array_or_empty(it.value(), "aliases");
+                if (std::ranges::any_of(aliases, [&](const shellstead::Json& alias) {
+                        return alias.is_string() && alias.get_ref<const std::string&>() == prefix;
+                    })) {
+                    command = it.key();
+                    command_tokens = i;
+                    break;
+                }
+            }
+        }
     }
-    if (command.empty() || convenience.contains(command) || (command == "shellstead.shutdown" && std::string_view(initial_args[1]) == "daemon")) return {};
-    CLI::App app{"Generated Shellstead protocol control"}; argv = app.ensure_utf8(argv);
+    if (command.empty() || std::ranges::contains(convenience, std::string_view(command)) ||
+        (command == "shellstead.shutdown" && std::string_view(initial_args[1]) == "daemon")) {
+        return {};
+    }
+    CLI::App app{"Generated Shellstead protocol control"};
+    argv = app.ensure_utf8(argv);
     const auto args = std::span<char*>(argv, static_cast<std::size_t>(argc));
-    auto leaf = &app;
+    auto* leaf = &app;
     for (std::size_t i = 1; i <= command_tokens && i < args.size() && !std::string_view(args[i]).starts_with('-'); ++i) {
         leaf = leaf->add_subcommand(args[i]);
     }
-    std::string socket, token_file, target = "active"; bool json = false;
-    leaf->description(registry.at(command).at("description").get<std::string>());
-    leaf->add_option("--socket", socket); leaf->add_option("--token-file", token_file); leaf->add_flag("--json", json);
+    std::string socket, token_file, target = "active";
+    bool json = false;
+    leaf->description(registry.at(command).at("description").get_ref<const std::string&>());
+    leaf->add_option("--socket", socket);
+    leaf->add_option("--token-file", token_file);
+    leaf->add_flag("--json", json);
     shellstead::Json arguments = shellstead::Json::object();
     const auto& spec = registry.at(command);
     if (spec.at("target").at("kind") != "none") leaf->add_option("--target", target);
-    auto option_name = [](const std::string& key) {
+    auto option_name = [](std::string_view key) {
         std::string result = "--";
         for (std::size_t i = 0; i < key.size(); ++i) {
             const auto ch = static_cast<unsigned char>(key[i]);
             if (std::isupper(ch) && i && (std::islower(static_cast<unsigned char>(key[i - 1])) ||
-                (i + 1 < key.size() && std::islower(static_cast<unsigned char>(key[i + 1]))))) result += '-';
+                (i + 1 < key.size() && std::islower(static_cast<unsigned char>(key[i + 1]))))) {
+                result += '-';
+            }
             result += static_cast<char>(std::tolower(ch));
         }
         return result;
     };
     for (auto it = spec.at("args").begin(); it != spec.at("args").end(); ++it) {
-        const auto& key = it.key(); const auto& definition = it.value();
+        const auto& key = it.key();
+        const auto& definition = it.value();
         CLI::Option* option = nullptr;
-        if (definition.value("type", shellstead::Json()) == "boolean")
+        if (definition.value("type", shellstead::Json()) == "boolean") {
             option = leaf->add_flag_function(option_name(key), [&, key](std::int64_t count) { arguments[key] = count > 0; });
-        else option = leaf->add_option_function<std::string>(option_name(key), [&, key, definition](const std::string& value) {
-            if (definition.value("type", shellstead::Json()) == "string") arguments[key] = value;
-            else arguments[key] = shellstead::Json::parse(value);
-        });
+        } else {
+            option = leaf->add_option_function<std::string>(option_name(key), [&, key, definition](const std::string& value) {
+                if (definition.value("type", shellstead::Json()) == "string") arguments[key] = value;
+                else arguments[key] = shellstead::parse_json_bounded(value);
+            });
+        }
         option->description(definition.value("description", "Registry argument " + key));
         if (definition.value("required", false)) option->required();
     }
     app.require_subcommand(1);
-    try { app.parse(argc, argv); } catch (const CLI::ParseError& error) { return app.exit(error); }
+    try { app.parse(argc, argv); }
+    catch (const CLI::ParseError& error) { return app.exit(error); }
     catch (const std::exception& error) { std::cerr << "shellsteadctl: " << error.what() << '\n'; return 1; }
     try {
         shellstead::Json request = {{"cmd", command}, {"args", arguments}};
         if (spec.at("target").at("kind") != "none") request["target"] = target;
-        auto valid = shellstead::validate_request(request); if (!valid.ok) throw std::runtime_error(valid.error);
+        const auto valid = shellstead::validate_request(request);
+        if (!valid) throw std::runtime_error(valid.error().message);
         if (socket.empty()) socket = shellstead::default_socket();
         if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
         if (!token_file.empty()) request["token"] = shellstead::read_token(token_file);
         const bool blocking = arguments.value("block", false) || command == "session.wait" || command == "shellstead.wait";
-        auto response = shellstead::Json::parse(shellstead::rpc(socket, request, blocking ? 0 : 5));
-        std::cout << response.dump(json ? -1 : 2) << '\n'; return response.value("ok", false) ? 0 : 1;
-    } catch (const std::exception& error) { std::cerr << "shellsteadctl: " << error.what() << '\n'; return 1; }
+        const auto response = shellstead::parse_json_bounded(shellstead::rpc(socket, request, blocking ? 0 : 5));
+        std::cout << response.dump(json ? -1 : 2) << '\n';
+        return response.value("ok", false) ? 0 : 1;
+    } catch (const std::exception& error) {
+        std::cerr << "shellsteadctl: " << error.what() << '\n';
+        return 1;
+    }
 }
-}
+} // namespace
 
 std::optional<int> registry_cli(int argc, char** argv) {
     if (argc < 2) return {};
     const auto initial_args = std::span<char*>(argv, static_cast<std::size_t>(argc));
-    const std::string domain = initial_args[1];
-    if (domain != "rpc" && domain != "version" && domain != "agent" && domain != "commands") return generated_command_cli(argc, argv);
-    CLI::App app{"Shellstead registry control and agent integration"}; argv = app.ensure_utf8(argv);
+    const std::string_view domain = initial_args[1];
+    if (domain != "rpc" && domain != "version" && domain != "agent" && domain != "commands") {
+        return generated_command_cli(argc, argv);
+    }
+    CLI::App app{"Shellstead registry control and agent integration"};
+    argv = app.ensure_utf8(argv);
     std::string command, target, data = "{}", socket, token_file;
     bool json = false;
     auto options = [&](CLI::App* cmd) {
-        cmd->add_option("--socket", socket); cmd->add_option("--token-file", token_file); cmd->add_flag("--json", json);
+        cmd->add_option("--socket", socket);
+        cmd->add_option("--token-file", token_file);
+        cmd->add_flag("--json", json);
     };
-    auto raw = app.add_subcommand("rpc", "Run any command from the protocol registry (see commands)"); options(raw);
-    raw->add_option("command", command)->required(); raw->add_option("--args", data, "JSON argument object"); raw->add_option("--target", target);
-    auto version = app.add_subcommand("version", "Report application, protocol and capabilities"); options(version);
+    auto* raw = app.add_subcommand("rpc", "Run any command from the protocol registry (see commands)");
+    options(raw);
+    raw->add_option("command", command)->required();
+    raw->add_option("--args", data, "JSON argument object");
+    raw->add_option("--target", target);
+    auto* version = app.add_subcommand("version", "Report application, protocol and capabilities");
+    options(version);
     version->callback([&] { command = "version"; });
-    auto commands = app.add_subcommand("commands", "List generated command help and schemas"); commands->add_flag("--json", json);
+    auto* commands = app.add_subcommand("commands", "List generated command help and schemas");
+    commands->add_flag("--json", json);
 #ifdef _WIN32
     std::string agent = "all", root, python = "python", cli;
 #else
     std::string agent = "all", root, python = "python3", cli;
 #endif
     bool dry_run = false, force = false;
-    auto install = app.add_subcommand("agent")->require_subcommand(1)->add_subcommand("install", "Provision agent skills, hooks and MCP configuration");
+    auto* install = app.add_subcommand("agent")->require_subcommand(1)->add_subcommand(
+        "install", "Provision agent skills, hooks and MCP configuration");
     install->add_option("--agent", agent)->check(CLI::IsMember({"antigravity", "claude", "codex", "pi", "opencode", "all"}));
-    install->add_option("--root", root); install->add_option("--python", python); install->add_option("--cli", cli);
-    install->add_flag("--dry-run", dry_run); install->add_flag("--force", force);
+    install->add_option("--root", root);
+    install->add_option("--python", python);
+    install->add_option("--cli", cli);
+    install->add_flag("--dry-run", dry_run);
+    install->add_flag("--force", force);
     app.require_subcommand(1);
-    try { app.parse(argc, argv); } catch (const CLI::ParseError& error) { return app.exit(error); }
+    try { app.parse(argc, argv); }
+    catch (const CLI::ParseError& error) { return app.exit(error); }
     catch (const std::exception& error) { std::cerr << "shellsteadctl: " << error.what() << '\n'; return 1; }
     try {
         if (commands->parsed()) {
-            if (json) std::cout << shellstead::command_registry().dump(2) << '\n';
-            else for (auto it = shellstead::command_registry().at("commands").begin(); it != shellstead::command_registry().at("commands").end(); ++it)
-                std::cout << it.key() << "  " << it.value().at("description").get<std::string>() << '\n';
+            if (json) {
+                std::cout << shellstead::command_registry().dump(2) << '\n';
+            } else {
+                for (auto it = shellstead::command_registry().at("commands").begin();
+                     it != shellstead::command_registry().at("commands").end(); ++it) {
+                    std::cout << it.key() << "  " << it.value().at("description").get_ref<const std::string&>() << '\n';
+                }
+            }
             return 0;
         }
         if (install->parsed()) {
             auto executable = shellstead::fs_path(std::span<char*>(argv, static_cast<std::size_t>(argc))[0]);
             std::error_code ec;
             if (!std::filesystem::exists(executable, ec)) {
-                std::string paths = shellstead::environment_value("PATH");
+                const std::string paths = shellstead::environment_value("PATH");
 #ifdef _WIN32
                 constexpr char separator = ';';
 #else
                 constexpr char separator = ':';
 #endif
-                for (std::size_t pos = 0; pos <= paths.size();) { auto end = paths.find(separator, pos); if (end == std::string::npos) end = paths.size();
-                    auto candidate = shellstead::fs_path(paths.substr(pos, end - pos)) / executable;
-                    if (std::filesystem::is_regular_file(candidate, ec)) { executable = candidate; break; } pos = end + 1; }
+                for (const auto part : std::views::split(std::string_view(paths), separator)) {
+                    const auto candidate = shellstead::fs_path(std::string_view(part)) / executable;
+                    if (std::filesystem::is_regular_file(candidate, ec)) {
+                        executable = candidate;
+                        break;
+                    }
+                }
             }
             executable = std::filesystem::absolute(executable, ec).lexically_normal();
             if (ec) throw std::runtime_error("cannot resolve shellsteadctl executable path: " + ec.message());
@@ -138,8 +199,10 @@ std::optional<int> registry_cli(int argc, char** argv) {
                 executable.parent_path().parent_path() / "scripts/install_hooks.py",
                 executable.parent_path().parent_path().parent_path() / "scripts/install_hooks.py",
             };
-            for (const auto& candidate : candidates) {
-                if (std::filesystem::is_regular_file(candidate, ec)) { script = candidate; break; }
+            if (const auto found = std::ranges::find_if(candidates, [&](const auto& c) {
+                return std::filesystem::is_regular_file(c, ec);
+            }); found != candidates.end()) {
+                script = *found;
             }
             if (script.empty()) throw std::runtime_error("packaged agent installer is missing");
             auto public_cli = executable;
@@ -150,7 +213,9 @@ std::optional<int> registry_cli(int argc, char** argv) {
                 const auto wrapper = lib_dir.parent_path() / "bin" / executable.filename();
                 if (std::filesystem::is_regular_file(wrapper, ec)) public_cli = wrapper;
             }
-            std::vector<std::string> values{python, shellstead::fs_string(script), "--agent", agent, "--mcp", "--cli", cli.empty() ? shellstead::fs_string(public_cli) : cli};
+            std::vector<std::string> values{
+                python, shellstead::fs_string(script), "--agent", agent, "--mcp", "--cli",
+                cli.empty() ? shellstead::fs_string(public_cli) : cli};
             if (!root.empty()) { values.push_back("--root"); values.push_back(root); }
             if (force) values.push_back("--force");
             if (dry_run) values.push_back("--dry-run");
@@ -163,8 +228,9 @@ std::optional<int> registry_cli(int argc, char** argv) {
             STARTUPINFOW startup{};
             startup.cb = sizeof(startup);
             PROCESS_INFORMATION info{};
-            if (!CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &info))
+            if (!CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &info)) {
                 throw shellstead::win::error("CreateProcessW");
+            }
             shellstead::win::Handle process(info.hProcess);
             shellstead::win::Handle thread(info.hThread);
             WaitForSingleObject(process.get(), INFINITE);
@@ -174,23 +240,28 @@ std::optional<int> registry_cli(int argc, char** argv) {
 #else
             std::vector<std::string> exec_values(values.begin(), values.end());
             std::vector<char*> pointers;
+            pointers.reserve(exec_values.size() + 1);
             for (auto& value : exec_values) pointers.push_back(value.data());
             pointers.push_back(nullptr);
             execvp(python.c_str(), pointers.data());
             throw std::runtime_error("could not execute Python installer");
 #endif
         }
-        shellstead::Json request = {{"cmd", command}, {"args", shellstead::Json::parse(data)}};
+        shellstead::Json request = {{"cmd", command}, {"args", shellstead::parse_json_bounded(data)}};
         if (!target.empty()) request["target"] = target;
-        auto validation = shellstead::validate_request(request);
-        if (!validation.ok) throw std::runtime_error(validation.error);
+        const auto validation = shellstead::validate_request(request);
+        if (!validation) throw std::runtime_error(validation.error().message);
         if (socket.empty()) socket = shellstead::default_socket();
         if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
         if (!token_file.empty()) request["token"] = shellstead::read_token(token_file);
         const bool blocking = request.at("args").value("block", false) || command == "session.wait" || command == "shellstead.wait";
         const bool fenced = command == "session.close" || command == "session.close.batch" ||
             command == "workspace.close" || command == "window.close" || command == "restore.capture";
-        auto response = shellstead::parse_json_bounded(shellstead::rpc(socket, request, blocking ? 0 : (fenced ? 15 : 5)));
-        std::cout << response.dump(json ? -1 : 2) << '\n'; return response.value("ok", false) ? 0 : 1;
-    } catch (const std::exception& error) { std::cerr << "shellsteadctl: " << error.what() << '\n'; return 1; }
+        const auto response = shellstead::parse_json_bounded(shellstead::rpc(socket, request, blocking ? 0 : (fenced ? 15 : 5)));
+        std::cout << response.dump(json ? -1 : 2) << '\n';
+        return response.value("ok", false) ? 0 : 1;
+    } catch (const std::exception& error) {
+        std::cerr << "shellsteadctl: " << error.what() << '\n';
+        return 1;
+    }
 }

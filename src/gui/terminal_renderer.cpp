@@ -8,6 +8,7 @@
 #include <QQuickWindow>
 #include <QVarLengthArray>
 #include <QtMath>
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,12 @@
 
 namespace {
 struct Vertex { float x, y, u, v, r, g, b, a, br, bg, bb, ba; };
+struct BatchReleaser {
+    void operator()(QRhiResourceUpdateBatch* batch) const noexcept {
+        if (batch) batch->release();
+    }
+};
+using UniqueUpdateBatch = std::unique_ptr<QRhiResourceUpdateBatch, BatchReleaser>;
 QShader shader(const char* path) {
     QFile file(QString::fromUtf8(path));
     if (!file.open(QIODevice::ReadOnly)) {
@@ -70,7 +77,9 @@ class TerminalRenderer final : public QQuickRhiItemRenderer {
     std::uint64_t frameCounter_ = 0;
     static constexpr int atlasSize = GlyphAtlas::defaultAtlasSize;
 
-    [[nodiscard]] int stride() const noexcept { return cols_ * 18 * static_cast<int>(sizeof(Vertex)); }
+    [[nodiscard]] std::size_t stride() const noexcept {
+        return cols_ <= 0 ? 0UZ : static_cast<std::size_t>(cols_) * 18UZ * sizeof(Vertex);
+    }
 
     void resetAtlas() {
         const QSize tile(qMax(4, qCeil(static_cast<double>(cell_.width()) * 2.0 * dpr_) + 2),
@@ -323,11 +332,16 @@ protected:
             texture_.reset(rhi()->newTexture(QRhiTexture::RGBA8, QSize(atlasSize, atlasSize)));
             sampler_.reset(rhi()->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
                                              QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
-            if (!uniform_->create() || !cursorBuffer_->create() || !texture_->create() || !sampler_->create()) {
+            if (!uniform_ || !cursorBuffer_ || !texture_ || !sampler_ ||
+                !uniform_->create() || !cursorBuffer_->create() || !texture_->create() || !sampler_->create()) {
                 qWarning("RHI resource allocation failed");
                 return;
             }
             bindings_.reset(rhi()->newShaderResourceBindings());
+            if (!bindings_) {
+                qWarning("RHI bindings allocation failed");
+                return;
+            }
             bindings_->setBindings({
                 QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, uniform_.get()),
                 QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, texture_.get(), sampler_.get())});
@@ -345,6 +359,11 @@ protected:
             return;
         }
         pipeline_.reset(rhi()->newGraphicsPipeline());
+        if (!pipeline_) {
+            qWarning("RHI terminal pipeline allocation failed");
+            ready_ = false;
+            return;
+        }
         pipeline_->setShaderStages({
             {QRhiShaderStage::Vertex, vertShader},
             {QRhiShaderStage::Fragment, fragShader}});
@@ -381,15 +400,15 @@ protected:
         if (pixels.isEmpty()) return;
         ++frameCounter_;
         touchedVisibleForFrame_ = false;
-        auto* updates = rhi()->nextResourceUpdateBatch();
-        const std::size_t bytes = static_cast<std::size_t>(rowCount_) * static_cast<std::size_t>(stride());
+        const std::size_t rowStride = stride();
+        const std::size_t bytes = static_cast<std::size_t>(qMax(0, rowCount_)) * rowStride;
         if (bytes > 64UZ * 1024UZ * 1024UZ) {
             qWarning("Terminal vertex buffer exceeds budget");
             return;
         }
         if (bytes > allocated_) {
             vertices_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, static_cast<quint32>(bytes)));
-            if (!vertices_->create()) {
+            if (!vertices_ || !vertices_->create()) {
                 qWarning("RHI terminal vertex buffer failed");
                 vertices_.reset();
                 ready_ = false;
@@ -398,14 +417,19 @@ protected:
             allocated_ = bytes;
             rebuild_ = true;
         }
+        UniqueUpdateBatch updates(rhi()->nextResourceUpdateBatch());
+        if (!updates) {
+            qWarning("RHI resource update batch exhausted");
+            return;
+        }
         for (int y = 0; y < rowCount_; ++y) {
             const auto rowIdx = static_cast<std::size_t>(y);
             if (rebuild_ || dirty_[rowIdx]) {
                 buildRow(y);
                 auto& row = rowVertices_[rowIdx];
                 if (!row.empty()) {
-                    const int rowBytes = qMin(stride(), static_cast<int>(row.size() * sizeof(Vertex)));
-                    updates->updateDynamicBuffer(vertices_.get(), static_cast<quint32>(y * stride()),
+                    const std::size_t rowBytes = std::min(rowStride, row.size() * sizeof(Vertex));
+                    updates->updateDynamicBuffer(vertices_.get(), static_cast<quint32>(rowIdx * rowStride),
                                                  static_cast<quint32>(rowBytes), row.data());
                 }
                 dirty_[rowIdx] = false;
@@ -459,18 +483,18 @@ protected:
                                          static_cast<quint32>(cursor.size() * sizeof(Vertex)), cursor.data());
         }
 
-        cb->beginPass(renderTarget(), QColor("#10151e"), {1.f, 0}, updates);
+        cb->beginPass(renderTarget(), QColor("#10151e"), {1.f, 0}, updates.release());
         cb->setGraphicsPipeline(pipeline_.get());
         cb->setShaderResources(bindings_.get());
         cb->setViewport({0, 0, static_cast<float>(pixels.width()), static_cast<float>(pixels.height())});
         if (vertices_) {
+            const std::size_t maxVerts = rowStride / sizeof(Vertex);
             for (int y = 0; y < rowCount_; ++y) {
                 const auto rowIdx = static_cast<std::size_t>(y);
                 if (!rowVertices_[rowIdx].empty()) {
-                    const int maxVerts = stride() / static_cast<int>(sizeof(Vertex));
                     const auto vertCount = static_cast<quint32>(
-                        qMin(static_cast<std::size_t>(maxVerts), rowVertices_[rowIdx].size()));
-                    const QRhiCommandBuffer::VertexInput input(vertices_.get(), static_cast<quint32>(y * stride()));
+                        std::min(maxVerts, rowVertices_[rowIdx].size()));
+                    const QRhiCommandBuffer::VertexInput input(vertices_.get(), static_cast<quint32>(rowIdx * rowStride));
                     cb->setVertexInput(0, 1, &input);
                     cb->draw(vertCount);
                 }

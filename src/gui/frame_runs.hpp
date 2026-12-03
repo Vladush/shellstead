@@ -39,7 +39,7 @@ inline void visitFrameRow(const QVariantMap& row, int cols, std::uint32_t defaul
                         const std::uint32_t fg = run.size() == 4 ? run[1].toUInt() : defaultFg;
                         const std::uint32_t bg = run.size() == 4 ? run[2].toUInt() : defaultBg;
                         const int flags = run.size() == 4 ? run[3].toInt() : 0;
-                        onSpan(RowTextCell{x, len, text, true, fg, bg, flags, 0});
+                        onSpan(RowTextCell{x, len, text.left(len), true, fg, bg, flags, 0});
                         x += len;
                     }
                 } else if (run.size() >= 5) {

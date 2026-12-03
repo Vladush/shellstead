@@ -1,5 +1,6 @@
 #include "shellstead/mux.hpp"
 #include "shellstead/overlay_file_reader.hpp"
+#include "test_support.hpp"
 #include <condition_variable>
 #include <cstdlib>
 #include <fstream>
@@ -9,16 +10,9 @@
 namespace {
 using namespace shellstead;
 using namespace std::chrono_literals;
-void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
-struct TemporaryDirectory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() / ("ss-overlay-async-" + uuid());
-    TemporaryDirectory() { std::filesystem::create_directory(path); }
-    ~TemporaryDirectory() { std::error_code error; std::filesystem::remove_all(path, error); }
-    TemporaryDirectory(const TemporaryDirectory&) = delete;
-    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
-    TemporaryDirectory(TemporaryDirectory&&) = delete;
-    TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
-};
+using shellstead::test::eventually;
+using shellstead::test::require;
+using shellstead::test::TemporaryDirectory;
 void write(const std::filesystem::path& path, const std::string& text) {
     std::ofstream file(path, std::ios::binary); file << text; require(bool(file), "write fixture");
 }
@@ -46,15 +40,6 @@ struct Release {
     Release(Release&&) = delete;
     Release& operator=(Release&&) = delete;
 };
-template<class Predicate> void eventually(Predicate check, const char* description) {
-    auto deadline = std::chrono::steady_clock::now() + 5s;
-    for (;;) {
-        if (check()) return;
-        if (std::chrono::steady_clock::now() >= deadline) break;
-        std::this_thread::sleep_for(5ms);
-    }
-    throw std::runtime_error(std::string("timed out: ") + description);
-}
 Json request(std::string command, Json args = Json::object(), const std::string& target = "active") {
     if (args.is_null()) args = Json::object();
     return {{"cmd", std::move(command)}, {"args", std::move(args)}, {"target", target}};

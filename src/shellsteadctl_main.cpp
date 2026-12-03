@@ -1,5 +1,6 @@
 #include "shellstead/ipc.hpp"
 #include "shellstead/mcp_server.hpp"
+#include "shellstead/signal_flag.hpp"
 #include <CLI/CLI.hpp>
 #include <chrono>
 #include <csignal>
@@ -12,17 +13,19 @@ std::optional<int> registry_cli(int argc, char** argv);
 std::optional<int> extended_cli(int argc, char** argv);
 
 namespace {
-volatile std::sig_atomic_t interrupted = 0; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-void signal_handler(int) { interrupted = 1; }
 struct Options {
     std::string socket, target = "active", window, pane, pane_id, token_file;
     bool json = false;
     void add(CLI::App* app, bool targeted = false, bool surface = false) {
-        app->add_option("--socket", socket); app->add_flag("--json", json);
+        app->add_option("--socket", socket);
+        app->add_flag("--json", json);
         app->add_option("--token-file", token_file, "shellstead TCP extension");
         if (targeted) app->add_option("--target", target);
         app->add_option("--window", window);
-        if (surface) { app->add_option("--pane", pane); app->add_option("--pane-id", pane_id); }
+        if (surface) {
+            app->add_option("--pane", pane);
+            app->add_option("--pane-id", pane_id);
+        }
     }
     [[nodiscard]] shellstead::Json args() const {
         auto args = shellstead::Json::object();
@@ -31,35 +34,61 @@ struct Options {
         if (!pane_id.empty()) args["paneID"] = pane_id;
         return args;
     }
-    [[nodiscard]] std::pair<shellstead::Json, std::string> send(shellstead::Json request, int timeout_seconds = 5, std::stop_token cancel = {}) const {
+    [[nodiscard]] std::pair<shellstead::Json, std::string> send(const shellstead::Json& request,
+                                                                int timeout_seconds = 5,
+                                                                std::stop_token cancel = {}) const {
         auto endpoint = socket.empty() ? shellstead::default_socket() : socket;
         auto token_path = token_file;
-        if (token_path.empty() && endpoint.starts_with("tcp://")) token_path = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
-        if (!token_path.empty()) request["token"] = shellstead::read_token(token_path);
-        auto raw = shellstead::rpc(endpoint, request, timeout_seconds, std::move(cancel));
+        if (token_path.empty() && endpoint.starts_with("tcp://")) {
+            token_path = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+        }
+        const shellstead::Json* wire = &request;
+        shellstead::Json with_token;
+        if (!token_path.empty()) {
+            with_token = request;
+            with_token["token"] = shellstead::read_token(token_path);
+            wire = &with_token;
+        }
+        auto raw = shellstead::rpc(endpoint, *wire, timeout_seconds, std::move(cancel));
         auto response = shellstead::parse_json_bounded(raw);
-        if (!response.is_object() || !response.contains("ok") || !response["ok"].is_boolean()) throw std::runtime_error("invalid response envelope");
+        if (!response.is_object() || !response.contains("ok") || !response["ok"].is_boolean()) {
+            throw std::runtime_error("invalid response envelope");
+        }
         return {std::move(response), std::move(raw)};
     }
 };
+
 int print_response(const Options& options, const shellstead::Json& response, const std::string& raw) {
-    if (options.json) std::cout << raw << '\n';
-    else if (!response.at("ok").get<bool>()) std::cerr << "error: " << response.value("error", "unknown error") << '\n';
-    else {
+    if (options.json) {
+        std::cout << raw << '\n';
+    } else if (!response.at("ok").get<bool>()) {
+        std::cerr << "error: " << response.value("error", "unknown error") << '\n';
+    } else {
         const auto result = response.value("result", shellstead::Json::object());
-        if (result.contains("text")) std::cout << result.at("text").get<std::string>() << '\n';
-        else if (result.contains("tree")) {
+        if (result.contains("text")) {
+            std::cout << result.at("text").get_ref<const std::string&>() << '\n';
+        } else if (result.contains("tree")) {
             for (const auto& workspace : result["tree"]["workspaces"]) {
-                std::cout << (workspace.value("active", false) ? "* " : "  ") << workspace.at("name").get<std::string>() << "  [" << workspace.at("id").get<std::string>() << "]\n";
-                for (const auto& session : workspace.at("sessions"))
-                    std::cout << "  " << (session.value("active", false) ? "* " : "  ") << session.at("name").get<std::string>() << "  [" << session.at("id").get<std::string>() << "]  " << session.at("cwd").get<std::string>() << '\n';
+                std::cout << (workspace.value("active", false) ? "* " : "  ")
+                          << workspace.at("name").get_ref<const std::string&>()
+                          << "  [" << workspace.at("id").get_ref<const std::string&>() << "]\n";
+                for (const auto& session : workspace.at("sessions")) {
+                    std::cout << "  " << (session.value("active", false) ? "* " : "  ")
+                              << session.at("name").get_ref<const std::string&>()
+                              << "  [" << session.at("id").get_ref<const std::string&>() << "]  "
+                              << session.at("cwd").get_ref<const std::string&>() << '\n';
+                }
             }
-        } else if (result.contains("events")) std::cout << result["events"].dump(2) << '\n';
-        else std::cout << "ok\n";
+        } else if (result.contains("events")) {
+            std::cout << result["events"].dump(2) << '\n';
+        } else {
+            std::cout << "ok\n";
+        }
     }
     return response.at("ok").get<bool>() ? 0 : 1; // --json must not hide errors.
 }
-}
+} // namespace
+
 int main(int argc, char** argv) {
 #ifndef _WIN32
     std::signal(SIGPIPE, SIG_IGN);
@@ -69,40 +98,57 @@ int main(int argc, char** argv) {
     CLI::App app{"shellstead control CLI"};
     argv = app.ensure_utf8(argv);
     app.footer("Top-level subcommands: tree, session, workspace, window, quick, overlay, pick, ask, daemon stop, version, events, commands [--json], rpc COMMAND --args JSON, agent install.");
-    app.require_subcommand(1); Options options;
+    app.require_subcommand(1);
+    Options options;
     std::string command, text, state, after, run;
     std::vector<std::string> kinds;
     bool stdin_text = false, all = false, select = false, one_read = false;
     int lines = 0, limit = 0;
-    auto tree = app.add_subcommand("tree"); options.add(tree); tree->callback([&] { command = "tree"; });
-    auto session = app.add_subcommand("session"); session->require_subcommand(1);
-    auto type = session->add_subcommand("type"); options.add(type, true, true);
-    auto type_text = type->add_option("text", text);
+    auto* tree = app.add_subcommand("tree");
+    options.add(tree);
+    tree->callback([&] { command = "tree"; });
+    auto* session = app.add_subcommand("session");
+    session->require_subcommand(1);
+    auto* type = session->add_subcommand("type");
+    options.add(type, true, true);
+    auto* type_text = type->add_option("text", text);
     type->add_flag("--stdin", stdin_text)->excludes(type_text);
     type->add_flag("--select", select);
-    type->callback([&] { command = "session.type"; if (!stdin_text && type_text->count() == 0) throw CLI::ValidationError("provide TEXT or --stdin"); });
-    auto read = session->add_subcommand("text"); options.add(read, true, true);
-    auto all_flag = read->add_flag("--all", all);
+    type->callback([&] {
+        command = "session.type";
+        if (!stdin_text && type_text->count() == 0) throw CLI::ValidationError("provide TEXT or --stdin");
+    });
+    auto* read = session->add_subcommand("text");
+    options.add(read, true, true);
+    auto* all_flag = read->add_flag("--all", all);
     read->add_option("--lines", lines)->check(CLI::PositiveNumber)->excludes(all_flag);
     read->callback([&] { command = "session.text"; });
-    auto status = session->add_subcommand("status"); options.add(status, true, true);
+    auto* status = session->add_subcommand("status");
+    options.add(status, true, true);
     status->add_option("state", state)->required()->check(CLI::IsMember({"idle", "active", "blocked", "completed"}));
     status->callback([&] { command = "session.status"; });
-    auto events = app.add_subcommand("events"); options.add(events);
-    events->add_option("--run", run); events->add_option("--after", after);
-    events->add_option("--kind", kinds); events->add_option("--limit", limit)->check(CLI::Range(1, 1000));
+    auto* events = app.add_subcommand("events");
+    options.add(events);
+    events->add_option("--run", run);
+    events->add_option("--after", after);
+    events->add_option("--kind", kinds);
+    events->add_option("--limit", limit)->check(CLI::Range(1, 1000));
     events->callback([&] { command = "events.read"; });
     // events read is a one-shot event batch read.
-    auto events_read = events->add_subcommand("read", "read one event batch"); options.add(events_read);
-    events_read->add_option("--run", run); events_read->add_option("--after", after);
-    events_read->add_option("--kind", kinds); events_read->add_option("--limit", limit)->check(CLI::Range(1, 1000));
+    auto* events_read = events->add_subcommand("read", "read one event batch");
+    options.add(events_read);
+    events_read->add_option("--run", run);
+    events_read->add_option("--after", after);
+    events_read->add_option("--kind", kinds);
+    events_read->add_option("--limit", limit)->check(CLI::Range(1, 1000));
     events_read->callback([&] { command = "events.read"; one_read = true; });
-    auto mcp = app.add_subcommand("mcp", "Run Model Context Protocol stdio server"); options.add(mcp);
+    auto* mcp = app.add_subcommand("mcp", "Run Model Context Protocol stdio server");
+    options.add(mcp);
     mcp->callback([&] { command = "mcp"; });
     CLI11_PARSE(app, argc, argv);
     try {
         if (command == "mcp") {
-            shellstead::McpOptions mcp_opts{options.socket, options.token_file};
+            const shellstead::McpOptions mcp_opts{options.socket, options.token_file};
             return shellstead::run_mcp_server(mcp_opts);
         }
         auto args = options.args();
@@ -110,10 +156,14 @@ int main(int argc, char** argv) {
         if (command.starts_with("session.")) request["target"] = options.target;
         if (command == "session.type") {
             if (stdin_text) text = shellstead::read_bounded_stream(std::cin, shellstead::request_limit);
-            args["text"] = text; args["select"] = select;
+            args["text"] = text;
+            args["select"] = select;
         }
         if (command == "session.status") args["status"] = state;
-        if (command == "session.text") { if (all) args["all"] = true; if (lines) args["lines"] = lines; }
+        if (command == "session.text") {
+            if (all) args["all"] = true;
+            if (lines) args["lines"] = lines;
+        }
         if (command == "events.read") {
             if (run.empty() != after.empty()) throw std::runtime_error("events.read requires --run and --after together");
             if (!run.empty()) { args["run"] = run; args["after"] = after; }
@@ -122,22 +172,26 @@ int main(int argc, char** argv) {
         }
         if (!args.empty()) request["args"] = args;
         if (command != "events.read" || one_read) {
-            auto [response, raw] = options.send(request); return print_response(options, response, raw);
+            auto [response, raw] = options.send(request);
+            return print_response(options, response, raw);
         }
-        std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
+        shellstead::install_termination_handlers();
         std::stop_source cancel_source;
         std::jthread signal_watcher([&](std::stop_token watcher_stop) {
             while (!watcher_stop.stop_requested()) {
-                if (interrupted) { cancel_source.request_stop(); return; }
+                if (shellstead::termination_requested()) {
+                    cancel_source.request_stop();
+                    return;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
         });
-        while (!interrupted && std::cout.good()) {
+        while (!shellstead::termination_requested() && std::cout.good()) {
             std::pair<shellstead::Json, std::string> reply;
             try {
                 reply = options.send(request, 5, cancel_source.get_token());
             } catch (const std::exception&) {
-                if (interrupted) break;
+                if (shellstead::termination_requested()) break;
                 throw;
             }
             const auto& [response, raw] = reply;
@@ -145,12 +199,24 @@ int main(int argc, char** argv) {
             const auto& batch = response.at("result").at("events");
             for (const auto& event : batch.at("items")) {
                 if (!std::cout.good()) return 0;
-                if (options.json) std::cout << event.dump() << '\n' << std::flush;
-                else std::cout << event.at("seq") << " " << event.at("kind").get<std::string>() << " " << event.value("session", "") << '\n' << std::flush;
+                if (options.json) {
+                    std::cout << event.dump() << '\n' << std::flush;
+                } else {
+                    std::cout << event.at("seq") << " "
+                              << event.at("kind").get_ref<const std::string&>() << " "
+                              << event.value("session", "") << '\n' << std::flush;
+                }
             }
-            args["run"] = batch.at("run"); args["after"] = std::to_string(batch.at("next").get<std::uint64_t>()); request["args"] = args;
-            for (int i = 0; i < 4 && !interrupted; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            args["run"] = batch.at("run");
+            args["after"] = std::to_string(batch.at("next").get<std::uint64_t>());
+            request["args"] = args;
+            for (int i = 0; i < 4 && !shellstead::termination_requested(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
         }
         return 0;
-    } catch (const std::exception& error) { std::cerr << "shellsteadctl: " << error.what() << '\n'; return 1; }
+    } catch (const std::exception& error) {
+        std::cerr << "shellsteadctl: " << error.what() << '\n';
+        return 1;
+    }
 }

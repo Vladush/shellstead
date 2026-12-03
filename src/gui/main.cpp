@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QByteArray>
 #include <QIcon>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -168,7 +169,13 @@ int main(int argc, char** argv) {
             if (!daemon.startDetached()) throw std::runtime_error("could not start shellstead-muxd");
             for (int i = 0; i < 100; ++i) {
                 if (tcp_only && std::filesystem::exists(shellstead::fs_path(ready_file))) {
-                    try { std::ifstream file(shellstead::fs_path(ready_file)); shellstead::Json ready; file >> ready; endpoint = ready.at("socket"); read_token(); } catch (...) {}
+                    try {
+                        std::ifstream file(shellstead::fs_path(ready_file));
+                        const auto content = shellstead::read_bounded_stream(file, shellstead::request_limit);
+                        auto ready = shellstead::parse_json_bounded(content);
+                        endpoint = ready.at("socket");
+                        read_token();
+                    } catch (...) {}
                 }
                 if (available()) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -198,12 +205,13 @@ int main(int argc, char** argv) {
         engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));
         if (engine.rootObjects().isEmpty()) return 1;
         auto* mainWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().front());
-        QObject::connect(&bridge, &Bridge::windowActivationRequested, &app, [mainWindow] {
+        if (!mainWindow) return 1;
+        QObject::connect(&bridge, &Bridge::windowActivationRequested, mainWindow, [mainWindow] {
             shellstead::activate_window_preserving_state(mainWindow);
         });
         QString activationToken;
         QTimer activationExpiry; activationExpiry.setSingleShot(true); activationExpiry.setInterval(5000);
-        QObject::connect(&activationExpiry, &QTimer::timeout, &app, [&] { activationToken.clear(); });
+        QObject::connect(&activationExpiry, &QTimer::timeout, &activationExpiry, [&] { activationToken.clear(); });
         GlobalHotkey hotkey([&](const QString& token) {
             activationToken = bridge.quickVisible() ? QString{} : token;
             activationExpiry.start(); bridge.toggleQuick();
@@ -228,9 +236,10 @@ int main(int argc, char** argv) {
                 else qputenv("XDG_ACTIVATION_TOKEN", previous);
             });
         }
-        if (quit_after > 0) QTimer::singleShot(quit_after, &app, [&] {
-            if (!screenshot.empty()) if (mainWindow)
-                if (!mainWindow->grabWindow().save(QString::fromStdString(screenshot))) std::cerr << "Screenshot save failed\n";
+        const QPointer<QQuickWindow> safeWindow(mainWindow);
+        if (quit_after > 0) QTimer::singleShot(quit_after, &app, [&app, safeWindow, &screenshot] {
+            if (!screenshot.empty() && safeWindow)
+                if (!safeWindow->grabWindow().save(QString::fromStdString(screenshot))) std::cerr << "Screenshot save failed\n";
             app.quit();
         });
         return app.exec();

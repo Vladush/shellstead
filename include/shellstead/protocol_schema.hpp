@@ -3,33 +3,70 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <expected>
 #include <mutex>
+#include <ranges>
 #include <regex>
 #include <string_view>
 #include <utility>
 
 namespace shellstead {
-struct ValidationResult {
-    bool ok = true;
-    std::string canonical_cmd, error;
-    int code = 0;
+
+struct ValidationError {
+    std::string message;
+    int code = -32602;
 };
 
+using ValidationResult = std::expected<std::string, ValidationError>;
+
+namespace detail {
+inline const Json& empty_json_object() {
+    static const Json empty = Json::object();
+    return empty;
+}
+
+inline const Json& empty_json_array() {
+    static const Json empty = Json::array();
+    return empty;
+}
+
+inline const Json& object_or_empty(const Json& obj, std::string_view key) {
+    if (const auto it = obj.find(key); it != obj.end() && it->is_object()) return *it;
+    return empty_json_object();
+}
+
+inline const Json& array_or_empty(const Json& obj, std::string_view key) {
+    if (const auto it = obj.find(key); it != obj.end() && it->is_array()) return *it;
+    return empty_json_array();
+}
+
+inline bool bool_or_false(const Json& obj, std::string_view key) {
+    if (const auto it = obj.find(key); it != obj.end() && it->is_boolean()) return it->get<bool>();
+    return false;
+}
+
+inline std::string_view string_or_default(const Json& obj, std::string_view key, std::string_view fallback) {
+    if (const auto it = obj.find(key); it != obj.end() && it->is_string()) {
+        return it->get_ref<const std::string&>();
+    }
+    return fallback;
+}
+} // namespace detail
+
 // The registry uses a deliberately small, recursively checked JSON Schema subset.
-inline bool schema_pattern_matches(std::string_view text, std::string_view pattern) {
+[[nodiscard]] inline bool schema_pattern_matches(std::string_view text, std::string_view pattern) {
     if (pattern == "^[^\\r\\n\\t]+$") {
         return !text.empty() && !contains_nul(text) && text.find_first_of("\r\n\t") == std::string_view::npos;
     }
     if (pattern == "^(#[0-9a-fA-F]{6})?$") {
         if (text.empty()) return true;
         if (text.size() != 7 || text.front() != '#') return false;
-        const auto hex = text.substr(1);
-        return std::all_of(hex.begin(), hex.end(), [](unsigned char c) {
+        return std::ranges::all_of(text.substr(1), [](unsigned char c) {
             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
         });
     }
     if (pattern == "^[0-9]+$") {
-        return !text.empty() && std::all_of(text.begin(), text.end(), [](unsigned char c) {
+        return !text.empty() && std::ranges::all_of(text, [](unsigned char c) {
             return c >= '0' && c <= '9';
         });
     }
@@ -40,7 +77,7 @@ inline bool schema_pattern_matches(std::string_view text, std::string_view patte
     std::regex compiled;
     {
         std::scoped_lock lock(cache_mutex);
-        auto it = std::find_if(regex_cache.begin(), regex_cache.end(), [&](const auto& pair) {
+        const auto it = std::ranges::find_if(regex_cache, [&](const auto& pair) {
             return pair.first == pattern;
         });
         if (it != regex_cache.end()) {
@@ -48,9 +85,7 @@ inline bool schema_pattern_matches(std::string_view text, std::string_view patte
         } else {
             try {
                 compiled = std::regex(std::string(pattern));
-                if (regex_cache.size() >= 16) {
-                    regex_cache.pop_front();
-                }
+                if (regex_cache.size() >= 16) regex_cache.pop_front();
                 regex_cache.emplace_back(std::string(pattern), compiled);
             } catch (...) {
                 return false;
@@ -64,17 +99,26 @@ inline bool schema_pattern_matches(std::string_view text, std::string_view patte
     }
 }
 
-inline bool schema_matches(const Json& value, const Json& schema, int depth = 0) {
+[[nodiscard]] inline bool schema_matches(const Json& value, const Json& schema, int depth = 0) {
     if (depth > max_json_depth) return false;
     if (schema.is_boolean()) return schema.get<bool>();
-    if (schema.contains("not") && schema_matches(value, schema.at("not"), depth + 1)) return false;
-    if (schema.contains("allOf")) for (const auto& branch : schema.at("allOf")) if (!schema_matches(value, branch, depth + 1)) return false;
-    for (const auto* keyword : {"anyOf", "oneOf"}) if (schema.contains(keyword)) {
-        int matches = 0;
-        for (const auto& branch : schema.at(keyword)) matches += schema_matches(value, branch, depth + 1);
-        if (std::string_view(keyword) == "oneOf" ? matches != 1 : matches == 0) return false;
+    if (const auto it = schema.find("not"); it != schema.end() && schema_matches(value, *it, depth + 1)) return false;
+    if (const auto it = schema.find("allOf"); it != schema.end()) {
+        if (!std::ranges::all_of(*it, [&](const Json& branch) { return schema_matches(value, branch, depth + 1); })) {
+            return false;
+        }
     }
-    auto matches_type = [&](const std::string& type) {
+    if (const auto it = schema.find("anyOf"); it != schema.end()) {
+        if (!std::ranges::any_of(*it, [&](const Json& branch) { return schema_matches(value, branch, depth + 1); })) {
+            return false;
+        }
+    }
+    if (const auto it = schema.find("oneOf"); it != schema.end()) {
+        if (std::ranges::count_if(*it, [&](const Json& branch) { return schema_matches(value, branch, depth + 1); }) != 1) {
+            return false;
+        }
+    }
+    auto matches_type = [&](std::string_view type) {
         if (type == "string") return value.is_string();
         if (type == "integer") return value.is_number_integer();
         if (type == "number") return value.is_number() && std::isfinite(value.get<double>());
@@ -84,112 +128,197 @@ inline bool schema_matches(const Json& value, const Json& schema, int depth = 0)
         if (type == "null") return value.is_null();
         return false;
     };
-    if (schema.contains("type")) {
-        const auto& type = schema.at("type");
-        if (type.is_string() && !matches_type(type.get<std::string>())) return false;
-        if (type.is_array() && std::none_of(type.begin(), type.end(), [&](const auto& t) { return matches_type(t.template get<std::string>()); })) return false;
+    if (const auto it = schema.find("type"); it != schema.end()) {
+        if (it->is_string() && !matches_type(it->get_ref<const std::string&>())) return false;
+        if (it->is_array() && std::ranges::none_of(*it, [&](const Json& t) { return matches_type(t.get_ref<const std::string&>()); })) {
+            return false;
+        }
     }
-    if (schema.contains("enum") && std::find(schema["enum"].begin(), schema["enum"].end(), value) == schema["enum"].end()) return false;
-    if (schema.contains("const") && value != schema["const"]) return false;
+    if (const auto it = schema.find("enum"); it != schema.end() && !std::ranges::contains(*it, value)) return false;
+    if (const auto it = schema.find("const"); it != schema.end() && value != *it) return false;
     if (value.is_number()) {
-        if (schema.contains("minimum") && value < schema["minimum"]) return false;
-        if (schema.contains("maximum") && value > schema["maximum"]) return false;
+        if (const auto it = schema.find("minimum"); it != schema.end() && value < *it) return false;
+        if (const auto it = schema.find("maximum"); it != schema.end() && value > *it) return false;
     }
     if (value.is_string()) {
         const auto& text = value.get_ref<const std::string&>();
-        if (schema.contains("minLength") && text.size() < schema["minLength"].get<std::size_t>()) return false;
-        if (schema.contains("maxLength") && text.size() > schema["maxLength"].get<std::size_t>()) return false;
-        if (schema.contains("pattern") && !schema_pattern_matches(text, schema["pattern"].get<std::string>())) return false;
+        if (const auto it = schema.find("minLength"); it != schema.end() && text.size() < it->get<std::size_t>()) return false;
+        if (const auto it = schema.find("maxLength"); it != schema.end() && text.size() > it->get<std::size_t>()) return false;
+        if (const auto it = schema.find("pattern"); it != schema.end() && !schema_pattern_matches(text, it->get_ref<const std::string&>())) {
+            return false;
+        }
     }
     if (value.is_array()) {
-        if (schema.contains("minItems") && value.size() < schema["minItems"].get<std::size_t>()) return false;
-        if (schema.contains("maxItems") && value.size() > schema["maxItems"].get<std::size_t>()) return false;
-        for (const auto& item : value) if (schema.contains("items") && !schema_matches(item, schema["items"], depth + 1)) return false;
+        if (const auto it = schema.find("minItems"); it != schema.end() && value.size() < it->get<std::size_t>()) return false;
+        if (const auto it = schema.find("maxItems"); it != schema.end() && value.size() > it->get<std::size_t>()) return false;
+        if (const auto items_it = schema.find("items"); items_it != schema.end()) {
+            if (!std::ranges::all_of(value, [&](const Json& item) { return schema_matches(item, *items_it, depth + 1); })) {
+                return false;
+            }
+        }
     }
     if (value.is_object()) {
-        if (schema.contains("dependentRequired")) for (auto it = schema.at("dependentRequired").begin(); it != schema.at("dependentRequired").end(); ++it)
-            if (value.contains(it.key())) for (const auto& key : it.value()) if (!value.contains(key.get<std::string>())) return false;
-        if (schema.contains("required") && schema["required"].is_array())
-            for (const auto& key : schema["required"]) if (!value.contains(key.get<std::string>())) return false;
-        const auto properties = schema.value("properties", Json::object());
+        if (const auto dep_it = schema.find("dependentRequired"); dep_it != schema.end()) {
+            for (auto it = dep_it->begin(); it != dep_it->end(); ++it) {
+                if (value.contains(it.key())) {
+                    if (!std::ranges::all_of(it.value(), [&](const Json& key) {
+                        return value.contains(key.get_ref<const std::string&>());
+                    })) {
+                        return false;
+                    }
+                }
+            }
+        }
+        if (const auto req_it = schema.find("required"); req_it != schema.end() && req_it->is_array()) {
+            if (!std::ranges::all_of(*req_it, [&](const Json& key) {
+                return value.contains(key.get_ref<const std::string&>());
+            })) {
+                return false;
+            }
+        }
+        const Json& properties = detail::object_or_empty(schema, "properties");
+        const auto add_it = schema.find("additionalProperties");
         for (auto it = value.begin(); it != value.end(); ++it) {
-            if (properties.contains(it.key())) {
-                if (!schema_matches(it.value(), properties.at(it.key()), depth + 1)) return false;
-            } else if (schema.contains("additionalProperties")) {
-                const auto& additional = schema["additionalProperties"];
-                if (additional == false || (additional.is_object() && !schema_matches(it.value(), additional, depth + 1))) return false;
+            if (const auto prop_it = properties.find(it.key()); prop_it != properties.end()) {
+                if (!schema_matches(it.value(), *prop_it, depth + 1)) return false;
+            } else if (add_it != schema.end()) {
+                if (*add_it == false || (add_it->is_object() && !schema_matches(it.value(), *add_it, depth + 1))) {
+                    return false;
+                }
             }
         }
     }
     return true;
 }
-inline ValidationResult validate_request(const Json& request) {
-    if (!request.is_object() || !request.contains("cmd") || !request["cmd"].is_string())
-        return {false, {}, "invalid request: expected object with string cmd", -32600};
-    for (auto it = request.begin(); it != request.end(); ++it)
-        if (it.key() != "cmd" && it.key() != "target" && it.key() != "args" && it.key() != "token")
-            return {false, {}, "invalid argument: " + it.key(), -32602};
-    const auto raw = request["cmd"].get<std::string>();
+
+[[nodiscard]] inline ValidationResult validate_request(const Json& request) {
+    if (!request.is_object()) {
+        return std::unexpected(ValidationError{"invalid request: expected object with string cmd", -32600});
+    }
+    const auto cmd_it = request.find("cmd");
+    if (cmd_it == request.end() || !cmd_it->is_string()) {
+        return std::unexpected(ValidationError{"invalid request: expected object with string cmd", -32600});
+    }
+    for (auto it = request.begin(); it != request.end(); ++it) {
+        if (it.key() != "cmd" && it.key() != "target" && it.key() != "args" && it.key() != "token") {
+            return std::unexpected(ValidationError{"invalid argument: " + it.key(), -32602});
+        }
+    }
+    const std::string& raw = cmd_it->get_ref<const std::string&>();
     const auto& commands = command_registry().at("commands");
-    auto canonical = commands.contains(raw) ? raw : std::string{};
-    if (canonical.empty()) for (auto it = commands.begin(); it != commands.end(); ++it)
-        for (const auto& alias : it.value().value("aliases", Json::array())) if (alias == raw) canonical = it.key();
-    if (canonical.empty()) return {false, {}, "unsupported command: " + raw, -32601};
-    auto invalid = [&](const std::string& key) -> ValidationResult { return {false, canonical, "invalid argument: " + key, -32602}; };
+    std::string canonical;
+    if (commands.contains(raw)) {
+        canonical = raw;
+    } else {
+        for (auto it = commands.begin(); it != commands.end(); ++it) {
+            const Json& aliases = detail::array_or_empty(it.value(), "aliases");
+            if (std::ranges::any_of(aliases, [&](const Json& alias) {
+                    return alias.is_string() && alias.get_ref<const std::string&>() == raw;
+                })) {
+                canonical = it.key();
+                break;
+            }
+        }
+    }
+    if (canonical.empty()) {
+        return std::unexpected(ValidationError{"unsupported command: " + raw, -32601});
+    }
+    auto invalid = [](std::string_view key) -> ValidationResult {
+        return std::unexpected(ValidationError{"invalid argument: " + std::string(key), -32602});
+    };
     const auto& spec = commands.at(canonical);
-    if (request.contains("target") && (!request["target"].is_string() || request["target"].get_ref<const std::string&>().empty())) return invalid("target");
-    if (spec.at("target").value("kind", "none") == "none" && request.contains("target") && request.at("target") != "active") return invalid("target");
-    if (spec.at("target").value("required", false) && !request.contains("target")) return invalid("target");
-    if (request.contains("args") && !request["args"].is_object()) return invalid("args");
-    const auto args = request.value("args", Json::object());
+    const auto target_it = request.find("target");
+    if (target_it != request.end() && (!target_it->is_string() || target_it->get_ref<const std::string&>().empty())) {
+        return invalid("target");
+    }
+    const auto& target_spec = spec.at("target");
+    if (detail::string_or_default(target_spec, "kind", "none") == "none" &&
+        target_it != request.end() && target_it->get_ref<const std::string&>() != "active") {
+        return invalid("target");
+    }
+    if (detail::bool_or_false(target_spec, "required") && target_it == request.end()) {
+        return invalid("target");
+    }
+    const auto args_it = request.find("args");
+    if (args_it != request.end() && !args_it->is_object()) {
+        return invalid("args");
+    }
+    const Json& args = (args_it != request.end()) ? *args_it : detail::empty_json_object();
     const auto& definitions = spec.at("args");
-    for (auto it = args.begin(); it != args.end(); ++it)
-        if (!definitions.contains(it.key()) || !schema_matches(it.value(), definitions.at(it.key()))) return invalid(it.key());
-    for (auto it = definitions.begin(); it != definitions.end(); ++it)
-        if (it.value().value("required", false) && !args.contains(it.key())) return invalid(it.key());
-    for (const auto& group : spec.value("exclusive", Json::array())) {
-        int count = 0; for (const auto& key : group) count += args.contains(key.get<std::string>());
-        if (count > 1) return invalid(group[1].get<std::string>());
+    for (auto it = args.begin(); it != args.end(); ++it) {
+        const auto def_it = definitions.find(it.key());
+        if (def_it == definitions.end() || !schema_matches(it.value(), *def_it)) return invalid(it.key());
     }
-    for (const auto& group : spec.value("together", Json::array())) {
-        int count = 0; for (const auto& key : group) count += args.contains(key.get<std::string>());
-        if (count != 0 && std::cmp_not_equal(count, group.size())) return invalid(group[0].get<std::string>());
+    for (auto it = definitions.begin(); it != definitions.end(); ++it) {
+        if (detail::bool_or_false(it.value(), "required") && !args.contains(it.key())) return invalid(it.key());
     }
-    for (const auto& group : spec.value("exactlyOne", Json::array())) {
-        int count = 0; for (const auto& key : group) count += args.contains(key.get<std::string>());
-        if (count != 1) return invalid(group[0].get<std::string>());
+    auto present_count = [&](const Json& group) {
+        return std::ranges::count_if(group, [&](const Json& key) {
+            return args.contains(key.get_ref<const std::string&>());
+        });
+    };
+    for (const auto& group : detail::array_or_empty(spec, "exclusive")) {
+        if (present_count(group) > 1) return invalid(group[1].get_ref<const std::string&>());
     }
-    const auto dependencies = spec.value("requires", Json::object());
-    for (auto it = dependencies.begin(); it != dependencies.end(); ++it) if (args.contains(it.key()))
-        for (const auto& key : it.value()) if (!args.contains(key.get<std::string>())) return invalid(it.key());
-    return {true, canonical, {}, 0};
+    for (const auto& group : detail::array_or_empty(spec, "together")) {
+        const auto count = present_count(group);
+        if (count != 0 && std::cmp_not_equal(count, group.size())) return invalid(group[0].get_ref<const std::string&>());
+    }
+    for (const auto& group : detail::array_or_empty(spec, "exactlyOne")) {
+        if (present_count(group) != 1) return invalid(group[0].get_ref<const std::string&>());
+    }
+    const Json& dependencies = detail::object_or_empty(spec, "requires");
+    for (auto it = dependencies.begin(); it != dependencies.end(); ++it) {
+        if (args.contains(it.key())) {
+            if (!std::ranges::all_of(it.value(), [&](const Json& key) {
+                return args.contains(key.get_ref<const std::string&>());
+            })) {
+                return invalid(it.key());
+            }
+        }
+    }
+    return canonical;
 }
-inline Json command_input_schema(const Json& spec) {
+
+[[nodiscard]] inline Json command_input_schema(const Json& spec) {
     Json schema = {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}, {"required", Json::array()}};
     for (auto it = spec.at("args").begin(); it != spec.at("args").end(); ++it) {
         auto prop = it.value();
         if (prop.value("required", false)) schema["required"].push_back(it.key());
-        prop.erase("required"); schema["properties"][it.key()] = std::move(prop);
+        prop.erase("required");
+        schema["properties"][it.key()] = std::move(prop);
     }
-    if (spec.at("target").value("kind", "none") != "none") {
+    const auto& target_spec = spec.at("target");
+    if (detail::string_or_default(target_spec, "kind", "none") != "none") {
         schema["properties"]["target"] = {{"type", "string"}, {"minLength", 1}};
-        if (spec.at("target").value("required", false)) schema["required"].push_back("target");
+        if (detail::bool_or_false(target_spec, "required")) schema["required"].push_back("target");
     }
     Json constraints = Json::array();
-    for (const auto& group : spec.value("exclusive", Json::array()))
-        for (std::size_t i = 0; i < group.size(); ++i) for (std::size_t j = i + 1; j < group.size(); ++j)
-            constraints.push_back({{"not", {{"required", Json::array({group[i], group[j]})}}}});
-    for (const auto& group : spec.value("exactlyOne", Json::array())) {
-        Json choices = Json::array(); for (const auto& key : group) choices.push_back({{"required", Json::array({key})}});
-        constraints.push_back({{"oneOf", choices}});
+    for (const auto& group : detail::array_or_empty(spec, "exclusive")) {
+        for (std::size_t i = 0; i < group.size(); ++i) {
+            for (std::size_t j = i + 1; j < group.size(); ++j) {
+                constraints.push_back({{"not", {{"required", Json::array({group[i], group[j]})}}}});
+            }
+        }
     }
-    Json dependencies = spec.value("requires", Json::object());
-    for (const auto& group : spec.value("together", Json::array())) for (const auto& key : group) {
-        Json others = Json::array(); for (const auto& other : group) if (other != key) others.push_back(other);
-        dependencies[key.get<std::string>()] = others;
+    for (const auto& group : detail::array_or_empty(spec, "exactlyOne")) {
+        Json choices = Json::array();
+        for (const auto& key : group) choices.push_back({{"required", Json::array({key})}});
+        constraints.push_back({{"oneOf", std::move(choices)}});
     }
-    if (!constraints.empty()) schema["allOf"] = constraints;
-    if (!dependencies.empty()) schema["dependentRequired"] = dependencies;
+    Json dependencies = detail::object_or_empty(spec, "requires");
+    for (const auto& group : detail::array_or_empty(spec, "together")) {
+        for (const auto& key : group) {
+            Json others = Json::array();
+            for (const auto& other : group) {
+                if (other != key) others.push_back(other);
+            }
+            dependencies[key.get_ref<const std::string&>()] = std::move(others);
+        }
+    }
+    if (!constraints.empty()) schema["allOf"] = std::move(constraints);
+    if (!dependencies.empty()) schema["dependentRequired"] = std::move(dependencies);
     return schema;
 }
-}
+
+} // namespace shellstead

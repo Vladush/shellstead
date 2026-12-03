@@ -1,24 +1,11 @@
 #include "shellstead/ipc.hpp"
+#include "test_support.hpp"
 #include <cstdlib>
 #include <iostream>
 
 namespace {
-void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
-}
-struct TemporaryDirectory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("shellstead-serialization-" + shellstead::uuid());
-    TemporaryDirectory() {
-        std::filesystem::create_directory(path);
-        std::filesystem::permissions(path, std::filesystem::perms::owner_all);
-    }
-    ~TemporaryDirectory() { std::error_code ec; std::filesystem::remove_all(path, ec); }
-    TemporaryDirectory(const TemporaryDirectory&) = delete;
-    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
-    TemporaryDirectory(TemporaryDirectory&&) = delete;
-    TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
-};
+using shellstead::test::require;
+using shellstead::test::TemporaryDirectory;
 }
 int main() {
     using namespace shellstead;

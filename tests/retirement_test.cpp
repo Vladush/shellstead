@@ -1,11 +1,13 @@
 #include "shellstead/retirement.hpp"
+#include "test_support.hpp"
 #include <cstdlib>
 #include <iostream>
+#include <tuple>
 
 namespace {
 using namespace shellstead;
 using namespace std::chrono_literals;
-void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+using shellstead::test::require;
 struct Release {
     std::promise<void> promise;
     bool released = false;
@@ -37,7 +39,7 @@ int main() {
         require(done_one.wait_for(0ms) != std::future_status::ready, "first retirement is still blocked");
         require(barrier.wait_for(0ms) != std::future_status::ready, "close reply cannot skip earlier cleanup");
         bool rejected = false;
-        try { queue.reserve(); } catch (const std::runtime_error&) { rejected = true; }
+        try { std::ignore = queue.reserve(); } catch (const std::runtime_error&) { rejected = true; }
         require(rejected, "out-of-order completion metadata must count against admission");
         require(queue.status().at("outstanding") == 2, "completed suffix stays accounted for");
         release.release();
@@ -46,12 +48,12 @@ int main() {
         require(queue.status().at("admitted") == 0, "cleanup releases admission");
         auto a = queue.reserve(), b = queue.reserve(), c = queue.reserve();
         rejected = false;
-        try { queue.reserve(); } catch (const std::runtime_error&) { rejected = true; }
+        try { std::ignore = queue.reserve(); } catch (const std::runtime_error&) { rejected = true; }
         require(rejected, "live owners also count against admission");
         a.reset(); b.reset(); c.reset();
         queue.shutdown(); queue.shutdown();
         rejected = false;
-        try { queue.reserve(); } catch (const std::runtime_error&) { rejected = true; }
+        try { std::ignore = queue.reserve(); } catch (const std::runtime_error&) { rejected = true; }
         require(rejected, "shutdown stops admission");
         std::cout << "Retirement: bounded admission, independent cleanup, ordered close barrier and shutdown passed\n";
     } catch (const std::exception& error) {

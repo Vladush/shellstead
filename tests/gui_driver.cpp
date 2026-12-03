@@ -4,6 +4,7 @@
 #include "terminal_item.hpp"
 #include "webengine_plugin.hpp"
 #include "shellstead/ipc.hpp"
+#include "test_support.hpp"
 #include <QApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -24,10 +25,12 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <ranges>
 #include <span>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -100,7 +103,7 @@ int main(int argc,char**argv) {
     engine.rootContext()->setContextProperty("controller",&bridge);
     engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));if(engine.rootObjects().isEmpty())return 3;
     auto window=qobject_cast<QQuickWindow*>(engine.rootObjects().front());
-    auto require=[](bool condition,const char* message){if(!condition)throw std::runtime_error(message);};
+    using shellstead::test::require;
     auto wait=[&](auto condition,const char*message){require(QTest::qWaitFor(condition,8000),message);};
     auto rpc=[&](std::string cmd,Json args=Json::object(),std::string target="active") {
         if(args.is_null())args=Json::object();
@@ -248,7 +251,7 @@ int main(int argc,char**argv) {
             require(tiles.size() == 2, "persist-verify hidden companion count mismatch");
             require(tiles.front().toMap().value(QStringLiteral("name")).toString() == QStringLiteral("watcher"),
                     "persist-verify promoted lead tile was not restored");
-            require(std::none_of(tiles.begin(), tiles.end(), [](const QVariant& entry) {
+            require(std::ranges::none_of(tiles, [](const QVariant& entry) {
                 return entry.toMap().value(QStringLiteral("name")).toString() == QStringLiteral("metrics");
             }), "persist-verify hidden companion metrics reappeared");
             const QString currentRootId = window->property("currentRootSession").toMap().value(QStringLiteral("id")).toString();
@@ -376,19 +379,18 @@ int main(int argc,char**argv) {
                         return current.contains("\nMP_")||current.startsWith("MP_");
                     });
                 }, "multipane output start timed out");
-                std::atomic<bool> stopProbe{false};
                 std::vector<double> rpcSamples;
-                std::thread probeThread([&]{
-                    while(!stopProbe.load()) {
-                        const auto rpcStart=Clock::now();
-                        (void)rpc("tree");
-                        rpcSamples.push_back(std::chrono::duration<double,std::milli>(Clock::now()-rpcStart).count());
-                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    }
-                });
-                const auto [count,seconds,intervals]=measureSwaps(500,6000);
-                stopProbe.store(true);
-                probeThread.join();
+                const auto [count, seconds, intervals] = [&] {
+                    std::jthread probeThread([&](std::stop_token stop) {
+                        while (!stop.stop_requested()) {
+                            const auto rpcStart = Clock::now();
+                            std::ignore = rpc("tree");
+                            rpcSamples.push_back(std::chrono::duration<double, std::milli>(Clock::now() - rpcStart).count());
+                            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                        }
+                    });
+                    return measureSwaps(500, 6000);
+                }();
                 items.clear();collectTerminals(window->contentItem(),items);
                 const auto diag=bridge.diagnostics();
                 report.update({{"method","16 live scrolling panes in Dashboard (8 vertically split sessions, ~66 lines/s per pane with ANSI colors and UTF-8 glyphs) over 6 s continuously running Qt event loop plus concurrent background control RPC probes. Callbacks are not compositor presentation or photon latency."},
@@ -568,7 +570,7 @@ int main(int argc,char**argv) {
             if (!webenginePlugin.available) {
                 const auto versionResult = rpc("version");
                 const auto& caps = versionResult.at("capabilities");
-                require(std::find(caps.begin(), caps.end(), "html-overlay") == caps.end(),
+                require(std::ranges::find(caps, "html-overlay") == caps.end(),
                         "html-overlay should be absent without the WebEngine plugin");
                 const auto rejected = Json::parse(shellstead::rpc(endpoint, {
                     {"cmd", "session.overlay.open"},
@@ -580,7 +582,7 @@ int main(int argc,char**argv) {
             } else {
                 const auto versionResult = rpc("version");
                 const auto& caps = versionResult.at("capabilities");
-                require(std::find(caps.begin(), caps.end(), "html-overlay") != caps.end(),
+                require(std::ranges::find(caps, "html-overlay") != caps.end(),
                         "html-overlay capability missing when WebEngine plugin is loaded");
                 rpc("session.overlay.open",
                     {{"html", "<html><head><title>Shellstead HTML</title></head><body><p>WebOverlay ok</p></body></html>"},

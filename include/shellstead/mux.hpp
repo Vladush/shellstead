@@ -26,12 +26,12 @@ public:
     MuxState(MuxState&&) = delete;
     MuxState& operator=(MuxState&&) = delete;
     void start();
-    Json shutdown(); // explicit final persistence attempt; destruction never saves
-    ControlReply dispatch(const Json&);
+    [[nodiscard]] Json shutdown(); // explicit final persistence attempt; destruction never saves
+    [[nodiscard]] ControlReply dispatch(const Json&);
     void tick();
     [[nodiscard]] bool should_stop() const;
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
 };
 }

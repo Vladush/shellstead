@@ -1,4 +1,5 @@
 #include "shellstead/mux.hpp"
+#include "test_support.hpp"
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -14,24 +15,9 @@
 namespace {
 using shellstead::Json;
 using namespace std::chrono_literals;
-
-void require(bool condition, const std::string& message) {
-    if (!condition) throw std::runtime_error(message);
-}
-struct TemporaryDirectory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-        ("shellstead-mux-restore-" + shellstead::uuid());
-    TemporaryDirectory() {
-        require(std::filesystem::create_directory(path), "create fixture directory");
-        // Match daemon state-directory permissions regardless of the host umask.
-        std::filesystem::permissions(path, std::filesystem::perms::owner_all);
-    }
-    ~TemporaryDirectory() { std::error_code error; std::filesystem::remove_all(path, error); }
-    TemporaryDirectory(const TemporaryDirectory&) = delete;
-    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
-    TemporaryDirectory(TemporaryDirectory&&) = delete;
-    TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
-};
+using shellstead::test::eventually;
+using shellstead::test::require;
+using shellstead::test::TemporaryDirectory;
 void write(const std::filesystem::path& path, const std::string& contents) {
     std::ofstream stream(path, std::ios::binary); stream << contents;
     require(bool(stream), "write fixture");
@@ -40,15 +26,6 @@ std::string read(const std::filesystem::path& path) {
     std::ifstream stream(path, std::ios::binary);
     require(bool(stream), "read fixture: " + shellstead::fs_string(path));
     return {std::istreambuf_iterator<char>(stream), {}};
-}
-template<class Check> void eventually(Check check, const std::string& description) {
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    for (;;) {
-        if (check()) return;
-        if (std::chrono::steady_clock::now() >= deadline) break;
-        std::this_thread::sleep_for(10ms);
-    }
-    throw std::runtime_error("timed out waiting for " + description);
 }
 shellstead::MuxOptions options_for(const TemporaryDirectory& temporary) {
     shellstead::MuxOptions options;

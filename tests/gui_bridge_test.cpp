@@ -4,6 +4,7 @@
 #include "webengine_plugin.hpp"
 #include "window_activation.hpp"
 #include "shellstead/ipc.hpp"
+#include "test_support.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QMenu>
@@ -18,7 +19,7 @@
 
 namespace {
 using namespace shellstead;
-void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+using shellstead::test::require;
 struct Peer {
     std::mutex mutex;
     std::condition_variable gate;

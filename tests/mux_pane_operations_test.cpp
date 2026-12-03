@@ -1,4 +1,5 @@
 #include "shellstead/mux.hpp"
+#include "test_support.hpp"
 #include <condition_variable>
 #include <cstdlib>
 #include <iostream>
@@ -7,20 +8,9 @@
 namespace {
 using namespace shellstead;
 using namespace std::chrono_literals;
-void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
-template<class F> void eventually(F check, const char* message) {
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (!check()) { require(std::chrono::steady_clock::now() < deadline, message); std::this_thread::sleep_for(2ms); }
-}
-struct TemporaryDirectory {
-    std::filesystem::path path = std::filesystem::temp_directory_path() / ("ss-pane-ops-" + uuid());
-    TemporaryDirectory() { std::filesystem::create_directory(path); }
-    ~TemporaryDirectory() { std::error_code error; std::filesystem::remove_all(path, error); }
-    TemporaryDirectory(const TemporaryDirectory&) = delete;
-    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
-    TemporaryDirectory(TemporaryDirectory&&) = delete;
-    TemporaryDirectory& operator=(TemporaryDirectory&&) = delete;
-};
+using shellstead::test::eventually;
+using shellstead::test::require;
+using shellstead::test::TemporaryDirectory;
 struct Gate {
     std::mutex mutex;
     std::condition_variable changed;

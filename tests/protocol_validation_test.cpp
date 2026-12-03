@@ -2,17 +2,18 @@
 #include <atomic>
 #include <barrier>
 #include <iostream>
+#include <regex>
 #include <thread>
 #include <vector>
 
 namespace {
 using shellstead::Json;
 bool valid_name(const std::string& name) {
-    return shellstead::validate_request({{"cmd", "workspace.new"}, {"args", {{"name", name}}}}).ok;
+    return shellstead::validate_request({{"cmd", "workspace.new"}, {"args", {{"name", name}}}}).has_value();
 }
 bool valid_color(const std::string& color) {
     return shellstead::validate_request({{"cmd", "session.status"}, {"target", "active"},
-        {"args", {{"status", "active"}, {"color", color}}}}).ok;
+        {"args", {{"status", "active"}, {"color", color}}}}).has_value();
 }
 }
 int main() {
@@ -65,8 +66,8 @@ int main() {
         if (shellstead::schema_pattern_matches(std::string("before\0after", 12), pattern)) ++failures;
     }
     if (shellstead::schema_pattern_matches("text", "[")) ++failures;
-    if (shellstead::validate_request({{"cmd", "session.rename"}, {"target", "active"}, {"args", {{"name", std::string("a\0b", 3)}}}}).ok) ++failures;
-    if (shellstead::validate_request({{"cmd", "window.new"}, {"args", {{"name", std::string("w\0x", 3)}}}}).ok) ++failures;
+    if (shellstead::validate_request({{"cmd", "session.rename"}, {"target", "active"}, {"args", {{"name", std::string("a\0b", 3)}}}}).has_value()) ++failures;
+    if (shellstead::validate_request({{"cmd", "window.new"}, {"args", {{"name", std::string("w\0x", 3)}}}}).has_value()) ++failures;
     bool depth_rejected = false;
     try {
         (void)shellstead::parse_json_bounded(std::string(66, '[') + std::string(66, ']'));

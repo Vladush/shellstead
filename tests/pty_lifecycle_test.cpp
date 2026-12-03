@@ -1,4 +1,7 @@
 #include "shellstead/pty_session.hpp"
+#include "shellstead/protocol.hpp"
+#include "test_support.hpp"
+#include "../src/posix_util.hpp"
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -18,9 +21,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
 #endif
 
 using namespace std::chrono_literals;
@@ -29,9 +29,8 @@ using shellstead::PtySession;
 using shellstead::SpawnOptions;
 
 namespace {
-void require(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
-}
+using shellstead::test::require;
+using shellstead::test::TemporaryDirectory;
 struct State {
     std::mutex mutex;
     std::condition_variable changed;
@@ -167,29 +166,31 @@ int fixture(const std::string& mode, const char* path) {
         int open_fd = -1;
         while (input >> open_fd) baseline.insert(open_fd);
         for (int fd = 3; fd < 512; ++fd) {
-            if (!baseline.contains(fd) && ::fcntl(fd, F_GETFD) != -1) return 9; // NOLINT(cppcoreguidelines-pro-type-vararg)
+            if (!baseline.contains(fd) && shellstead::posix::fcntl_getfd(fd) != -1) return 9;
         }
         std::this_thread::sleep_for(120ms);
         return 0;
     }
     ::signal(SIGHUP, SIG_IGN); ::signal(SIGTERM, SIG_IGN);
-    std::array<int, 2> ready{-1, -1}; if (::pipe(ready.data()) < 0) return 2;
+    std::array<int, 2> raw_ready{-1, -1}; if (::pipe(raw_ready.data()) < 0) return 2;
+    shellstead::UniqueFd ready_read(raw_ready[0]);
+    shellstead::UniqueFd ready_write(raw_ready[1]);
     auto leader = ::fork(); if (leader < 0) return 3;
     if (leader == 0) {
-        ::close(ready[0]); ::setpgid(0, 0);
+        ready_read.reset(); ::setpgid(0, 0);
         if (mode == "leaderless") {
             auto child = ::fork(); if (child < 0) ::_exit(4);
             if (child > 0) ::_exit(0);
         }
         auto self = ::getpid();
-        if (::write(ready[1], &self, sizeof(self)) != sizeof(self)) ::_exit(5);
-        ::close(ready[1]);
+        if (::write(ready_write.get(), &self, sizeof(self)) != sizeof(self)) ::_exit(5);
+        ready_write.reset();
         for (;;) ::pause();
     }
-    ::close(ready[1]); ::setpgid(leader, leader);
+    ready_write.reset(); ::setpgid(leader, leader);
     pid_t survivor = -1;
-    if (::read(ready[0], &survivor, sizeof(survivor)) != sizeof(survivor)) return 6;
-    ::close(ready[0]);
+    if (::read(ready_read.get(), &survivor, sizeof(survivor)) != sizeof(survivor)) return 6;
+    ready_read.reset();
     if (::tcsetpgrp(STDIN_FILENO, leader) < 0) return 7;
     if (mode == "leaderless") while (::waitpid(leader, nullptr, 0) < 0 && errno == EINTR) {}
     {
@@ -261,27 +262,17 @@ void owned_foreground_cleanup(const std::string& executable, const std::string& 
 }
 
 void concurrent_spawns_do_not_leak_fds(const std::string& executable) {
-    std::string dir_tmpl = "/tmp/shellstead-pty-race-XXXXXX";
-    require(::mkdtemp(dir_tmpl.data()) != nullptr, "mkdtemp failed");
-    const std::string directory = dir_tmpl;
-    struct DirGuard {
-        std::filesystem::path dir;
-        explicit DirGuard(std::filesystem::path value) noexcept : dir(std::move(value)) {}
-        ~DirGuard() { std::filesystem::remove_all(dir); }
-        DirGuard(const DirGuard&) = delete;
-        DirGuard& operator=(const DirGuard&) = delete;
-        DirGuard(DirGuard&&) = delete;
-        DirGuard& operator=(DirGuard&&) = delete;
-    } guard{directory};
+    const TemporaryDirectory temp("shellstead-pty-race-");
+    const auto directory = shellstead::fs_string(temp.path);
 
-    const auto baseline_path = std::filesystem::path(directory) / "baseline";
+    const auto baseline_path = temp.path / "baseline";
     {
         std::ofstream out(baseline_path);
         for (int fd = 3; fd < 512; ++fd) {
-            if (::fcntl(fd, F_GETFD) != -1) out << fd << '\n'; // NOLINT(cppcoreguidelines-pro-type-vararg)
+            if (shellstead::posix::fcntl_getfd(fd) != -1) out << fd << '\n';
         }
     }
-    const auto bad_script = std::filesystem::path(directory) / "bad.sh";
+    const auto bad_script = temp.path / "bad.sh";
     {
         std::ofstream out(bad_script);
         out << "#!/nonexistent-shellstead-interp\n";
@@ -370,7 +361,7 @@ int main(int argc, char** argv) {
 #ifdef __linux__
         // Reap deliberately orphaned fixture children ourselves, including in
         // containers whose PID 1 does not run a normal init reaper.
-        require(::prctl(PR_SET_CHILD_SUBREAPER, 1) == 0, "cannot enable fixture subreaping"); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        require(shellstead::posix::prctl_set_child_subreaper() == 0, "cannot enable fixture subreaping");
 #endif
         cancellation_precedes_join(); lifecycle_serializes_resize_stop(); backpressure_timeout_recovers();
 #ifndef _WIN32

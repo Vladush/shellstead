@@ -1,20 +1,26 @@
 #include "shellstead/mux.hpp"
+#include "shellstead/signal_flag.hpp"
 #include <CLI/CLI.hpp>
 #include <csignal>
 #include <iostream>
 #include <thread>
 
-namespace { volatile std::sig_atomic_t interrupted = 0; /* NOLINT(cppcoreguidelines-avoid-non-const-global-variables) */ void signal_handler(int) { interrupted = 1; } }
 int main(int argc, char** argv) {
-    CLI::App app{"shellstead detached PTY and VT owner"}; argv = app.ensure_utf8(argv);
+    CLI::App app{"shellstead detached PTY and VT owner"};
+    argv = app.ensure_utf8(argv);
     shellstead::MuxOptions options;
     shellstead::ServerOptions server_options;
-    std::string ready_file; bool tcp_only = false; int tcp_port = -1;
-    app.add_option("--socket", options.socket); app.add_option("--token-file", options.token_file);
+    std::string ready_file;
+    bool tcp_only = false;
+    int tcp_port = -1;
+    app.add_option("--socket", options.socket);
+    app.add_option("--token-file", options.token_file);
     app.add_option("--tcp-port", tcp_port)->check(CLI::Range(0, 65535));
-    app.add_flag("--tcp-only", tcp_only); app.add_option("--ready-file", ready_file);
-    app.add_option("--cwd", options.cwd); app.add_option("--layout-file", options.layout_file);
-    auto restore_option = app.add_option("--restore-mode", options.restore_mode)->check(CLI::IsMember({"layout", "commands"}));
+    app.add_flag("--tcp-only", tcp_only);
+    app.add_option("--ready-file", ready_file);
+    app.add_option("--cwd", options.cwd);
+    app.add_option("--layout-file", options.layout_file);
+    auto* restore_option = app.add_option("--restore-mode", options.restore_mode)->check(CLI::IsMember({"layout", "commands"}));
     app.add_option("shell", options.shell)->expected(-1);
     CLI11_PARSE(app, argc, argv);
     options.restore_mode_explicit = restore_option->count() != 0;
@@ -23,17 +29,22 @@ int main(int argc, char** argv) {
         if (options.cwd.empty()) options.cwd = shellstead::fs_string(std::filesystem::current_path());
         if (options.shell.empty()) {
 #ifdef _WIN32
-            auto shell = shellstead::environment_value("COMSPEC"); options.shell = {shell.empty() ? "cmd.exe" : shell, "/D", "/Q"};
+            auto shell = shellstead::environment_value("COMSPEC");
+            options.shell = {shell.empty() ? "cmd.exe" : shell, "/D", "/Q"};
 #else
-            auto shell = shellstead::environment_value("SHELL"); options.shell = {shell.empty() ? "/bin/sh" : shell, "-i"};
+            auto shell = shellstead::environment_value("SHELL");
+            options.shell = {shell.empty() ? "/bin/sh" : shell, "-i"};
 #endif
         }
         if (tcp_only && tcp_port < 0) throw std::runtime_error("TCP-only mode requires --tcp-port");
         options.child_endpoint = options.socket;
-        server_options.socket_path = options.socket; server_options.unix_enabled = !tcp_only;
+        server_options.socket_path = options.socket;
+        server_options.unix_enabled = !tcp_only;
         if (tcp_port >= 0) {
             server_options.tcp_port = static_cast<std::uint16_t>(tcp_port);
-            if (options.token_file.empty()) options.token_file = shellstead::fs_string(shellstead::fs_path(options.socket).parent_path() / "shellstead.token");
+            if (options.token_file.empty()) {
+                options.token_file = shellstead::fs_string(shellstead::fs_path(options.socket).parent_path() / "shellstead.token");
+            }
             server_options.token_path = options.token_file;
         }
         std::unique_ptr<shellstead::MuxState> state;
@@ -41,24 +52,29 @@ int main(int argc, char** argv) {
         shellstead::ControlServer server(server_options, [&](const shellstead::Json& request) -> shellstead::ControlReply {
             if (!ready) return shellstead::failure("daemon is starting");
             auto reply = state->dispatch(request);
-            if (request.value("cmd", shellstead::Json{}) == "version" && !reply.completion.valid() && reply.response.value("ok", false))
-                reply.response["result"]["transport"] = {{"deferred", server.deferred_requests()},
+            if (request.value("cmd", shellstead::Json{}) == "version" && !reply.completion.valid() && reply.response.value("ok", false)) {
+                reply.response["result"]["transport"] = {
+                    {"deferred", server.deferred_requests()},
                     {"deferredLimit", server_options.max_deferred_requests}};
+            }
             return reply;
         });
-        std::signal(SIGINT, signal_handler); std::signal(SIGTERM, signal_handler);
+        shellstead::install_termination_handlers();
 #ifndef _WIN32
         std::signal(SIGHUP, SIG_IGN);
         std::signal(SIGPIPE, SIG_IGN);
 #endif
         server.start();
         if (tcp_only) options.child_endpoint = "tcp://127.0.0.1:" + std::to_string(server.tcp_port());
-        state = std::make_unique<shellstead::MuxState>(options); state->start(); ready = true;
-        shellstead::Json info = {{"ready", true}, {"socket", options.child_endpoint}, {"tcp_port", server.tcp_port()}, {"protocol", 1}};
+        state = std::make_unique<shellstead::MuxState>(options);
+        state->start();
+        ready = true;
+        shellstead::Json info = {{"ready", true}, {"socket", options.child_endpoint},
+            {"tcp_port", server.tcp_port()}, {"protocol", 1}};
         if (!ready_file.empty()) shellstead::write_private_file(ready_file, info.dump() + "\n");
         std::cout << info.dump() << '\n' << std::flush;
         int exit_code = 0;
-        while (!interrupted && !state->should_stop()) {
+        while (!shellstead::termination_requested() && !state->should_stop()) {
             try {
                 state->tick();
             } catch (const std::exception& error) {
@@ -70,8 +86,14 @@ int main(int argc, char** argv) {
         }
         server.stop();
         const auto persistence = state->shutdown();
-        if (!persistence.value("error", std::string{}).empty())
-            std::cerr << "shellstead-muxd: final layout persistence failed: " << persistence.at("error").get<std::string>() << '\n';
-        state.reset(); return exit_code;
-    } catch (const std::exception& error) { std::cerr << "shellstead-muxd: " << error.what() << '\n'; return 1; }
+        if (!persistence.value("error", std::string{}).empty()) {
+            std::cerr << "shellstead-muxd: final layout persistence failed: "
+                      << persistence.at("error").get_ref<const std::string&>() << '\n';
+        }
+        state.reset();
+        return exit_code;
+    } catch (const std::exception& error) {
+        std::cerr << "shellstead-muxd: " << error.what() << '\n';
+        return 1;
+    }
 }

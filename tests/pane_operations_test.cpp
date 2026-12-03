@@ -1,14 +1,16 @@
 #include "shellstead/pane_operations.hpp"
 #include "shellstead/retirement.hpp"
+#include "test_support.hpp"
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
-#include <thread>
+#include <tuple>
 
 namespace {
 using namespace shellstead;
 using namespace std::chrono_literals;
-void require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+using shellstead::test::eventually;
+using shellstead::test::require;
 struct Gate {
     std::promise<void> promise;
     std::shared_future<void> future = promise.get_future().share();
@@ -21,9 +23,8 @@ struct Gate {
     Gate& operator=(Gate&&) = delete;
     void release() { if (!released) { released = true; promise.set_value(); } }
 };
-template<class F> void eventually(F check, const char* message) {
-    const auto end = std::chrono::steady_clock::now() + 3s;
-    while (!check()) { require(std::chrono::steady_clock::now() < end, message); std::this_thread::sleep_for(2ms); }
+template<class F> void eventually3s(F check, const char* message) {
+    eventually(std::move(check), message, 3s, 2ms);
 }
 void done(const ControlReply& reply, bool ok = true) {
     require(reply.completion.wait_for(3s) == std::future_status::ready, "operation completed");
@@ -40,10 +41,10 @@ void ordering() {
     auto b = operations.submit({"b"}, [order] { require((*order)++ == 2, "new request cannot pass older multi-pane request"); return success(); });
     auto cancelled = operations.submit({"a"}, []() -> Json { throw std::runtime_error("cancelled task ran"); });
     bool full = false;
-    try { operations.submit({"c"}, [] { return success(); }); } catch (const std::runtime_error&) { full = true; }
+    try { std::ignore = operations.submit({"c"}, [] { return success(); }); } catch (const std::runtime_error&) { full = true; }
     require(full, "active and queued tasks are bounded");
     cancelled.cancel(); cancelled.cancel(); done(cancelled, false);
-    eventually([&] { return operations.status().at("outstanding") == 3; }, "cancel frees operation admission");
+    eventually3s([&] { return operations.status().at("outstanding") == 3; }, "cancel frees operation admission");
     auto c = operations.submit({"c"}, [] { return success(); }); done(c);
     require(ab.completion.wait_for(0ms) != std::future_status::ready && b.completion.wait_for(0ms) != std::future_status::ready,
             "blocked same-pane tasks do not occupy free workers");
@@ -52,7 +53,7 @@ void ordering() {
     auto recovery = operations.submit({"a"}, [] { return success(); }); done(recovery);
     operations.shutdown(); operations.shutdown();
     bool stopped = false;
-    try { operations.submit({"a"}, [] { return success(); }); } catch (const std::runtime_error&) { stopped = true; }
+    try { std::ignore = operations.submit({"a"}, [] { return success(); }); } catch (const std::runtime_error&) { stopped = true; }
     require(stopped, "shutdown rejects operation admission");
 }
 void detached_fence() {
