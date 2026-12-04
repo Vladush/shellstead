@@ -2,9 +2,11 @@
 #include "terminal_item.hpp"
 #include "test_support.hpp"
 #include <QApplication>
+#include <QCoreApplication>
 #include <QSignalSpy>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QWheelEvent>
 #include <iostream>
 #include <memory>
 
@@ -95,6 +97,29 @@ void testEmptyPaneDestruction(Bridge& bridge) {
     require(bridge.diagnostics().value(QStringLiteral("subscriptions")).toInt() == 0,
             "Empty paneId should not leave any bridge subscriptions");
 }
+
+void testWheelScrollHandling(Bridge& bridge) {
+    TerminalItem item;
+    item.setBridge(&bridge);
+    item.setPaneId(QStringLiteral("pane-wheel"));
+
+    item.setViewOnly(true);
+    QWheelEvent viewOnlyWheel(QPointF(10, 10), QPointF(10, 10), QPoint(0, 12), QPoint(0, 0),
+                              Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+    QCoreApplication::sendEvent(&item, &viewOnlyWheel);
+    require(!viewOnlyWheel.isAccepted(), "viewOnly TerminalItem must ignore wheel events for parent scrolling");
+
+    item.setViewOnly(false);
+    QWheelEvent pixelWheel(QPointF(10, 10), QPointF(10, 10), QPoint(0, 10), QPoint(0, 0),
+                           Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+    QCoreApplication::sendEvent(&item, &pixelWheel);
+    require(pixelWheel.isAccepted(), "interactive TerminalItem should accept pixelDelta wheel events");
+
+    QWheelEvent smallAngleWheel(QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, 20),
+                                Qt::NoButton, Qt::NoModifier, Qt::ScrollEnd, false);
+    QCoreApplication::sendEvent(&item, &smallAngleWheel);
+    require(smallAngleWheel.isAccepted(), "interactive TerminalItem should accept angleDelta wheel events");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -104,6 +129,7 @@ int main(int argc, char** argv) {
         testDestructionWithFrameReset(bridge);
         testRebindPaneAndBridge(bridge);
         testEmptyPaneDestruction(bridge);
+        testWheelScrollHandling(bridge);
         std::cout << "PASS: TerminalItem destruction, pane rebind, and empty pane reset verified\n";
         return 0;
     } catch (const std::exception& error) {
