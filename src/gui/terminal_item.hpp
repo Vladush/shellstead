@@ -87,6 +87,8 @@ private:
     QVariantMap frame_;
     QSize cellSize_{9, 19}, lastSize_;
     int fontSize_ = 14;
+    int scrollRemainderPx_ = 0;
+    int scrollRemainderAngle_ = 0;
     bool viewOnly_ = false, cursorOn_ = true;
     QTimer resizeTimer_, blinkTimer_;
     QPoint selectionStart_{-1, -1}, selectionEnd_{-1, -1};

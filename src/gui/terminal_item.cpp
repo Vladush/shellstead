@@ -268,8 +268,35 @@ void TerminalItem::mouseDoubleClickEvent(QMouseEvent* event) {
     event->accept();
 }
 void TerminalItem::wheelEvent(QWheelEvent* event) {
-    const int rows = -event->angleDelta().y() / 40;
-    if (rows != 0 && bridge() && !viewOnly_) bridge()->command("shellstead.scroll", {{"rows", rows}}, lease_.paneId());
+    if (viewOnly_) {
+        event->ignore();
+        return;
+    }
+    int rows = 0;
+    const int pxY = event->pixelDelta().y();
+    const int angleY = event->angleDelta().y();
+    if (pxY != 0) {
+        scrollRemainderAngle_ = 0;
+        scrollRemainderPx_ += pxY;
+        const int step = qMax(1, cellSize_.height());
+        const int whole = scrollRemainderPx_ / step;
+        scrollRemainderPx_ -= whole * step;
+        rows = -whole;
+    } else if (angleY != 0) {
+        scrollRemainderPx_ = 0;
+        scrollRemainderAngle_ += angleY;
+        constexpr int kAngleStep = 40;
+        const int whole = scrollRemainderAngle_ / kAngleStep;
+        scrollRemainderAngle_ -= whole * kAngleStep;
+        rows = -whole;
+    }
+    if (event->phase() == Qt::ScrollEnd) {
+        scrollRemainderPx_ = 0;
+        scrollRemainderAngle_ = 0;
+    }
+    if (rows != 0 && bridge() && !lease_.paneId().isEmpty()) {
+        bridge()->command("shellstead.scroll", {{"rows", rows}}, lease_.paneId());
+    }
     event->accept();
 }
 
