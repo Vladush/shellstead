@@ -66,6 +66,7 @@ void TerminalItem::setFontSize(int size) {
 }
 void TerminalItem::setBridge(Bridge* value) {
     if (bridge() == value) return;
+    resetScrollRemainders();
     if (auto* previous = bridge()) disconnect(previous, nullptr, this, nullptr);
     const QString id = lease_.paneId();
     lease_.bind(value, id);
@@ -74,6 +75,7 @@ void TerminalItem::setBridge(Bridge* value) {
         connect(value, &Bridge::frameReceived, this, &TerminalItem::receive);
         connect(value, &Bridge::frameReset, this, [this](const QString& resetId) {
             if (resetId.isEmpty() || resetId != lease_.paneId()) return;
+            resetScrollRemainders();
             frame_.clear(); lastSize_ = {}; selectionStart_ = selectionEnd_ = {-1, -1}; update(); scheduleResize();
         });
         receive(id, value->cachedFrame(id));
@@ -82,6 +84,7 @@ void TerminalItem::setBridge(Bridge* value) {
 }
 void TerminalItem::setPaneId(const QString& value) {
     if (value == lease_.paneId()) return;
+    resetScrollRemainders();
     Bridge* activeBridge = bridge();
     lease_.bind(activeBridge, value);
     frame_.clear(); lastSize_ = {};
@@ -272,6 +275,7 @@ void TerminalItem::wheelEvent(QWheelEvent* event) {
         event->ignore();
         return;
     }
+    if (event->phase() == Qt::ScrollBegin) resetScrollRemainders();
     int rows = 0;
     const int pxY = event->pixelDelta().y();
     const int angleY = event->angleDelta().y();
@@ -294,10 +298,13 @@ void TerminalItem::wheelEvent(QWheelEvent* event) {
         scrollRemainderPx_ = 0;
         scrollRemainderAngle_ = 0;
     }
-    if (rows != 0 && bridge() && !lease_.paneId().isEmpty()) {
-        bridge()->command("shellstead.scroll", {{"rows", rows}}, lease_.paneId());
-    }
+    if (rows != 0) scrollByRows(rows);
     event->accept();
+}
+
+void TerminalItem::scrollByRows(int rows) {
+    if (bridge() && !lease_.paneId().isEmpty())
+        bridge()->command("shellstead.scroll", {{"rows", rows}}, lease_.paneId());
 }
 
 QString TerminalItem::visibleText() const {

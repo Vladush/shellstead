@@ -27,7 +27,12 @@ public:
     [[nodiscard]] QString paneId() const { return lease_.paneId(); }
     void setPaneId(const QString&);
     [[nodiscard]] bool viewOnly() const { return viewOnly_; }
-    void setViewOnly(bool value) { viewOnly_ = value; emit viewOnlyChanged(); }
+    void setViewOnly(bool value) {
+        if (viewOnly_ == value) return;
+        viewOnly_ = value;
+        resetScrollRemainders();
+        emit viewOnlyChanged();
+    }
     [[nodiscard]] QVariantMap frame() const { return frame_; }
     [[nodiscard]] QSize cellSize() const { return cellSize_; }
     [[nodiscard]] bool cursorOn() const { return cursorOn_; }
@@ -66,6 +71,8 @@ private:
     void receive(const QString&, const QVariantMap&);
     void send(const QString&) const;
     void sendKey(QKeyEvent*, int action) const;
+    void resetScrollRemainders() noexcept { scrollRemainderPx_ = 0; scrollRemainderAngle_ = 0; }
+    virtual void scrollByRows(int rows);
     QSet<int> pressed_;
     void scheduleResize();
     class SurfaceLease {
