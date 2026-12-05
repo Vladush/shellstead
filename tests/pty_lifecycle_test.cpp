@@ -29,7 +29,9 @@ using shellstead::PtySession;
 using shellstead::SpawnOptions;
 
 namespace {
+using shellstead::test::eventually;
 using shellstead::test::require;
+using shellstead::test::ScopeExit;
 using shellstead::test::TemporaryDirectory;
 struct State {
     std::mutex mutex;
@@ -212,47 +214,33 @@ bool running(pid_t pid) {
 #endif
 }
 void owned_foreground_cleanup(const std::string& executable, const std::string& mode) {
-    std::string dir_tmpl = "/tmp/shellstead-pty-XXXXXX";
-    require(::mkdtemp(dir_tmpl.data()) != nullptr, "mkdtemp failed");
-    const std::string directory = dir_tmpl;
-    auto marker = std::filesystem::path(directory) / "ready";
+    TemporaryDirectory temp("shellstead-pty-");
+    const std::string directory = temp.path.string();
+    auto marker = temp.path / "ready";
     pid_t survivor = -1, shell = -1;
-    struct Cleanup {
-        std::filesystem::path path; pid_t* survivor = nullptr; pid_t* shell = nullptr;
-        Cleanup(std::filesystem::path p, pid_t& s, pid_t& sh) : path(std::move(p)), survivor(&s), shell(&sh) {}
-        ~Cleanup() {
-            if (*survivor > 0 && ::getsid(*survivor) == *shell) ::kill(*survivor, SIGKILL);
+    const ScopeExit cleanup([&] {
+        if (survivor > 0 && ::getsid(survivor) == shell) ::kill(survivor, SIGKILL);
 #ifdef __linux__
-            if (*survivor > 0) while (::waitpid(*survivor, nullptr, 0) < 0 && errno == EINTR) {}
+        if (survivor > 0) while (::waitpid(survivor, nullptr, 0) < 0 && errno == EINTR) {}
 #endif
-            std::filesystem::remove_all(path);
-        }
-        Cleanup(const Cleanup&) = delete;
-        Cleanup& operator=(const Cleanup&) = delete;
-        Cleanup(Cleanup&&) = delete;
-        Cleanup& operator=(Cleanup&&) = delete;
-    } cleanup{directory, survivor, shell};
+    });
     PtySession session;
     std::atomic<bool> exited = false;
     SpawnOptions options; options.cwd = directory; options.argv = {executable, "--fixture", mode, marker.string()};
     session.spawn(options, [&](int) { exited = true; });
-    auto deadline = std::chrono::steady_clock::now() + 3s;
-    while (std::chrono::steady_clock::now() < deadline) {
-        std::ifstream input(marker); if ((input >> survivor >> shell) && survivor > 0) break;
-        std::this_thread::sleep_for(10ms);
-    }
+    eventually([&] {
+        std::ifstream input(marker);
+        return bool(input >> survivor >> shell) && survivor > 0;
+    }, "foreground fixture was not ready", 3s, 10ms);
     require(survivor > 0 && running(survivor), "foreground fixture was not ready");
     require(::getpgid(survivor) != shell, "fixture did not create a separate foreground group");
     if (mode == "parent-exits") {
-        while (!exited && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(10ms);
-        require(exited, "shell exit was not observed while a descendant kept the PTY open");
+        eventually([&] { return exited.load(); }, "shell exit was not observed while a descendant kept the PTY open", 3s, 10ms);
         require(running(survivor), "foreground did not survive shell exit");
     }
     auto start = std::chrono::steady_clock::now(); session.stop();
     require(std::chrono::steady_clock::now() - start < 2s, "owned process cleanup exceeded grace budget");
-    deadline = std::chrono::steady_clock::now() + 2s;
-    while (running(survivor) && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(10ms);
-    require(!running(survivor), "SIGHUP-ignoring foreground survived teardown");
+    eventually([&] { return !running(survivor); }, "SIGHUP-ignoring foreground survived teardown", 2s, 10ms);
     errno = 0;
     require(::waitpid(shell, nullptr, WNOHANG) == -1 && errno == ECHILD, "PTY direct child was not reaped");
 #ifdef __linux__

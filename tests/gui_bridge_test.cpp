@@ -16,6 +16,8 @@
 #include <condition_variable>
 #include <fstream>
 #include <iostream>
+#include <ranges>
+#include <utility>
 
 namespace {
 using namespace shellstead;
@@ -30,6 +32,7 @@ struct Peer {
     int polls = 0, new_windows = 0, shutdowns = 0;
     std::uint64_t revision = 5, offered = 0;
     std::vector<std::string> panes{"pane"};
+    std::vector<std::pair<std::string, int>> scrolls;
     std::size_t cell_bytes = 1;
     std::map<std::string, std::uint64_t> since;
     Json respond(const Json& request) {
@@ -55,6 +58,10 @@ struct Peer {
         if (command == "window.select") {
             if (args.value("window", "") != "window") { invalid = true; return failure("expected injected window"); }
             if (reject_next_command) { reject_next_command = false; return failure("transient command error"); }
+            return success();
+        }
+        if (command == "shellstead.scroll") {
+            scrolls.emplace_back(request.value("target", std::string{}), args.at("rows").get<int>());
             return success();
         }
         if (command == "shellstead.shutdown") {
@@ -88,7 +95,7 @@ struct Peer {
                 {"quickPane", "quick"}, {"quickVisible", true}, {"notifications", Json::array()}});
         }
         for (const auto& frame : args.at("frames")) {
-            if (std::find(panes.begin(), panes.end(), frame.at("id").get<std::string>()) == panes.end()) continue;
+            if (!std::ranges::contains(panes, frame.at("id").get_ref<const std::string&>())) continue;
             since[frame.at("id")] = frame.at("since");
             const bool use_runs = capable && args.value("frameFormat", "") == "runs";
             Json line = use_runs
@@ -112,15 +119,6 @@ struct Peer {
     template<class F> auto inspect(F function) { std::scoped_lock lock(mutex); return function(*this); }
     void release() { std::scoped_lock lock(mutex); released = true; gate.notify_all(); }
 };
-struct Release {
-    Peer* peer = nullptr;
-    explicit Release(Peer& p) : peer(&p) {}
-    ~Release() { peer->release(); }
-    Release(const Release&) = delete;
-    Release& operator=(const Release&) = delete;
-    Release(Release&&) = delete;
-    Release& operator=(Release&&) = delete;
-};
 void run(bool capable) {
     QTemporaryDir directory; require(directory.isValid(), "fixture directory");
     Peer peer; peer.capable = capable;
@@ -132,7 +130,7 @@ void run(bool capable) {
     ControlServer server(options, [&](const Json& request) { return peer.respond(request); });
     server.start();
     Bridge bridge("tcp://127.0.0.1:" + std::to_string(server.tcp_port()), read_token(options.token_path), "window");
-    Release release{peer}; // unblock the server before Bridge/server destructors on any failure
+    const shellstead::test::ScopeExit release([&] { peer.release(); }); // unblock the server before Bridge/server destructors on any failure
     auto wait = [](auto check, const char* message) { require(QTest::qWaitFor(check, 5000), message); };
     wait([&] { return bridge.connected() && !bridge.selectedSession().isEmpty(); }, "bridge bootstrap");
     require(bridge.ui().value("fontSize").toInt() == 15 && bridge.dialogs().size() == 1, "initial metadata applied");
@@ -244,6 +242,20 @@ void run(bool capable) {
         require(finishedSpy.last().at(0).toString() == QStringLiteral("window.new") &&
                 finishedSpy.last().at(1).toMap().value(QStringLiteral("result")).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("window-2"),
             "window.new executed without window arg injection");
+
+        peer.inspect([](auto& p) { p.hold_next = true; p.entered = false; p.released = false; });
+        wait([&] { return peer.inspect([](const auto& p) { return p.entered; }); }, "hold snapshot before scroll coalescing");
+        bridge.command(QStringLiteral("shellstead.scroll"), {{"rows", 2}}, QStringLiteral("pane-1"));
+        bridge.command(QStringLiteral("shellstead.scroll"), {{"rows", 3}}, QStringLiteral("pane-1"));
+        bridge.command(QStringLiteral("shellstead.scroll"), {{"rows", -1}}, QStringLiteral("pane-2"));
+        bridge.command(QStringLiteral("shellstead.scroll"), {{"rows", 1}}, QStringLiteral("pane-2"));
+        bridge.command(QStringLiteral("shellstead.scroll"), {{"rows", -2}}, QStringLiteral("pane-2"));
+        peer.release();
+        wait([&] { return peer.inspect([](const auto& p) { return p.scrolls.size() >= 2; }); }, "coalesced scroll commands dispatched");
+        peer.inspect([](const auto& p) {
+            const std::vector<std::pair<std::string, int>> expected{{"pane-1", 5}, {"pane-2", -2}};
+            require(p.scrolls == expected, "consecutive shellstead.scroll commands should coalesce per target and drop zero-sum sequences");
+        });
 
         peer.inspect([](auto& p) { p.reject_next_command = true; });
         bridge.command(QStringLiteral("window.select"), {}, QStringLiteral("window"));

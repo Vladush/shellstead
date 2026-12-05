@@ -25,15 +25,6 @@ struct Gate {
     void wait() { std::unique_lock lock(mutex); require(changed.wait_for(lock, 5s, [&] { return entered; }), "operation entered gate"); }
     void release() { std::scoped_lock lock(mutex); released = true; changed.notify_all(); }
 };
-struct Release {
-    std::shared_ptr<Gate> gate;
-    explicit Release(std::shared_ptr<Gate> value) noexcept : gate(std::move(value)) {}
-    ~Release() { gate->release(); }
-    Release(const Release&) = delete;
-    Release& operator=(const Release&) = delete;
-    Release(Release&&) = delete;
-    Release& operator=(Release&&) = delete;
-};
 Json request(std::string cmd, Json args = Json::object(), const std::string& target = "active") {
     if (args.is_null()) args = Json::object();
     return {{"cmd", std::move(cmd)}, {"args", std::move(args)}, {"target", target}};
@@ -200,7 +191,7 @@ void shutdown() {
     f.gate->arm(pid, "text"); auto active = f.state.dispatch(request("session.text", {}, sid)); f.gate->wait();
     auto pending = f.capture(pid);
     auto shutdown = std::async(std::launch::async, [&] { return f.state.shutdown(); });
-    Release release{f.gate};
+    const shellstead::test::ScopeExit release([gate = f.gate] { gate->release(); });
     eventually([&] { return f.call("version").at("paneOperations").at("stopping").get<bool>(); }, "operation shutdown started");
     resolve(std::move(pending), false); f.call("session.text", {}, sid, false); f.responsive();
     require(shutdown.wait_for(0ms) != std::future_status::ready, "shutdown waits for running pane lease");

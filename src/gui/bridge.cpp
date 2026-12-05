@@ -14,6 +14,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <fstream>
+#include <limits>
 #include <numeric>
 #include <ranges>
 #include <stdexcept>
@@ -128,7 +129,9 @@ const std::unordered_set<std::string>& windowScopedCommands() {
         for (auto it = registry.begin(); it != registry.end(); ++it) {
             if (!it.value().at("args").contains("window")) continue;
             set.insert(it.key());
-            for (const auto& alias : it.value().value("aliases", Json::array())) set.insert(alias.get<std::string>());
+            for (const auto& alias : it.value().value("aliases", Json::array())) {
+                set.insert(alias.get_ref<const std::string&>());
+            }
         }
         return set;
     }();
@@ -239,6 +242,19 @@ void Bridge::command(const QString& name, const QVariantMap& args, const QString
             commands_.back().value("cmd", std::string{}) == "shellstead.resize" &&
             commands_.back().value("target", std::string{}) == payload.value("target", std::string{})) {
             commands_.back() = std::move(payload);
+            return;
+        }
+        if (cmdName == "shellstead.scroll" && !commands_.empty() &&
+            commands_.back().value("cmd", std::string{}) == "shellstead.scroll" &&
+            commands_.back().value("target", std::string{}) == payload.value("target", std::string{})) {
+            const auto prevRows = commands_.back().at("args").value("rows", std::int64_t{0});
+            const auto nextRows = payload.at("args").value("rows", std::int64_t{0});
+            const auto total = std::clamp<std::int64_t>(
+                prevRows + nextRows,
+                std::numeric_limits<int>::min(),
+                std::numeric_limits<int>::max());
+            if (total == 0) commands_.pop_back();
+            else commands_.back()["args"]["rows"] = static_cast<int>(total);
             return;
         }
         if (commands_.size() < 256) {
@@ -353,7 +369,7 @@ void Bridge::loop(std::stop_token stop) {
                     const auto content = shellstead::read_bounded_stream(file, shellstead::request_limit);
                     auto ready = shellstead::parse_json_bounded(content);
                     if (ready.contains("socket") && ready.at("socket").is_string()) {
-                        endpoint_ = ready.at("socket").get<std::string>();
+                        endpoint_ = ready.at("socket").get_ref<const std::string&>();
                     }
                 }
             } catch (...) {}
@@ -378,8 +394,8 @@ void Bridge::loop(std::stop_token stop) {
         try {
             if (client.empty()) {
                 const auto capabilities = send({{"cmd", "version"}}).at("result").value("capabilities", Json::array());
-                metadataCursor = std::ranges::find(capabilities, "snapshot-metadata-cursor") != capabilities.end();
-                frameRuns = std::ranges::find(capabilities, "snapshot-frame-runs") != capabilities.end();
+                metadataCursor = std::ranges::contains(capabilities, "snapshot-metadata-cursor");
+                frameRuns = std::ranges::contains(capabilities, "snapshot-frame-runs");
                 auto attached = send({{"cmd", "shellstead.attach"},
                                       {"args", {{"platform", platform_}, {"webengine", webengineEnabled_}}}}).at("result");
                 client = attached.at("client"); window_ = attached.at("window"); metadataRevision = 0;
@@ -520,7 +536,7 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         if (tray_ && QSystemTrayIcon::supportsMessages()) tray_->showMessage(QString::fromStdString(notification.at("title")), QString::fromStdString(notification.at("message")));
     }
     for (auto& frame : frames) {
-        const auto key = frame.at("id").get<std::string>(); auto ticket = tickets.find(key);
+        const auto& key = frame.at("id").get_ref<const std::string&>(); auto ticket = tickets.find(key);
         { std::scoped_lock lock(mutex_); auto subscription = surfaces_.find(key);
           if (ticket == tickets.end() || subscription == surfaces_.end() || !subscription->second.owned ||
               subscription->second.generation != ticket->second) continue; }

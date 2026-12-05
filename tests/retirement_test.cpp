@@ -8,25 +8,17 @@ namespace {
 using namespace shellstead;
 using namespace std::chrono_literals;
 using shellstead::test::require;
-struct Release {
-    std::promise<void> promise;
-    bool released = false;
-    Release() = default;
-    ~Release() { release(); }
-    Release(const Release&) = delete;
-    Release& operator=(const Release&) = delete;
-    Release(Release&&) = delete;
-    Release& operator=(Release&&) = delete;
-    void release() { if (!released) { released = true; promise.set_value(); } }
-};
 }
 int main() {
     try {
         RetirementQueue queue(3, 2);
         // Declared after the queue so assertion failure unblocks workers before
         // queue destruction joins them.
-        Release release;
-        auto gate = release.promise.get_future().share();
+        std::promise<void> promise;
+        bool released = false;
+        auto unblock = [&] { if (!released) { released = true; promise.set_value(); } };
+        const shellstead::test::ScopeExit release(unblock);
+        auto gate = promise.get_future().share();
         std::promise<void> entered;
         auto first = queue.reserve(), second = queue.reserve();
         auto one = std::make_shared<std::promise<void>>(); auto done_one = one->get_future();
@@ -42,7 +34,7 @@ int main() {
         try { std::ignore = queue.reserve(); } catch (const std::runtime_error&) { rejected = true; }
         require(rejected, "out-of-order completion metadata must count against admission");
         require(queue.status().at("outstanding") == 2, "completed suffix stays accounted for");
-        release.release();
+        unblock();
         require(barrier.wait_for(2s) == std::future_status::ready && barrier.get().at("result").at("closed"), "barrier resolves after every cleanup");
         queue.drain();
         require(queue.status().at("admitted") == 0, "cleanup releases admission");

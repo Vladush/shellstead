@@ -1,6 +1,8 @@
 #include "shellstead/pty_session.hpp"
 #include "byte_cast.hpp"
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -54,22 +56,22 @@ Json encode_row_cells(std::span<const PtySession::FrameCell> cells) {
 }
 
 Json encode_row_runs(std::span<const PtySession::FrameCell> cells, std::uint32_t default_fg, std::uint32_t default_bg) {
-    std::size_t end = cells.size();
-    while (end > 0 && is_default_blank(cells[end - 1], default_fg, default_bg)) --end;
+    const auto reversed = cells | std::views::reverse;
+    const auto last_content = std::ranges::find_if_not(reversed, [&](const auto& cell) {
+        return is_default_blank(cell, default_fg, default_bg);
+    });
+    const std::size_t end = static_cast<std::size_t>(std::distance(last_content, reversed.end()));
     Json runs = Json::array();
     std::size_t x = 0;
     while (x < end) {
         const auto& cell = cells[x];
         if (cell.text.empty()) {
-            std::size_t count = 1;
-            while (x + count < end) {
-                const auto& next = cells[x + count];
-                if (!next.text.empty() || next.fg != cell.fg || next.bg != cell.bg ||
-                    next.flags != cell.flags || next.wide != cell.wide) {
-                    break;
-                }
-                ++count;
-            }
+            const auto tail = cells.subspan(x + 1, end - x - 1);
+            const auto mismatch = std::ranges::find_if_not(tail, [&](const auto& next) {
+                return next.text.empty() && next.fg == cell.fg && next.bg == cell.bg &&
+                       next.flags == cell.flags && next.wide == cell.wide;
+            });
+            const std::size_t count = 1 + static_cast<std::size_t>(std::distance(tail.begin(), mismatch));
             if (is_default_blank(cell, default_fg, default_bg)) runs.push_back(Json::array({count}));
             else runs.push_back(Json::array({count, cell.fg, cell.bg, cell.flags, cell.wide}));
             x += count;

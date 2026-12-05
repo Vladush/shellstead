@@ -25,6 +25,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <tuple>
 #ifdef Q_OS_WIN
 #include <cstdio>
 #include <windows.h>
@@ -76,8 +77,8 @@ int main(int argc, char** argv) {
     const bool needErr = GetStdHandle(STD_ERROR_HANDLE) == nullptr;
     if ((needOut || needErr) && AttachConsole(ATTACH_PARENT_PROCESS) != 0) {
         FILE* stream = nullptr;
-        if (needOut) (void)freopen_s(&stream, "CONOUT$", "w", stdout);
-        if (needErr) (void)freopen_s(&stream, "CONOUT$", "w", stderr);
+        if (needOut) std::ignore = freopen_s(&stream, "CONOUT$", "w", stdout);
+        if (needErr) std::ignore = freopen_s(&stream, "CONOUT$", "w", stderr);
     }
 #endif
     CLI::App cli{"shellstead native terminal"}; argv = cli.ensure_utf8(argv);
@@ -146,7 +147,7 @@ int main(int argc, char** argv) {
         }
         auto available = [&] {
             try { shellstead::Json request = {{"cmd", "tree"}}; if (!token.empty()) request.emplace("token", token);
-                return shellstead::Json::parse(shellstead::rpc(endpoint, request, 1)).value("ok", false); } catch (...) { return false; }
+                return shellstead::parse_json_bounded(shellstead::rpc(endpoint, request, 1)).value("ok", false); } catch (...) { return false; }
         };
         if (!available() && !no_start && !socket_path.starts_with("tcp://")) {
             auto executable = QCoreApplication::applicationDirPath() + "/shellstead-muxd";

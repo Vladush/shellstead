@@ -565,9 +565,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         }, "ambiguous window", "window not found");
     }
 
-    std::shared_ptr<Session> session(Window& w, std::string target) {
+    std::shared_ptr<Session> session(Window& w, std::string_view target) {
         if (target == "active") target = w.selected;
-        if (const auto colon = target.find(':'); colon != std::string::npos) target.resize(colon);
+        if (const auto colon = target.find(':'); colon != std::string_view::npos) target = target.substr(0, colon);
         auto ws_sessions = w.workspaces | std::views::transform(&Workspace::sessions) | std::views::join;
         return *find_unique_ptr(ws_sessions, [&](const std::shared_ptr<Session>& s) {
             return !target.empty() && s->id.starts_with(target);
@@ -822,7 +822,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         }
     }
 
-    ControlReply preprocess_file(Window& w, std::string_view cmd, Json request, const Json& args, const std::string& target) {
+    ControlReply preprocess_file(Window& w, std::string_view cmd, Json request, const Json& args, std::string_view target) {
         if (stopping) return failure("file operations are stopping");
         const bool config = cmd == "config.reload";
         auto reservation = std::make_shared<Creation>();
@@ -1353,14 +1353,12 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         if (ec) throw std::runtime_error("cannot inspect layout file: " + ec.message());
         if (mode != "layout" && mode != "commands") throw std::runtime_error("invalid restore mode");
         bool needs_default_cwd = saved.is_null() || saved.at("windows").empty();
-        if (!saved.is_null()) {
-            for (const auto& win : saved.at("windows")) {
-                for (const auto& ws : win.at("workspaces")) {
-                    for (const auto& s : ws.at("sessions")) {
-                        needs_default_cwd = needs_default_cwd || !s.contains("cwd");
-                    }
-                }
-            }
+        if (!needs_default_cwd) {
+            needs_default_cwd = std::ranges::any_of(saved.at("windows"), [](const Json& win) {
+                return std::ranges::any_of(win.at("workspaces"), [](const Json& ws) {
+                    return std::ranges::any_of(ws.at("sessions"), [](const Json& s) { return !s.contains("cwd"); });
+                });
+            });
         }
         if (needs_default_cwd && (contains_nul(options.cwd) || !std::filesystem::is_directory(fs_path(options.cwd), ec))) {
             throw std::runtime_error("default working directory does not exist");
@@ -1603,7 +1601,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 } else {
                     after_seq = parse_sequence(after.get_ref<const std::string&>());
                 }
-                cursor = {args.at("run").get<std::string>(), after_seq};
+                cursor = {args.at("run").get_ref<const std::string&>(), after_seq};
             }
             std::set<std::string, std::less<>> kinds;
             static constexpr std::array<std::string_view, 11> allowed{
@@ -1622,7 +1620,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     kinds.emplace(kind);
                 }
             }
-            return events.read(cursor, kinds, args.value("limit", 100));
+            const int limit = args.value("limit", 100);
+            if (limit < 1 || limit > 1000) return failure("event limit must be between 1 and 1000");
+            return events.read(cursor, kinds, static_cast<std::size_t>(limit));
         }
         if (cmd == "shellstead.wait") {
             auto j = job(target);
@@ -1864,7 +1864,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         }
         if (cmd == "recent.open") {
             if (recent.empty()) return failure("no recently closed sessions");
-            const auto id = args.value("id", recent.front().at("id").get<std::string>());
+            const auto& id = args.contains("id")
+                ? args.at("id").get_ref<const std::string&>()
+                : recent.front().at("id").get_ref<const std::string&>();
             const auto it = std::ranges::find_if(recent, [&](const auto& item) { return item.at("id") == id; });
             if (it == recent.end()) return failure("recent session not found");
             auto saved = *it;

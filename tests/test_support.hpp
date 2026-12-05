@@ -1,4 +1,5 @@
 #pragma once
+#include "shellstead/raii.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -18,23 +19,7 @@ inline void require(bool condition, std::string_view message) {
     if (!condition) throw std::runtime_error(std::string(message));
 }
 
-template <class F>
-class ScopeExit {
-public:
-    explicit ScopeExit(F fn) noexcept(std::is_nothrow_move_constructible_v<F>) : fn_(std::move(fn)) {}
-    ~ScopeExit() noexcept {
-        if (active_) fn_();
-    }
-    ScopeExit(const ScopeExit&) = delete;
-    ScopeExit& operator=(const ScopeExit&) = delete;
-    ScopeExit(ScopeExit&&) = delete;
-    ScopeExit& operator=(ScopeExit&&) = delete;
-    void release() noexcept { active_ = false; }
-
-private:
-    F fn_;
-    bool active_ = true;
-};
+using shellstead::ScopeExit;
 
 class TemporaryDirectory {
 public:

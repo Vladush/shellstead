@@ -31,15 +31,6 @@ struct Gate {
     bool started(unsigned count = 1) { std::scoped_lock lock(mutex); return entered >= count; }
     void release() { std::scoped_lock lock(mutex); released = true; changed.notify_all(); }
 };
-struct Release {
-    std::shared_ptr<Gate> gate;
-    explicit Release(std::shared_ptr<Gate> value) noexcept : gate(std::move(value)) {}
-    ~Release() { gate->release(); }
-    Release(const Release&) = delete;
-    Release& operator=(const Release&) = delete;
-    Release(Release&&) = delete;
-    Release& operator=(Release&&) = delete;
-};
 Json request(std::string command, Json args = Json::object(), const std::string& target = "active") {
     if (args.is_null()) args = Json::object();
     return {{"cmd", std::move(command)}, {"args", std::move(args)}, {"target", target}};
@@ -64,7 +55,7 @@ void reader_capacity() {
     const auto path = temporary.path / "read.txt"; write(path, "read content\n");
     auto gate = std::make_shared<Gate>(); gate->arm(path);
     OverlayFileReader reader([gate](const auto& file) { gate->read(file); }, 3, 2);
-    Release release{gate}; // release gates before reader destruction even on failure
+    const shellstead::test::ScopeExit release([gate] { gate->release(); }); // release gates before reader destruction even on failure
     auto one = reader.submit("one", 1, path, {}), two = reader.submit("two", 2, path, {});
     eventually([&] { return gate->started(2); }, "both workers reading");
     auto three = reader.submit("three", 3, path, {});
@@ -97,7 +88,7 @@ void model_responsiveness() {
 #endif
     options.before_overlay_read = [gate](const auto& file) { gate->read(file); };
     MuxState state(options);
-    Release release{gate};
+    const shellstead::test::ScopeExit release([gate] { gate->release(); });
     state.start();
     auto first = call(state, request("tree")).at("tree").at("workspaces")[0].at("sessions")[0].at("id").get<std::string>();
     auto second = call(state, request("session.new", {{"name", "other"}})).at("id").get<std::string>();
@@ -184,7 +175,7 @@ void model_responsiveness() {
     auto pending = state.dispatch(request("session.overlay.open", {{"file", fs_string(path)}}, second));
     eventually([&] { return gate->started(); }, "shutdown read gate");
     auto shutting = std::async(std::launch::async, [&] { return state.shutdown(); });
-    Release shutdown_release{gate}; // must precede the future's joining destructor
+    const shellstead::test::ScopeExit shutdown_release([gate] { gate->release(); }); // must precede the future's joining destructor
     eventually([&] { return call(state, request("version")).at("fileReads").at("stopping").get<bool>(); }, "reader shutdown admission fence");
     require(pending.completion.wait_for(0ms) == std::future_status::ready, "shutdown settles pending initial open before join");
     resolve(state, std::move(pending), false);

@@ -39,15 +39,6 @@ struct Gate {
     void release() { std::scoped_lock lock(mutex); released = true; changed.notify_all(); }
     void disarm() { std::scoped_lock lock(mutex); armed = false; released = true; changed.notify_all(); }
 };
-struct Release {
-    std::shared_ptr<Gate> gate;
-    explicit Release(std::shared_ptr<Gate> value) noexcept : gate(std::move(value)) {}
-    ~Release() { gate->release(); }
-    Release(const Release&) = delete;
-    Release& operator=(const Release&) = delete;
-    Release(Release&&) = delete;
-    Release& operator=(Release&&) = delete;
-};
 Json request(const std::string& cmd, Json args = Json::object(), const std::string& target = "active") {
     if (args.is_null()) args = Json::object();
     return {{"cmd", cmd}, {"args", std::move(args)}, {"target", target}};
@@ -212,7 +203,7 @@ void queued_close_and_shutdown() {
     f.gate->arm(); first = f.begin("session.new"); f.gate->wait();
     queued = f.begin("session.new");
     auto shutdown = std::async(std::launch::async, [&] { return f.state.shutdown(); });
-    Release release{f.gate};
+    const shellstead::test::ScopeExit release([gate = f.gate] { gate->release(); });
     eventually([&] { return f.call("version").at("creations").at("stopping").get<bool>(); }, "creation shutdown started");
     pending(first); require(shutdown.wait_for(0ms) != std::future_status::ready, "shutdown joins active creation outside model lock");
     f.call("session.new", {}, "active", false); f.responsive();
@@ -377,7 +368,7 @@ void bounded_file_operations() {
     f.file_gate->release(); resolve(std::move(reload), false); resolve(std::move(close)); f.cleaned(1);
     f.file_gate->arm(); reload = f.begin("config.reload", args); f.file_gate->wait();
     auto shutdown = std::async(std::launch::async, [&] { return f.state.shutdown(); });
-    Release release{f.file_gate};
+    const shellstead::test::ScopeExit release([gate = f.file_gate] { gate->release(); });
     eventually([&] { return f.call("version").at("fileOperations").at("stopping").get<bool>(); }, "file shutdown started");
     require(shutdown.wait_for(0ms) != std::future_status::ready, "shutdown joins active file operation outside model lock");
     f.responsive(); f.file_gate->release(); resolve(std::move(reload), false);

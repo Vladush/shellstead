@@ -110,7 +110,9 @@ int main(int argc, char** argv) {
                         kinds.emplace(kind);
                     }
                 }
-                return events.read(cursor, kinds, args.value("limit", 100));
+                const int limit = args.value("limit", 100);
+                if (limit < 1 || limit > 1000) return shellstead::failure("event limit must be between 1 and 1000");
+                return events.read(cursor, kinds, static_cast<std::size_t>(limit));
             }
             const auto window = args.value("window", std::string("active"));
             if (window != "active" && (window.empty() || !wid.starts_with(window))) return shellstead::failure("window not found");

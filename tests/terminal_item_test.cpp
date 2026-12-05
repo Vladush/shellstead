@@ -9,6 +9,7 @@
 #include <QWheelEvent>
 #include <iostream>
 #include <memory>
+#include <vector>
 
 namespace {
 using shellstead::test::require;
@@ -169,9 +170,66 @@ void testWheelScrollHandling(Bridge& bridge) {
     require(item.scrolledRows.size() == 6, "rebound bridge should receive fresh scroll accumulation");
 
     sendWheel(item, QPoint(0, firstHalf), {});
+    emit bridge.frameReset(QStringLiteral("unrelated-pane"));
+    sendWheel(item, QPoint(0, secondHalf), {});
+    require(item.scrolledRows.size() == 7 && item.scrolledRows.back() == -1,
+            "unrelated frameReset must preserve active pixel remainder");
+
+    emit bridge.frameReset(QStringLiteral("pane-other"));
+    sendWheel(item, QPoint(0, firstHalf), {});
     emit bridge.frameReset(QStringLiteral("pane-other"));
     sendWheel(item, QPoint(0, secondHalf), {});
-    require(item.scrolledRows.size() == 6, "frame resets must discard partial remainders");
+    require(item.scrolledRows.size() == 7, "frame resets must discard partial remainders");
+
+    // Downward scrolling (negative deltas -> positive rows) & multi-row remainder preservation.
+    sendWheel(item, QPoint(0, -(pixelStep + firstHalf)), {});
+    require(item.scrolledRows.size() == 8 && item.scrolledRows.back() == 1,
+            "downward pixel delta exceeding one cell should dispatch +1 row");
+    sendWheel(item, QPoint(0, -secondHalf), {});
+    require(item.scrolledRows.size() == 9 && item.scrolledRows.back() == 1,
+            "preserved downward pixel remainder should complete the next row");
+    sendWheel(item, {}, QPoint(0, -120));
+    require(item.scrolledRows.size() == 10 && item.scrolledRows.back() == 3,
+            "downward angle delta -120 should dispatch +3 rows");
+
+    // Direction reversals discard opposite-sign partial remainders.
+    sendWheel(item, QPoint(0, firstHalf), {});
+    sendWheel(item, QPoint(0, -firstHalf), {});
+    sendWheel(item, QPoint(0, -secondHalf), {});
+    require(item.scrolledRows.size() == 11 && item.scrolledRows.back() == 1,
+            "pixel direction reversal should reset opposite-sign remainder");
+    sendWheel(item, {}, QPoint(0, 20));
+    sendWheel(item, {}, QPoint(0, -20));
+    sendWheel(item, {}, QPoint(0, -20));
+    require(item.scrolledRows.size() == 12 && item.scrolledRows.back() == 1,
+            "angle direction reversal should reset opposite-sign remainder");
+
+    // Qt::ScrollBegin resets any prior partial remainder.
+    sendWheel(item, QPoint(0, firstHalf), {});
+    sendWheel(item, QPoint(0, firstHalf), {}, Qt::ScrollBegin);
+    require(item.scrolledRows.size() == 12, "ScrollBegin must clear prior partial remainder");
+    sendWheel(item, QPoint(0, secondHalf), {});
+    require(item.scrolledRows.size() == 13 && item.scrolledRows.back() == -1,
+            "ScrollBegin remainder should complete on the next delta");
+
+    // Horizontal pixelDelta with small vertical angleDelta must stay in pixel mode and preserve pixel remainder.
+    sendWheel(item, QPoint(0, firstHalf), {});
+    sendWheel(item, QPoint(5, 0), QPoint(15, 20));
+    require(item.scrolledRows.size() == 13, "horizontal pixelDelta must not trigger vertical angle fallback");
+    sendWheel(item, QPoint(0, secondHalf), {});
+    require(item.scrolledRows.size() == 14 && item.scrolledRows.back() == -1,
+            "horizontal pixelDelta must preserve partial vertical pixel remainder");
+
+    // Font size changes alter cellSize_.height() and discard partial pixel remainders.
+    sendWheel(item, QPoint(0, pixelStep - 1), {});
+    item.setFontSize(22);
+    const int largerStep = item.cellSize().height();
+    require(largerStep > pixelStep, "increasing fontSize should increase cell height");
+    sendWheel(item, QPoint(0, largerStep - 1), {});
+    require(item.scrolledRows.size() == 14, "setFontSize must discard partial scroll remainders");
+    sendWheel(item, QPoint(0, 1), {});
+    require(item.scrolledRows.size() == 15 && item.scrolledRows.back() == -1,
+            "new fontSize step should complete cleanly after remainder reset");
 }
 } // namespace
 
@@ -183,7 +241,7 @@ int main(int argc, char** argv) {
         testRebindPaneAndBridge(bridge);
         testEmptyPaneDestruction(bridge);
         testWheelScrollHandling(bridge);
-        std::cout << "PASS: TerminalItem destruction, pane rebind, and empty pane reset verified\n";
+        std::cout << "PASS: TerminalItem destruction, pane rebind, empty pane reset, and wheel scrolling verified\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

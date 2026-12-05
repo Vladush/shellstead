@@ -62,22 +62,25 @@ void collectTerminals(QQuickItem* item, std::vector<TerminalItem*>& out) {
 }
 
 Json aggregateAtlasJson(const std::vector<TerminalItem*>& items) {
-    std::uint64_t evictions = 0;
-    std::uint64_t fallbackHits = 0;
-    int totalSlots = 0;
-    int maxSlots = 0;
-    for (const auto* item : items) {
+    struct AtlasTotals {
+        std::uint64_t evictions = 0;
+        std::uint64_t fallbackHits = 0;
+        int totalSlots = 0;
+        int maxSlots = 0;
+    };
+    const auto totals = std::ranges::fold_left(items, AtlasTotals{}, [](AtlasTotals acc, const TerminalItem* item) {
         const auto s = item->atlasStats();
-        totalSlots += s.count;
-        maxSlots = std::max(maxSlots, s.count);
-        evictions += s.evictions;
-        fallbackHits += s.fallbackHits;
-    }
+        acc.totalSlots += s.count;
+        acc.maxSlots = std::max(acc.maxSlots, s.count);
+        acc.evictions += s.evictions;
+        acc.fallbackHits += s.fallbackHits;
+        return acc;
+    });
     return Json{{"panes", items.size()},
-                {"slots_total", totalSlots},
-                {"slots_max_pane", maxSlots},
-                {"evictions", evictions},
-                {"fallback_hits", fallbackHits}};
+                {"slots_total", totals.totalSlots},
+                {"slots_max_pane", totals.maxSlots},
+                {"evictions", totals.evictions},
+                {"fallback_hits", totals.fallbackHits}};
 }
 } // namespace
 
@@ -570,7 +573,7 @@ int main(int argc,char**argv) {
             if (!webenginePlugin.available) {
                 const auto versionResult = rpc("version");
                 const auto& caps = versionResult.at("capabilities");
-                require(std::ranges::find(caps, "html-overlay") == caps.end(),
+                require(!std::ranges::contains(caps, "html-overlay"),
                         "html-overlay should be absent without the WebEngine plugin");
                 const auto rejected = Json::parse(shellstead::rpc(endpoint, {
                     {"cmd", "session.overlay.open"},
@@ -582,7 +585,7 @@ int main(int argc,char**argv) {
             } else {
                 const auto versionResult = rpc("version");
                 const auto& caps = versionResult.at("capabilities");
-                require(std::ranges::find(caps, "html-overlay") != caps.end(),
+                require(std::ranges::contains(caps, "html-overlay"),
                         "html-overlay capability missing when WebEngine plugin is loaded");
                 rpc("session.overlay.open",
                     {{"html", "<html><head><title>Shellstead HTML</title></head><body><p>WebOverlay ok</p></body></html>"},
