@@ -13,6 +13,22 @@
 namespace {
 using shellstead::test::require;
 
+class RecordingTerminalItem : public TerminalItem {
+public:
+    std::vector<int> scrolledRows;
+protected:
+    void scrollByRows(int rows) override { scrolledRows.push_back(rows); }
+};
+
+void sendWheel(TerminalItem& item, QPoint pixelDelta, QPoint angleDelta,
+               Qt::ScrollPhase phase = Qt::ScrollUpdate) {
+    QWheelEvent event(QPointF(10, 10), QPointF(10, 10), pixelDelta, angleDelta,
+                      Qt::NoButton, Qt::NoModifier, phase, false);
+    QCoreApplication::sendEvent(&item, &event);
+    require(event.isAccepted() == !item.viewOnly(),
+            "wheel event acceptance should match whether terminal input is enabled");
+}
+
 QVariantMap makeSampleFrame(int revision) {
     QVariantList lines;
     constexpr int kRows = 24;
@@ -99,26 +115,63 @@ void testEmptyPaneDestruction(Bridge& bridge) {
 }
 
 void testWheelScrollHandling(Bridge& bridge) {
-    TerminalItem item;
+    RecordingTerminalItem item;
     item.setBridge(&bridge);
     item.setPaneId(QStringLiteral("pane-wheel"));
 
     item.setViewOnly(true);
-    QWheelEvent viewOnlyWheel(QPointF(10, 10), QPointF(10, 10), QPoint(0, 12), QPoint(0, 0),
-                              Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
-    QCoreApplication::sendEvent(&item, &viewOnlyWheel);
-    require(!viewOnlyWheel.isAccepted(), "viewOnly TerminalItem must ignore wheel events for parent scrolling");
+    sendWheel(item, QPoint(0, 12), {});
+    require(item.scrolledRows.empty(), "viewOnly TerminalItem must not dispatch scroll commands");
 
     item.setViewOnly(false);
-    QWheelEvent pixelWheel(QPointF(10, 10), QPointF(10, 10), QPoint(0, 10), QPoint(0, 0),
-                           Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
-    QCoreApplication::sendEvent(&item, &pixelWheel);
-    require(pixelWheel.isAccepted(), "interactive TerminalItem should accept pixelDelta wheel events");
+    const int pixelStep = item.cellSize().height();
+    const int firstHalf = pixelStep / 2;
+    const int secondHalf = pixelStep - firstHalf;
+    sendWheel(item, QPoint(0, firstHalf), {});
+    require(item.scrolledRows.empty(), "fractional pixel deltas should accumulate without dispatch");
+    sendWheel(item, QPoint(0, secondHalf), {});
+    require(item.scrolledRows == std::vector<int>{-1}, "accumulated pixel deltas should dispatch one upward row");
 
-    QWheelEvent smallAngleWheel(QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, 20),
-                                Qt::NoButton, Qt::NoModifier, Qt::ScrollEnd, false);
-    QCoreApplication::sendEvent(&item, &smallAngleWheel);
-    require(smallAngleWheel.isAccepted(), "interactive TerminalItem should accept angleDelta wheel events");
+    sendWheel(item, {}, QPoint(0, 20));
+    sendWheel(item, {}, QPoint(0, 20));
+    require(item.scrolledRows == std::vector<int>({-1, -1}), "angle deltas should accumulate and dispatch rows");
+
+    sendWheel(item, QPoint(0, firstHalf), {});
+    sendWheel(item, {}, QPoint(0, 20)); // Switching units discards the pixel remainder.
+    require(item.scrolledRows.size() == 2, "switching delta units must discard the previous remainder");
+    sendWheel(item, {}, QPoint(0, 20));
+    require(item.scrolledRows.back() == -1, "angle accumulation should continue after switching units");
+
+    sendWheel(item, QPoint(0, firstHalf), {}, Qt::ScrollUpdate);
+    sendWheel(item, {}, {}, Qt::ScrollEnd);
+    sendWheel(item, QPoint(0, secondHalf), {}, Qt::ScrollUpdate);
+    require(item.scrolledRows.size() == 3, "ScrollEnd must discard a partial pixel remainder");
+
+    item.setPaneId(QStringLiteral("pane-other"));
+    sendWheel(item, QPoint(0, firstHalf), {});
+    require(item.scrolledRows.size() == 3, "pane changes must discard a partial scroll remainder");
+    sendWheel(item, QPoint(0, secondHalf), {});
+    require(item.scrolledRows.back() == -1, "new pane should accumulate its own scroll deltas");
+
+    sendWheel(item, QPoint(0, firstHalf), {});
+    item.setViewOnly(true);
+    item.setViewOnly(false);
+    sendWheel(item, QPoint(0, secondHalf), {});
+    require(item.scrolledRows.size() == 4, "viewOnly transitions must discard partial remainders");
+
+    sendWheel(item, QPoint(0, firstHalf), {}); // Complete the post-transition remainder.
+    sendWheel(item, QPoint(0, firstHalf), {});
+    item.setBridge(nullptr);
+    item.setBridge(&bridge);
+    sendWheel(item, QPoint(0, secondHalf), {});
+    require(item.scrolledRows.size() == 5, "bridge changes must discard partial remainders");
+    sendWheel(item, QPoint(0, firstHalf), {});
+    require(item.scrolledRows.size() == 6, "rebound bridge should receive fresh scroll accumulation");
+
+    sendWheel(item, QPoint(0, firstHalf), {});
+    emit bridge.frameReset(QStringLiteral("pane-other"));
+    sendWheel(item, QPoint(0, secondHalf), {});
+    require(item.scrolledRows.size() == 6, "frame resets must discard partial remainders");
 }
 } // namespace
 
