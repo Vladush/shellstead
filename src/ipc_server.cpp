@@ -8,7 +8,6 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
-#include <numeric>
 #include <ranges>
 #include <set>
 #include <span>
@@ -16,6 +15,7 @@
 #include <stop_token>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #ifdef _WIN32
 #include <winsock2.h>
@@ -392,7 +392,7 @@ struct ControlServer::Impl {
 #endif
             unix_listener.reset(create_socket(AF_UNIX, SOCK_STREAM, 0));
 #ifndef _WIN32
-            if (unix_listener) (void)::fchmod(unix_listener.get(), 0600);
+            if (unix_listener) std::ignore = ::fchmod(unix_listener.get(), 0600);
 #endif
             if (!unix_listener || ::bind(unix_listener.get(), as_sockaddr(address), sizeof(address))) {
                 throw std::runtime_error("AF_UNIX bind failed");

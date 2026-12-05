@@ -62,6 +62,7 @@ void TerminalItem::setFontSize(int size) {
     size = qBound(6, size, 72); if (fontSize_ == size) return; fontSize_ = size;
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont); font.setPixelSize(size);
     QFontMetrics metrics(font); cellSize_ = {metrics.horizontalAdvance('M'), metrics.height() + 2};
+    resetScrollRemainders();
     scheduleResize(); emit fontSizeChanged(); update();
 }
 void TerminalItem::setBridge(Bridge* value) {
@@ -276,28 +277,34 @@ void TerminalItem::wheelEvent(QWheelEvent* event) {
         return;
     }
     if (event->phase() == Qt::ScrollBegin) resetScrollRemainders();
+    auto resetOnReversal = [](int& remainder, int delta) noexcept {
+        if ((remainder > 0 && delta < 0) || (remainder < 0 && delta > 0)) remainder = 0;
+    };
     int rows = 0;
-    const int pxY = event->pixelDelta().y();
-    const int angleY = event->angleDelta().y();
-    if (pxY != 0) {
+    const QPoint pixelDelta = event->pixelDelta();
+    // On X11, pixelDelta() is driver-specific and unreliable; prefer angleDelta().
+    const bool usePixelDelta = !pixelDelta.isNull() && QGuiApplication::platformName() != QLatin1String("xcb");
+    if (usePixelDelta) {
         scrollRemainderAngle_ = 0;
-        scrollRemainderPx_ += pxY;
-        const int step = qMax(1, cellSize_.height());
-        const int whole = scrollRemainderPx_ / step;
-        scrollRemainderPx_ -= whole * step;
-        rows = -whole;
-    } else if (angleY != 0) {
+        const int pxY = pixelDelta.y();
+        if (pxY != 0) {
+            resetOnReversal(scrollRemainderPx_, pxY);
+            scrollRemainderPx_ += pxY;
+            const int step = qMax(1, cellSize_.height());
+            const int whole = scrollRemainderPx_ / step;
+            scrollRemainderPx_ -= whole * step;
+            rows = -whole;
+        }
+    } else if (const int angleY = event->angleDelta().y(); angleY != 0) {
         scrollRemainderPx_ = 0;
+        resetOnReversal(scrollRemainderAngle_, angleY);
         scrollRemainderAngle_ += angleY;
         constexpr int kAngleStep = 40;
         const int whole = scrollRemainderAngle_ / kAngleStep;
         scrollRemainderAngle_ -= whole * kAngleStep;
         rows = -whole;
     }
-    if (event->phase() == Qt::ScrollEnd) {
-        scrollRemainderPx_ = 0;
-        scrollRemainderAngle_ = 0;
-    }
+    if (event->phase() == Qt::ScrollEnd) resetScrollRemainders();
     if (rows != 0) scrollByRows(rows);
     event->accept();
 }

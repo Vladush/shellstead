@@ -22,6 +22,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 #ifdef __APPLE__
@@ -262,7 +263,7 @@ public:
 #endif
             if (!closed_range) {
                 for (int fd = 3; fd < static_cast<int>(fd_limit); ++fd) {
-                    if (fd != write_err.get()) (void)posix::fcntl_setfd_cloexec(fd);
+                    if (fd != write_err.get()) std::ignore = posix::fcntl_setfd_cloexec(fd);
                 }
             }
             sigset_t mask;

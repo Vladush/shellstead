@@ -18,7 +18,7 @@ const QString shortcutId = QStringLiteral("toggle-quick");
 QString token() { return QStringLiteral("shellstead_") + QUuid::createUuid().toString(QUuid::Id128); }
 QString senderPath(const QDBusConnection& bus) { return bus.baseService().mid(1).replace('.', '_'); }
 bool containsShortcut(const PortalBindings& bindings) {
-    return std::ranges::find(bindings, shortcutId, &PortalBinding::id) != bindings.end();
+    return std::ranges::contains(bindings, shortcutId, &PortalBinding::id);
 }
 }
 

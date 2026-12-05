@@ -348,6 +348,28 @@ def main():
         print(f"Package: {output}\nDepends: {deps}")
 
         if build_webengine_pkg:
+            def cbor_text(value: str) -> bytes:
+                raw = value.encode("utf-8")
+                if len(raw) < 24:
+                    return bytes([0x60 + len(raw)]) + raw
+                if len(raw) < 256:
+                    return bytes([0x78, len(raw)]) + raw
+                raise ValueError(f"CBOR text too long: {len(raw)}")
+
+            plugin_bytes = plugin_so.read_bytes()
+            plugin_marker = b"\xbf\x02" + cbor_text("io.github.vladush.WebEnginePluginInterface/1.0")
+            meta_pos = plugin_bytes.find(plugin_marker)
+            if meta_pos < 0:
+                raise RuntimeError(f"Missing Qt plugin metadata header in {plugin_so}")
+            meta_slice = plugin_bytes[meta_pos:meta_pos + 512]
+            expected_full_version = f"{version}-{a.revision}"
+            expected_shellstead = cbor_text("shellsteadVersion") + cbor_text(expected_full_version)
+            expected_qt = cbor_text("qtVersion") + cbor_text(qt_version)
+            if expected_shellstead not in meta_slice or expected_qt not in meta_slice:
+                raise RuntimeError(
+                    f"Stale webengine plugin metadata in {plugin_so}: expected shellsteadVersion={expected_full_version}, qtVersion={qt_version}"
+                )
+
             wroot = work / "webengine-root"
             wruntime = wroot / "usr/lib/shellstead/webengine"
             target_so = wruntime / "shellstead-webengine.so"

@@ -1,7 +1,9 @@
 #include "shellstead/mux.hpp"
 #include "test_support.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <ranges>
 #include <thread>
 
 namespace {
@@ -94,8 +96,8 @@ Json decode_runs_row(const Json& row, std::size_t cols, std::uint32_t defaultFg,
 void metadata_contract() {
     Fixture f;
     const auto capabilities = f.call("version").at("capabilities");
-    require(std::find(capabilities.begin(), capabilities.end(), "snapshot-metadata-cursor") != capabilities.end(), "capability advertised");
-    require(std::find(capabilities.begin(), capabilities.end(), "snapshot-frame-runs") != capabilities.end(), "snapshot-frame-runs capability advertised");
+    require(std::ranges::contains(capabilities, "snapshot-metadata-cursor"), "capability advertised");
+    require(std::ranges::contains(capabilities, "snapshot-frame-runs"), "snapshot-frame-runs capability advertised");
     auto legacy = f.snapshot();
     require(legacy.contains("tree") && legacy.contains("dialogs") && !legacy.contains("metadataIncluded"), "legacy shape preserved");
     auto full = f.snapshot(0); const auto revision = full.at("revision");

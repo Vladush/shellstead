@@ -90,15 +90,7 @@ void shutdown() {
     auto queued = operations.submit({"a"}, []() -> Json { throw std::runtime_error("queued shutdown task ran"); }, false);
     require(!active.cancel && !queued.cancel, "mutations survive connection loss");
     auto shutting = std::async(std::launch::async, [&] { operations.shutdown(); });
-    struct Release {
-        Gate* gate = nullptr;
-        explicit Release(Gate& g) : gate(&g) {}
-        ~Release() { gate->release(); }
-        Release(const Release&) = delete;
-        Release& operator=(const Release&) = delete;
-        Release(Release&&) = delete;
-        Release& operator=(Release&&) = delete;
-    } release{gate};
+    const shellstead::test::ScopeExit release([&] { gate.release(); });
     done(queued, false);
     require(shutting.wait_for(0ms) != std::future_status::ready, "shutdown retains active work");
     gate.release(); done(active); require(shutting.wait_for(3s) == std::future_status::ready, "shutdown joins active work");

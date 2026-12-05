@@ -67,12 +67,12 @@ protected:
     void mouseReleaseEvent(QMouseEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
     void wheelEvent(QWheelEvent*) override;
+    virtual void scrollByRows(int rows);
 private:
     void receive(const QString&, const QVariantMap&);
     void send(const QString&) const;
     void sendKey(QKeyEvent*, int action) const;
     void resetScrollRemainders() noexcept { scrollRemainderPx_ = 0; scrollRemainderAngle_ = 0; }
-    virtual void scrollByRows(int rows);
     QSet<int> pressed_;
     void scheduleResize();
     class SurfaceLease {
