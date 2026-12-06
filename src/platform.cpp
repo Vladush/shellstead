@@ -8,6 +8,7 @@
 #include <stdexcept>
 #ifdef _WIN32
 #include "windows_util.hpp"
+#include <aclapi.h>
 #include <bcrypt.h>
 #else
 #include "posix_util.hpp"
@@ -110,6 +111,55 @@ void private_directory(std::string_view path) {
     if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
         throw std::runtime_error("state directory must be a real directory");
     }
+    HANDLE raw_proc_token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw_proc_token)) throw win::error("OpenProcessToken");
+    const win::Handle proc_token(raw_proc_token);
+    DWORD tok_size = 0;
+    GetTokenInformation(proc_token.get(), TokenUser, nullptr, 0, &tok_size);
+    std::vector<unsigned char> tok_buf(tok_size);
+    if (!GetTokenInformation(proc_token.get(), TokenUser, tok_buf.data(), tok_size, &tok_size)) throw win::error("GetTokenInformation");
+    PSID self_sid = reinterpret_cast<TOKEN_USER*>(tok_buf.data())->User.Sid; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    PSID owner_sid = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR raw_sd = nullptr;
+    if (GetNamedSecurityInfoW(wide.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                              &owner_sid, nullptr, &dacl, nullptr, &raw_sd) != ERROR_SUCCESS) {
+        throw win::error("GetNamedSecurityInfo(state directory)");
+    }
+    UniqueCHandle<PSECURITY_DESCRIPTOR, LocalFree> sd_guard(raw_sd);
+    if (!owner_sid || !EqualSid(owner_sid, self_sid)) {
+        throw std::runtime_error("state directory must be owned by this user");
+    }
+    if (dacl != nullptr) {
+        ACL_SIZE_INFORMATION acl_info{};
+        if (!GetAclInformation(dacl, &acl_info, sizeof(acl_info), AclSizeInformation)) {
+            throw win::error("GetAclInformation");
+        }
+        SID_IDENTIFIER_AUTHORITY nt_auth = SECURITY_NT_AUTHORITY;
+        PSID system_sid = nullptr;
+        PSID admins_sid = nullptr;
+        AllocateAndInitializeSid(&nt_auth, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &system_sid);
+        AllocateAndInitializeSid(&nt_auth, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins_sid);
+        const ScopeExit free_sids([&]() noexcept {
+            if (system_sid) FreeSid(system_sid);
+            if (admins_sid) FreeSid(admins_sid);
+        });
+        for (DWORD idx = 0; idx < acl_info.AceCount; ++idx) {
+            void* ace_ptr = nullptr;
+            if (!GetAce(dacl, idx, &ace_ptr)) continue;
+            auto* header = static_cast<PACE_HEADER>(ace_ptr);
+            if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+                auto* allowed = static_cast<PACCESS_ALLOWED_ACE>(ace_ptr);
+                PSID ace_sid = &allowed->SidStart;
+                const bool trusted = EqualSid(ace_sid, self_sid) ||
+                    (system_sid && EqualSid(ace_sid, system_sid)) ||
+                    (admins_sid && EqualSid(ace_sid, admins_sid));
+                if (!trusted) {
+                    throw std::runtime_error("state directory ACL must not grant access to other users");
+                }
+            }
+        }
+    }
 #else
     const auto parent_dir = fs_path(path).parent_path();
     if (!parent_dir.empty()) {
@@ -119,8 +169,8 @@ void private_directory(std::string_view path) {
     const std::string path_str(path);
     if (::mkdir(path_str.c_str(), 0700) < 0 && errno != EEXIST) throw std::runtime_error("cannot create state directory: " + path_str);
     struct stat st{};
-    if (::lstat(path_str.c_str(), &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid() || (st.st_mode & 0022)) {
-        throw std::runtime_error("state directory must be owned by this user and not writable by others");
+    if (::lstat(path_str.c_str(), &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0077)) {
+        throw std::runtime_error("state directory must be owned by this user and inaccessible to others (mode 0700)");
     }
 #endif
 }
@@ -188,15 +238,105 @@ void write_private_file(std::string_view path, std::string_view contents) {
 #endif
 }
 
+bool is_loopback_tcp_endpoint(std::string_view endpoint) noexcept {
+    if (!endpoint.starts_with("tcp://")) return false;
+    const std::string_view authority = endpoint.substr(6);
+    std::string_view port_str;
+    if (authority.starts_with("127.0.0.1:")) {
+        port_str = authority.substr(10);
+    } else if (authority.starts_with("[::1]:")) {
+        port_str = authority.substr(6);
+    } else {
+        return false;
+    }
+    if (port_str.empty() || port_str.size() > 5) return false;
+    unsigned port = 0;
+    return parse_uint(port_str, port) && port >= 1 && port <= 65535;
+}
+
+std::string read_ready_endpoint(std::string_view ready_file, bool require_loopback_tcp) {
+    if (ready_file.empty() || contains_nul(ready_file)) {
+        throw std::runtime_error("invalid readiness metadata path");
+    }
+    std::string content;
+#ifdef _WIN32
+    const win::Handle fd(CreateFileW(win::wide(ready_file).c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!fd || GetFileType(fd.get()) != FILE_TYPE_DISK || !GetFileInformationByHandle(fd.get(), &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        throw std::runtime_error("invalid or unreadable readiness metadata file");
+    }
+    std::array<char, 8192> chunk{};
+    while (content.size() <= request_limit) {
+        DWORD n = 0;
+        if (!ReadFile(fd.get(), chunk.data(), static_cast<DWORD>(chunk.size()), &n, nullptr)) {
+            throw std::runtime_error("invalid or unreadable readiness metadata file");
+        }
+        if (n == 0) break;
+        if (static_cast<std::size_t>(n) > request_limit - content.size()) {
+            throw std::runtime_error("readiness metadata exceeds size limit");
+        }
+        content.append(chunk.data(), n);
+    }
+#else
+    const std::string path_str(ready_file);
+    const UniqueFd fd(posix::open_readonly(path_str.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
+    struct stat st{};
+    if (!fd || ::fstat(fd.get(), &st) < 0 || !S_ISREG(st.st_mode)) {
+        throw std::runtime_error("invalid or unreadable readiness metadata file");
+    }
+    std::array<char, 8192> chunk{};
+    while (content.size() <= request_limit) {
+        const auto n = ::read(fd.get(), chunk.data(), chunk.size());
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) throw std::runtime_error("invalid or unreadable readiness metadata file");
+        if (n == 0) break;
+        const auto count = static_cast<std::size_t>(n);
+        if (count > request_limit - content.size()) {
+            throw std::runtime_error("readiness metadata exceeds size limit");
+        }
+        content.append(chunk.data(), count);
+    }
+#endif
+    const auto ready = parse_json_bounded(content);
+    if (!ready.is_object() || !ready.contains("socket") || !ready.at("socket").is_string()) {
+        throw std::runtime_error("readiness metadata missing socket string");
+    }
+    auto endpoint = ready.at("socket").get<std::string>();
+    if (require_loopback_tcp && !is_loopback_tcp_endpoint(endpoint)) {
+        throw std::runtime_error("readiness metadata socket must be a loopback TCP endpoint");
+    }
+    return endpoint;
+}
+
 std::string read_token(std::string_view path) {
     std::string token;
 #ifdef _WIN32
     const win::Handle fd(CreateFileW(win::wide(path).c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL, nullptr));
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     BY_HANDLE_FILE_INFORMATION info{};
     if (!fd || GetFileType(fd.get()) != FILE_TYPE_DISK || !GetFileInformationByHandle(fd.get(), &info) ||
-        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        throw std::runtime_error("invalid or unreadable bridge token file");
+    }
+    HANDLE raw_proc_token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw_proc_token)) throw win::error("OpenProcessToken");
+    const win::Handle proc_token(raw_proc_token);
+    DWORD tok_size = 0;
+    GetTokenInformation(proc_token.get(), TokenUser, nullptr, 0, &tok_size);
+    std::vector<unsigned char> tok_buf(tok_size);
+    if (!GetTokenInformation(proc_token.get(), TokenUser, tok_buf.data(), tok_size, &tok_size)) throw win::error("GetTokenInformation");
+    PSID self_sid = reinterpret_cast<TOKEN_USER*>(tok_buf.data())->User.Sid; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    PSID owner_sid = nullptr;
+    PSECURITY_DESCRIPTOR raw_sd = nullptr;
+    if (GetSecurityInfo(fd.get(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner_sid, nullptr, nullptr, nullptr, &raw_sd) != ERROR_SUCCESS) {
+        throw std::runtime_error("invalid or unreadable bridge token file");
+    }
+    UniqueCHandle<PSECURITY_DESCRIPTOR, LocalFree> sd_guard(raw_sd);
+    if (!owner_sid || !EqualSid(owner_sid, self_sid)) {
         throw std::runtime_error("invalid or unreadable bridge token file");
     }
     std::array<char, 128> buf{};
@@ -211,9 +351,9 @@ std::string read_token(std::string_view path) {
     }
 #else
     const std::string path_str(path);
-    const UniqueFd fd(posix::open_readonly(path_str.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    const UniqueFd fd(posix::open_readonly(path_str.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
     struct stat st{};
-    if (!fd || ::fstat(fd.get(), &st) < 0 || !S_ISREG(st.st_mode)) {
+    if (!fd || ::fstat(fd.get(), &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0077)) {
         throw std::runtime_error("invalid or unreadable bridge token file");
     }
     std::array<char, 128> buf{};
