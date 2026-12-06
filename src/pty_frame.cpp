@@ -186,7 +186,17 @@ Json PtySession::frame(std::uint64_t since, FrameFormat format) {
                     (style.bold ? 1U : 0U) | (style.italic ? 2U : 0U) | (style.underline ? 4U : 0U) |
                     (style.strikethrough ? 8U : 0U) | (style.faint ? 16U : 0U) | (style.blink ? 32U : 0U));
                 std::string cell_text;
-                if (!style.invisible && buffer.len > 0) cell_text.assign(text_scratch.data(), buffer.len);
+                if (!style.invisible && buffer.len > 0) {
+                    constexpr std::size_t max_cell_grapheme_bytes = 256;
+                    if (buffer.len <= max_cell_grapheme_bytes) {
+                        cell_text.assign(text_scratch.data(), buffer.len);
+                    } else {
+                        std::size_t keep = max_cell_grapheme_bytes;
+                        while (keep > 0 && (static_cast<unsigned char>(text_scratch[keep]) & 0xc0U) == 0x80U) --keep;
+                        if (keep > 0) cell_text.assign(text_scratch.data(), keep);
+                        else cell_text = "\xef\xbf\xbd";
+                    }
+                }
                 row.cells.push_back(FrameCell{
                     std::move(cell_text), rgb(fg), rgb(bg), flags,
                     static_cast<std::uint8_t>(std::to_underlying(wide))});
@@ -199,6 +209,8 @@ Json PtySession::frame(std::uint64_t since, FrameFormat format) {
         captured_ = revision_;
     }
     Json changed = Json::array();
+    std::size_t frame_bytes = 0;
+    constexpr std::size_t max_frame_bytes = 32UZ * 1024UZ * 1024UZ;
     const bool full = since == 0 || since < resized_ || since > revision_;
     for (std::size_t row_idx = 0; row_idx < render_rows_.size(); ++row_idx) {
         auto& row = render_rows_.at(row_idx);
@@ -206,14 +218,20 @@ Json PtySession::frame(std::uint64_t since, FrameFormat format) {
         if (format == FrameFormat::Runs) {
             if (!row.runs_valid) {
                 row.runs_json = encode_row_runs(row.cells, default_fg_, default_bg_);
+                row.runs_bytes = row.runs_json.dump().size();
                 row.runs_valid = true;
             }
+            frame_bytes += row.runs_bytes;
+            if (frame_bytes > max_frame_bytes) throw std::runtime_error("frame exceeds response budget");
             changed.push_back({{"y", row_idx}, {"runs", row.runs_json}});
         } else {
             if (!row.legacy_valid) {
                 row.legacy_json = encode_row_cells(row.cells);
+                row.legacy_bytes = row.legacy_json.dump().size();
                 row.legacy_valid = true;
             }
+            frame_bytes += row.legacy_bytes;
+            if (frame_bytes > max_frame_bytes) throw std::runtime_error("frame exceeds response budget");
             changed.push_back({{"y", row_idx}, {"cells", row.legacy_json}});
         }
     }
