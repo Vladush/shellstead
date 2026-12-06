@@ -61,6 +61,15 @@ public:
 
     void spawn(const SpawnOptions& opts, Output output, Exit exited) override {
         if (pc_ || opts.argv.empty()) throw std::runtime_error("invalid or repeated PTY spawn");
+        if (contains_nul(opts.cwd)) throw std::runtime_error("cwd must not contain NUL bytes");
+        for (const auto& arg : opts.argv) {
+            if (contains_nul(arg)) throw std::runtime_error("argv must not contain NUL bytes");
+        }
+        for (const auto& [key, value] : opts.environment) {
+            if (key.empty() || key.find('=') != std::string::npos || contains_nul(key) || contains_nul(value)) {
+                throw std::runtime_error("invalid environment entry");
+            }
+        }
         auto input = make_pipe(false);
         auto output_pipe = make_pipe(true);
         const COORD size{static_cast<SHORT>(opts.cols), static_cast<SHORT>(opts.rows)};
@@ -72,7 +81,8 @@ public:
         out_ = std::move(output_pipe.host);
         stop_read_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         stop_write_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-        if (!stop_read_ || !stop_write_) {
+        stop_wait_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!stop_read_ || !stop_write_ || !stop_wait_) {
             stop();
             throw win::error("CreateEvent");
         }
@@ -110,7 +120,6 @@ public:
                 if (eq != std::wstring_view::npos) env.emplace(entry.substr(0, eq), entry.substr(eq + 1));
             }
             for (const auto& [key, value] : opts.environment) {
-                if (contains_nul(key) || contains_nul(value)) throw std::runtime_error("environment entry must not contain NUL bytes");
                 env[win::wide(key)] = win::wide(value);
             }
             std::vector<wchar_t> environment;
@@ -121,6 +130,8 @@ public:
             }
             environment.push_back(0);
             const auto directory = win::wide(opts.cwd);
+            const std::wstring app_path = win::resolve_executable_no_cwd(opts.argv[0]);
+            if (app_path.empty()) throw std::runtime_error("executable not found: " + opts.argv[0]);
             job_.reset(CreateJobObjectW(nullptr, nullptr));
             if (!job_) throw win::error("CreateJobObject");
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -129,7 +140,7 @@ public:
                 throw win::error("SetInformationJobObject");
             }
             PROCESS_INFORMATION process{};
-            if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+            if (!CreateProcessW(app_path.c_str(), command.data(), nullptr, nullptr, FALSE,
                     EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                     environment.data(), directory.empty() ? nullptr : directory.c_str(), &startup.StartupInfo, &process)) {
                 throw win::error("CreateProcessW");
@@ -167,7 +178,8 @@ public:
             // ConPTY output need not close when the initial child exits. Observe the process
             // independently; do not wait for pipe EOF to report its exit.
             waiter_ = std::jthread([this, exited = std::move(exited)] {
-                if (WaitForSingleObject(process_.get(), INFINITE) == WAIT_OBJECT_0) {
+                std::array<HANDLE, 2> handles{stop_wait_.get(), process_.get()};
+                if (WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
                     DWORD code = 0;
                     if (GetExitCodeProcess(process_.get(), &code) && exited) exited(static_cast<int>(code));
                 }
@@ -241,8 +253,9 @@ public:
         if (stop_read_) SetEvent(stop_read_.get());
         if (out_) CancelIoEx(out_.get(), nullptr);
         if (reader_.joinable()) reader_.join();
-        if (waiter_.joinable()) waiter_.join();
         if (process_) WaitForSingleObject(process_.get(), 1000);
+        if (stop_wait_) SetEvent(stop_wait_.get());
+        if (waiter_.joinable()) waiter_.join();
         in_.reset();
         out_.reset();
         process_.reset();
@@ -251,7 +264,7 @@ public:
 
 private:
     UniqueCHandle<HPCON, ClosePseudoConsole> pc_;
-    win::Handle in_, out_, process_, job_, stop_read_, stop_write_;
+    win::Handle in_, out_, process_, job_, stop_read_, stop_write_, stop_wait_;
     std::jthread reader_, waiter_;
 };
 } // namespace
