@@ -338,6 +338,78 @@ void concurrent_spawns_do_not_leak_fds(const std::string& executable) {
     require(!failed, first_error.c_str());
 }
 #endif
+
+void spawn_validation_and_failed_queue_reset() {
+    class ThrowOnSecondSpawnPty final : public IPtyProcess {
+    public:
+        void spawn(const SpawnOptions&, Output, Exit) override {
+            if (fail_) throw std::runtime_error("simulated spawn failure");
+        }
+        shellstead::PtyWriteResult write(std::string_view bytes) override {
+            std::scoped_lock lock(mutex_);
+            written_.append(bytes);
+            if (!written_.empty()) cv_.notify_all();
+            return {shellstead::PtyWriteStatus::Ok, bytes.size()};
+        }
+        void resize(std::uint16_t, std::uint16_t) override {}
+        void cancel_io() noexcept override {}
+        void stop() noexcept override {}
+        void set_fail(bool value) { fail_ = value; }
+        std::string wait_written() {
+            std::unique_lock lock(mutex_);
+            cv_.wait_for(lock, 2s, [&] { return !written_.empty(); });
+            return written_;
+        }
+    private:
+        bool fail_ = true;
+        std::mutex mutex_;
+        std::condition_variable cv_;
+        std::string written_;
+    };
+
+    // M10: failed spawn must clear queued bytes so retry does not replay stale input.
+    auto mock = std::make_unique<ThrowOnSecondSpawnPty>();
+    auto* raw = mock.get();
+    PtySession retry_session(std::move(mock));
+    bool threw = false;
+    try { retry_session.spawn({}); } catch (const std::exception&) { threw = true; }
+    require(threw, "simulated spawn failure did not throw");
+    require(!retry_session.write_input("stale"), "failed spawn session accepted input");
+    raw->set_fail(false);
+    retry_session.spawn({});
+    require(retry_session.write_input("fresh"), "retry spawn rejected fresh input");
+    require(raw->wait_written() == "fresh", "retry spawn sent unexpected bytes");
+    retry_session.stop();
+
+    // H7 & L7: Reject NUL in argv/cwd/env, empty or '=' env keys, and invalid codepoints.
+    auto expect_spawn_throws = [](const SpawnOptions& opts, const char* label) {
+        PtySession s;
+        bool rejected = false;
+        try { s.spawn(opts); } catch (const std::exception&) { rejected = true; }
+        require(rejected, label);
+    };
+    SpawnOptions bad_argv;
+    bad_argv.argv = {std::string("sh\0bad", 6)};
+    expect_spawn_throws(bad_argv, "argv with NUL byte must be rejected");
+    SpawnOptions bad_cwd;
+    bad_cwd.argv = {"sh"};
+    bad_cwd.cwd = std::string("/tmp\0bad", 8);
+    expect_spawn_throws(bad_cwd, "cwd with NUL byte must be rejected");
+    SpawnOptions bad_env_eq;
+    bad_env_eq.argv = {"sh"};
+    bad_env_eq.environment["BAD=KEY"] = "val";
+    expect_spawn_throws(bad_env_eq, "env key containing '=' must be rejected");
+    SpawnOptions bad_env_empty;
+    bad_env_empty.argv = {"sh"};
+    bad_env_empty.environment[""] = "val";
+    expect_spawn_throws(bad_env_empty, "empty env key must be rejected");
+
+    PtySession key_session;
+    bool bad_cp = false;
+    try { std::ignore = key_session.key_input({{"key", "A"}, {"codepoint", -1}}); }
+    catch (const std::exception&) { bad_cp = true; }
+    require(bad_cp, "negative codepoint must be rejected");
+}
 }
 
 int main(int argc, char** argv) {
@@ -352,6 +424,7 @@ int main(int argc, char** argv) {
         require(shellstead::posix::prctl_set_child_subreaper() == 0, "cannot enable fixture subreaping");
 #endif
         cancellation_precedes_join(); lifecycle_serializes_resize_stop(); backpressure_timeout_recovers();
+        spawn_validation_and_failed_queue_reset();
 #ifndef _WIN32
         const auto executable = std::filesystem::absolute(args[0]).string();
         owned_foreground_cleanup(executable, "foreground");

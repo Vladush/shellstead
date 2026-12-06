@@ -10,6 +10,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <poll.h>
@@ -20,6 +21,7 @@
 #include <string_view>
 #include <system_error>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <tuple>
@@ -109,9 +111,18 @@ private:
 struct OwnedProcess { pid_t pid; std::uint64_t birth; };
 #ifndef __APPLE__
 bool process_identity(pid_t pid, pid_t sid, std::uint64_t& birth) {
-    std::ifstream input("/proc/" + std::to_string(pid) + "/stat");
-    std::string line;
-    if (!std::getline(input, line)) return false;
+    const UniqueFd fd(posix::open_readonly(("/proc/" + std::to_string(pid) + "/stat").c_str()));
+    if (!fd) return false;
+    std::array<char, 4096> raw{};
+    std::size_t total = 0;
+    while (total < raw.size()) {
+        const auto target = std::span<char>(raw).subspan(total);
+        const auto n = ::read(fd.get(), target.data(), target.size());
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        total += static_cast<std::size_t>(n);
+    }
+    const std::string line(raw.data(), total);
     const auto end = line.rfind(')');
     if (end == std::string::npos || end + 2 >= line.size()) return false;
     std::istringstream fields(line.substr(end + 2));
@@ -199,6 +210,15 @@ public:
 
     void spawn(const SpawnOptions& options, Output output, Exit exited) override {
         if (fd_ || options.argv.empty()) throw std::runtime_error("invalid or repeated PTY spawn");
+        if (contains_nul(options.cwd)) throw std::runtime_error("cwd must not contain NUL bytes");
+        for (const auto& arg : options.argv) {
+            if (contains_nul(arg)) throw std::runtime_error("argv must not contain NUL bytes");
+        }
+        for (const auto& [key, value] : options.environment) {
+            if (key.empty() || key.find('=') != std::string::npos || contains_nul(key) || contains_nul(value)) {
+                throw std::runtime_error("invalid environment entry");
+            }
+        }
         // Resolve PATH and construct all strings/vectors before fork. The child must not allocate,
         // acquire C++ locks, or call setenv after a multi-threaded fork.
         auto env = inherited_environment();
@@ -206,7 +226,17 @@ public:
         std::string executable = options.argv.at(0);
         if (executable.find('/') == std::string::npos) {
             const std::string path = env.contains("PATH") ? env.at("PATH") : "/usr/bin:/bin";
-            const std::string fallback_cwd = options.cwd.empty() ? "." : options.cwd;
+            std::string fallback_cwd = ".";
+            if (!options.cwd.empty()) {
+                std::error_code ec;
+                const auto cwd_path = fs_path(options.cwd);
+                if (cwd_path.is_absolute()) {
+                    fallback_cwd = options.cwd;
+                } else {
+                    const auto base = std::filesystem::current_path(ec);
+                    fallback_cwd = ec ? options.cwd : fs_string((base / cwd_path).lexically_normal());
+                }
+            }
             bool found = false;
             for (const auto part : std::views::split(std::string_view(path), ':')) {
                 const std::string_view raw_dir(part);
@@ -239,19 +269,39 @@ public:
         std::array<int, 2> raw_errors{-1, -1};
         static std::mutex spawn_fork_mutex;
         std::unique_lock fork_lock(spawn_fork_mutex);
+        UniqueFd read_err;
+        UniqueFd write_err;
 #if defined(__linux__) && defined(O_CLOEXEC)
         if (::pipe2(raw_errors.data(), O_CLOEXEC) < 0) throw os_error("pipe2");
+        read_err.reset(raw_errors.at(0));
+        write_err.reset(raw_errors.at(1));
 #else
         if (::pipe(raw_errors.data()) < 0) throw os_error("pipe");
-        for (int fd : raw_errors) set_cloexec(fd);
+        read_err.reset(raw_errors.at(0));
+        write_err.reset(raw_errors.at(1));
+        set_cloexec(read_err.get());
+        set_cloexec(write_err.get());
 #endif
-        UniqueFd read_err(raw_errors.at(0));
-        UniqueFd write_err(raw_errors.at(1));
+        auto move_above_stdio = [](UniqueFd& fd) {
+            if (fd && fd.get() <= STDERR_FILENO) {
+                const int moved = posix::fcntl_dupfd_cloexec(fd.get(), STDERR_FILENO + 1);
+                if (moved < 0) throw os_error("fcntl(F_DUPFD_CLOEXEC)");
+                fd.reset(moved);
+            }
+        };
+        move_above_stdio(read_err);
+        move_above_stdio(write_err);
         winsize size{options.rows, options.cols, 0, 0};
         const char* cwd = options.cwd.c_str();
         const char* exe = executable.c_str();
-        long fd_limit = ::sysconf(_SC_OPEN_MAX);
-        if (fd_limit < 0 || fd_limit > 65536) fd_limit = 65536;
+        long fd_limit = 65536;
+        struct rlimit rl{};
+        if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
+            fd_limit = static_cast<long>(std::min<rlim_t>(rl.rlim_cur, 1048576));
+        } else {
+            const long sc = ::sysconf(_SC_OPEN_MAX);
+            if (sc > 0) fd_limit = std::min(sc, 1048576L);
+        }
         int raw_master = -1;
         const auto child = ::forkpty(&raw_master, nullptr, nullptr, &size);
         if (child == 0) {
@@ -260,8 +310,20 @@ public:
 #if defined(__linux__) && defined(CLOSE_RANGE_CLOEXEC)
             // Mark any inherited third-party descriptors close-on-exec without touching write_err before execve.
             closed_range = (::close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) == 0);
+#ifdef SYS_close_range
+            if (!closed_range && errno == EINVAL) {
+                const int err_fd = write_err.get();
+                const bool left = (err_fd <= 3) || (::close_range(3, static_cast<unsigned>(err_fd - 1), 0) == 0);
+                const bool right = (::close_range(static_cast<unsigned>(err_fd + 1), ~0U, 0) == 0);
+                closed_range = left && right;
+            }
+#endif
 #endif
             if (!closed_range) {
+#ifdef F_MAXFD
+                const int max_open = ::fcntl(0, F_MAXFD); // NOLINT(cppcoreguidelines-pro-type-vararg)
+                if (max_open >= 3) fd_limit = static_cast<long>(max_open) + 1;
+#endif
                 for (int fd = 3; fd < static_cast<int>(fd_limit); ++fd) {
                     if (fd != write_err.get()) std::ignore = posix::fcntl_setfd_cloexec(fd);
                 }
@@ -310,43 +372,48 @@ public:
         pid_ = child_guard.release();
         stopping_ = false;
         input_cancelled_ = false;
-        reader_ = std::jthread([this, output = std::move(output)] {
-            std::array<char, 65536> buffer{};
-            while (!stopping_) {
-                pollfd p{fd_.get(), POLLIN, 0};
-                const auto ready = ::poll(&p, 1, 50);
-                if (ready < 0) {
-                    if (errno == EINTR) continue;
+        try {
+            reader_ = std::jthread([this, output = std::move(output)] {
+                std::array<char, 65536> buffer{};
+                while (!stopping_) {
+                    pollfd p{fd_.get(), POLLIN, 0};
+                    const auto ready = ::poll(&p, 1, 50);
+                    if (ready < 0) {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    if (ready == 0) continue;
+                    const auto bytes = ::read(fd_.get(), buffer.data(), buffer.size());
+                    if (bytes > 0) {
+                        output({buffer.data(), static_cast<std::size_t>(bytes)});
+                        continue;
+                    }
+                    if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+                    // Linux PTY EOF is EIO; macOS returns zero.
                     break;
                 }
-                if (ready == 0) continue;
-                const auto bytes = ::read(fd_.get(), buffer.data(), buffer.size());
-                if (bytes > 0) {
-                    output({buffer.data(), static_cast<std::size_t>(bytes)});
-                    continue;
+            });
+            // Output can remain open after the shell exits. Observe exit separately
+            // and retain the waitable child so its SID cannot be recycled before stop.
+            waiter_ = std::jthread([this, exited = std::move(exited)] {
+                while (!stopping_) {
+                    siginfo_t info{};
+                    if (::waitid(P_PID, static_cast<id_t>(pid_), &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    if (info.si_pid == pid_ &&
+                        (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED)) {
+                        if (exited) exited(info.si_code == CLD_EXITED ? info.si_status : 128 + info.si_status);
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
-                if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-                // Linux PTY EOF is EIO; macOS returns zero.
-                break;
-            }
-        });
-        // Output can remain open after the shell exits. Observe exit separately
-        // and retain the waitable child so its SID cannot be recycled before stop.
-        waiter_ = std::jthread([this, exited = std::move(exited)] {
-            while (!stopping_) {
-                siginfo_t info{};
-                if (::waitid(P_PID, static_cast<id_t>(pid_), &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
-                    if (errno == EINTR) continue;
-                    break;
-                }
-                if (info.si_pid == pid_ &&
-                    (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED)) {
-                    if (exited) exited(info.si_code == CLD_EXITED ? info.si_status : 128 + info.si_status);
-                    break;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-        });
+            });
+        } catch (...) {
+            stop();
+            throw;
+        }
     }
 
     PtyWriteResult write(std::string_view bytes) override {

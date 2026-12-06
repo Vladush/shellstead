@@ -6,7 +6,10 @@
 #endif
 #include <windows.h>
 #include <sddl.h>
+#include <array>
+#include <filesystem>
 #include <memory>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -107,6 +110,54 @@ private:
     }
     out.append(slashes * 2, L'\\');
     return out + L'\"';
+}
+
+// Resolve a bare executable name without searching the current working directory.
+[[nodiscard]] inline std::wstring resolve_executable_no_cwd(std::string_view executable) {
+    const std::wstring wexe = wide(executable);
+    if (wexe.empty()) return {};
+    if (wexe.find(L'\\') != std::wstring::npos || wexe.find(L'/') != std::wstring::npos ||
+        (wexe.size() >= 2 && wexe[1] == L':')) {
+        return std::filesystem::path(wexe).lexically_normal().wstring();
+    }
+    const bool has_ext = std::filesystem::path(wexe).has_extension();
+    auto probe_dir = [&](std::wstring_view dir) -> std::wstring {
+        if (dir.empty()) return {};
+        const std::filesystem::path base(dir);
+        auto check = [](const std::filesystem::path& p) {
+            std::error_code ec;
+            return std::filesystem::is_regular_file(p, ec);
+        };
+        if (has_ext) {
+            const auto candidate = base / wexe;
+            if (check(candidate)) return candidate.wstring();
+            return {};
+        }
+        for (const auto* ext : {L".exe", L".com", L".bat", L".cmd"}) {
+            const auto candidate = base / (wexe + ext);
+            if (check(candidate)) return candidate.wstring();
+        }
+        return {};
+    };
+    std::array<wchar_t, 32768> sysdir{};
+    const DWORD syslen = GetSystemDirectoryW(sysdir.data(), static_cast<DWORD>(sysdir.size()));
+    if (syslen > 0 && syslen < sysdir.size()) {
+        if (auto hit = probe_dir(std::wstring_view(sysdir.data(), syslen)); !hit.empty()) return hit;
+    }
+    const DWORD path_len = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    if (path_len > 0) {
+        std::wstring path_buf(path_len, L'\0');
+        const DWORD copied = GetEnvironmentVariableW(L"PATH", path_buf.data(), path_len);
+        if (copied > 0 && copied < path_len) {
+            path_buf.resize(copied);
+            for (const auto part : std::views::split(std::wstring_view(path_buf), L';')) {
+                const std::wstring_view dir(part);
+                if (dir == L"." || dir == L".\\" || dir == L"./") continue;
+                if (auto hit = probe_dir(dir); !hit.empty()) return hit;
+            }
+        }
+    }
+    return {};
 }
 
 } // namespace shellstead::win

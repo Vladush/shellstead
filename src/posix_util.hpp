@@ -31,6 +31,16 @@ inline int fcntl_setfd_cloexec(int fd) noexcept {
     return ::fcntl(fd, F_SETFD, FD_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
 }
 
+inline int fcntl_dupfd_cloexec(int fd, int min_fd) noexcept {
+#ifdef F_DUPFD_CLOEXEC
+    return ::fcntl(fd, F_DUPFD_CLOEXEC, min_fd); // NOLINT(cppcoreguidelines-pro-type-vararg)
+#else
+    const int duped = ::fcntl(fd, F_DUPFD, min_fd); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (duped >= 0) std::ignore = fcntl_setfd_cloexec(duped);
+    return duped;
+#endif
+}
+
 inline int fcntl_getfl(int fd) noexcept {
     return ::fcntl(fd, F_GETFL); // NOLINT(cppcoreguidelines-pro-type-vararg)
 }
