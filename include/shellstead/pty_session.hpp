@@ -65,6 +65,8 @@ public:
         std::vector<FrameCell> cells;
         Json legacy_json;
         Json runs_json;
+        std::size_t legacy_bytes = 0;
+        std::size_t runs_bytes = 0;
         bool legacy_valid = false;
         bool runs_valid = false;
     };

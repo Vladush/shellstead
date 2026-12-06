@@ -53,9 +53,9 @@ void PtySession::spawn(const SpawnOptions& options, IPtyProcess::Exit on_exit) {
     try {
         {
             std::scoped_lock lock(vt_mutex_);
+            check(ghostty_terminal_resize(vt_.get(), options.cols, options.rows, 0, 0), "VT resize");
             cols_ = options.cols;
             rows_ = options.rows;
-            check(ghostty_terminal_resize(vt_.get(), cols_, rows_, 0, 0), "VT resize");
         }
         process_->spawn(options, [this](std::string_view data) {
             std::scoped_lock lock(vt_mutex_);
@@ -87,6 +87,8 @@ void PtySession::spawn(const SpawnOptions& options, IPtyProcess::Exit on_exit) {
         {
             std::scoped_lock guard(queue_mutex_);
             running_ = false;
+            queue_.clear();
+            queued_bytes_ = 0;
         }
         process_->cancel_io();
         process_->stop();

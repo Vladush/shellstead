@@ -39,6 +39,38 @@ GhosttyKey key_code(std::string_view key) noexcept {
 } // namespace
 
 bool PtySession::key_input(const Json& args) {
+    if (!args.is_object()) throw std::runtime_error("key_input arguments must be an object");
+    auto int_arg = [&](const char* name, int fallback) {
+        const auto it = args.find(name);
+        if (it == args.end()) return fallback;
+        if (!it->is_number_integer()) throw std::runtime_error(std::string(name) + " must be an integer");
+        return it->get<int>();
+    };
+    const int action = int_arg("action", 1);
+    if (action < 0 || action > 2) throw std::runtime_error("invalid key action");
+    const std::string key = [&] {
+        const auto it = args.find("key");
+        if (it == args.end()) return std::string{};
+        if (!it->is_string()) throw std::runtime_error("key must be a string");
+        return it->get<std::string>();
+    }();
+    const int mods = int_arg("mods", 0);
+    const int consumed = int_arg("consumed", 0);
+    const std::uint32_t codepoint = [&]() -> std::uint32_t {
+        const auto it = args.find("codepoint");
+        if (it == args.end()) return 0;
+        if (!it->is_number_integer()) throw std::runtime_error("codepoint must be an integer");
+        const auto raw = it->get<std::int64_t>();
+        if (raw < 0 || raw > 0x10FFFF) throw std::runtime_error("codepoint out of Unicode range");
+        return static_cast<std::uint32_t>(raw);
+    }();
+    std::string text = [&] {
+        const auto it = args.find("text");
+        if (it == args.end()) return std::string{};
+        if (!it->is_string()) throw std::runtime_error("text must be a string");
+        return it->get<std::string>();
+    }();
+
     std::scoped_lock lock(vt_mutex_);
     UniqueCHandle<GhosttyKeyEncoder, ghostty_key_encoder_free> encoder;
     UniqueCHandle<GhosttyKeyEvent, ghostty_key_event_free> event;
@@ -47,14 +79,11 @@ bool PtySession::key_input(const Json& args) {
         throw std::runtime_error("key encoder allocation failed");
     }
     ghostty_key_encoder_setopt_from_terminal(encoder.get(), vt_.get());
-    const int action = args.value("action", 1);
-    if (action < 0 || action > 2) throw std::runtime_error("invalid key action");
     ghostty_key_event_set_action(event.get(), static_cast<GhosttyKeyAction>(action));
-    ghostty_key_event_set_key(event.get(), key_code(args.value("key", std::string{})));
-    ghostty_key_event_set_mods(event.get(), args.value("mods", 0) & 63);
-    ghostty_key_event_set_consumed_mods(event.get(), args.value("consumed", 0) & 63);
-    ghostty_key_event_set_unshifted_codepoint(event.get(), args.value("codepoint", 0u));
-    auto text = args.value("text", std::string{});
+    ghostty_key_event_set_key(event.get(), key_code(key));
+    ghostty_key_event_set_mods(event.get(), mods & 63);
+    ghostty_key_event_set_consumed_mods(event.get(), consumed & 63);
+    ghostty_key_event_set_unshifted_codepoint(event.get(), codepoint);
     if (std::ranges::any_of(text, [](unsigned char c) { return c < 32U || c == 127U; })) text.clear();
     ghostty_key_event_set_utf8(event.get(), text.data(), text.size());
     std::size_t needed = 0;
@@ -68,7 +97,8 @@ bool PtySession::key_input(const Json& args) {
         return encode_result == GHOSTTY_SUCCESS ? std::min(written, cap) : 0UZ;
     });
     if (encode_result != GHOSTTY_SUCCESS) return false;
-    return bytes.empty() || write_input(bytes);
+    if (bytes.empty()) return running_.load();
+    return write_input(bytes);
 }
 
 bool PtySession::paste_input(std::string_view text) {
