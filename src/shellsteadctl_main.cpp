@@ -58,11 +58,35 @@ struct Options {
     }
 };
 
+namespace {
+std::string sanitize_terminal_text(std::string_view input) {
+    std::string out;
+    out.reserve(input.size());
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const auto c = static_cast<unsigned char>(input[i]);
+        if (c < 0x20U || c == 0x7fU) {
+            out += '?';
+            continue;
+        }
+        if (c == 0xc2U && i + 1 < input.size()) {
+            const auto next = static_cast<unsigned char>(input[i + 1]);
+            if (next >= 0x80U && next <= 0x9fU) {
+                out += '?';
+                ++i;
+                continue;
+            }
+        }
+        out.push_back(input[i]);
+    }
+    return out;
+}
+} // namespace
+
 int print_response(const Options& options, const shellstead::Json& response, const std::string& raw) {
     if (options.json) {
         std::cout << raw << '\n';
     } else if (!response.at("ok").get<bool>()) {
-        std::cerr << "error: " << response.value("error", "unknown error") << '\n';
+        std::cerr << "error: " << sanitize_terminal_text(response.value("error", "unknown error")) << '\n';
     } else {
         const auto result = response.value("result", shellstead::Json::object());
         if (result.contains("text")) {
@@ -70,13 +94,13 @@ int print_response(const Options& options, const shellstead::Json& response, con
         } else if (result.contains("tree")) {
             for (const auto& workspace : result["tree"]["workspaces"]) {
                 std::cout << (workspace.value("active", false) ? "* " : "  ")
-                          << workspace.at("name").get_ref<const std::string&>()
-                          << "  [" << workspace.at("id").get_ref<const std::string&>() << "]\n";
+                          << sanitize_terminal_text(workspace.at("name").get_ref<const std::string&>())
+                          << "  [" << sanitize_terminal_text(workspace.at("id").get_ref<const std::string&>()) << "]\n";
                 for (const auto& session : workspace.at("sessions")) {
                     std::cout << "  " << (session.value("active", false) ? "* " : "  ")
-                              << session.at("name").get_ref<const std::string&>()
-                              << "  [" << session.at("id").get_ref<const std::string&>() << "]  "
-                              << session.at("cwd").get_ref<const std::string&>() << '\n';
+                              << sanitize_terminal_text(session.at("name").get_ref<const std::string&>())
+                              << "  [" << sanitize_terminal_text(session.at("id").get_ref<const std::string&>()) << "]  "
+                              << sanitize_terminal_text(session.at("cwd").get_ref<const std::string&>()) << '\n';
                 }
             }
         } else if (result.contains("events")) {
@@ -203,8 +227,8 @@ int main(int argc, char** argv) {
                     std::cout << event.dump() << '\n' << std::flush;
                 } else {
                     std::cout << event.at("seq") << " "
-                              << event.at("kind").get_ref<const std::string&>() << " "
-                              << event.value("session", "") << '\n' << std::flush;
+                              << sanitize_terminal_text(event.at("kind").get_ref<const std::string&>()) << " "
+                              << sanitize_terminal_text(event.value("session", "")) << '\n' << std::flush;
                 }
             }
             args["run"] = batch.at("run");

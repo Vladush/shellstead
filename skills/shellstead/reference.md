@@ -934,7 +934,7 @@ Mutates state: true.
       "description": "Window name (default: shellstead)",
       "minLength": 1,
       "maxLength": 256,
-      "pattern": "^[^\\r\\n\\t]+$"
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$"
     }
   },
   "result": {
@@ -1086,7 +1086,7 @@ Mutates state: true.
       "description": "Workspace name",
       "minLength": 1,
       "maxLength": 256,
-      "pattern": "^[^\\r\\n\\t]+$"
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$"
     },
     "window": {
       "type": "string",
@@ -1206,7 +1206,7 @@ Mutates state: true.
       "description": "New workspace name",
       "minLength": 1,
       "maxLength": 256,
-      "pattern": "^[^\\r\\n\\t]+$"
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$"
     },
     "window": {
       "type": "string",
@@ -1378,7 +1378,7 @@ Mutates state: true.
       "description": "Session name (default: shell)",
       "minLength": 1,
       "maxLength": 256,
-      "pattern": "^[^\\r\\n\\t]+$"
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$"
     },
     "cwd": {
       "type": "string",
@@ -1439,7 +1439,7 @@ Mutates state: true.
       "description": "Companion session name",
       "minLength": 1,
       "maxLength": 256,
-      "pattern": "^[^\\r\\n\\t]+$"
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$"
     },
     "cwd": {
       "type": "string",
@@ -1576,7 +1576,7 @@ Mutates state: true.
       "description": "New session name",
       "minLength": 1,
       "maxLength": 256,
-      "pattern": "^[^\\r\\n\\t]+$"
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$"
     },
     "window": {
       "type": "string",
@@ -2485,14 +2485,17 @@ Mutates state: true.
   "args": {
     "title": {
       "type": "string",
+      "maxLength": 256,
       "description": "Dialog title"
     },
     "prompt": {
       "type": "string",
+      "maxLength": 512,
       "description": "Prompt text"
     },
     "query": {
       "type": "string",
+      "maxLength": 1024,
       "description": "Initial search query"
     },
     "allowCustom": {
@@ -2509,10 +2512,14 @@ Mutates state: true.
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           },
           "label": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
           }
         },
         "required": [
@@ -2570,10 +2577,12 @@ Mutates state: true.
   "args": {
     "title": {
       "type": "string",
+      "maxLength": 256,
       "description": "Dialog title"
     },
     "message": {
       "type": "string",
+      "maxLength": 4096,
       "description": "Question message"
     },
     "input": {
@@ -2586,14 +2595,17 @@ Mutates state: true.
     },
     "value": {
       "type": "string",
+      "maxLength": 4096,
       "description": "Initial input value"
     },
     "placeholder": {
       "type": "string",
+      "maxLength": 256,
       "description": "Placeholder text"
     },
     "cancelButton": {
       "type": "string",
+      "maxLength": 256,
       "description": "Cancel button ID"
     },
     "buttons": {
@@ -2603,10 +2615,14 @@ Mutates state: true.
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           },
           "label": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "required": [
@@ -3011,10 +3027,12 @@ Mutates state: true.
   "args": {
     "id": {
       "type": "string",
+      "maxLength": 256,
       "description": "Choice ID"
     },
     "text": {
       "type": "string",
+      "maxLength": 65536,
       "description": "Input text"
     },
     "cancel": {
@@ -3023,6 +3041,7 @@ Mutates state: true.
     },
     "client": {
       "type": "string",
+      "maxLength": 256,
       "description": "Client ID",
       "required": true
     }
@@ -3229,7 +3248,7 @@ Mutates state: true.
       "required": true,
       "minLength": 1,
       "maxLength": 256,
-      "pattern": "^[^\\r\\n\\t]+$"
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$"
     },
     "window": {
       "type": "string"
@@ -3637,10 +3656,12 @@ Mutates state: true.
       "maxLength": 65536
     },
     "fromSession": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 256
     },
     "fromPane": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 256
     }
   },
   "result": {
@@ -4322,6 +4343,7 @@ Mutates state: true.
     },
     "query": {
       "type": "string",
+      "maxLength": 1024,
       "required": true
     }
   },
@@ -4505,7 +4527,7 @@ Mutates state: true.
       ],
       "minLength": 1,
       "maxLength": 256,
-      "pattern": "^[^\\r\\n\\t]+$"
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$"
     },
     "window": {
       "type": "string"

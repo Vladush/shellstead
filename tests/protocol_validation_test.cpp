@@ -68,6 +68,13 @@ int main() {
     if (shellstead::schema_pattern_matches("text", "[")) ++failures;
     if (shellstead::validate_request({{"cmd", "session.rename"}, {"target", "active"}, {"args", {{"name", std::string("a\0b", 3)}}}}).has_value()) ++failures;
     if (shellstead::validate_request({{"cmd", "window.new"}, {"args", {{"name", std::string("w\0x", 3)}}}}).has_value()) ++failures;
+    if (shellstead::validate_request({{"cmd", "workspace.new"}, {"args", {{"name", std::string("bad\x1b]0;title")}}}}).has_value()) ++failures;
+    if (shellstead::validate_request({{"cmd", "workspace.new"}, {"args", {{"name", std::string("bad\x7f")}}}}).has_value()) ++failures;
+    if (shellstead::validate_request({{"cmd", "msg.send"}, {"target", "active"},
+        {"args", {{"text", "hi"}, {"fromSession", std::string(257, 'x')}}}}).has_value()) ++failures;
+    if (shellstead::validate_request({{"cmd", "workspace.filter"}, {"target", "active"},
+        {"args", {{"query", std::string(1025, 'q')}}}}).has_value()) ++failures;
+    if (!shellstead::validate_request({{"cmd", "workspace.filter"}, {"target", "active"}, {"args", {{"query", ""}}}}).has_value()) ++failures;
     bool depth_rejected = false;
     try {
         (void)shellstead::parse_json_bounded(std::string(66, '[') + std::string(66, ']'));
