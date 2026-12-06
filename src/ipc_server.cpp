@@ -278,6 +278,50 @@ void cancel_reply(std::function<void()>& cancel) noexcept {
         try { callback(); } catch (...) {}
     }
 }
+
+bool verify_unix_peer(Socket client) noexcept {
+#ifdef _WIN32
+#ifdef SIO_AF_UNIX_GETPEERPID
+    ULONG peer_pid = 0;
+    DWORD returned = 0;
+    if (WSAIoctl(client, SIO_AF_UNIX_GETPEERPID, nullptr, 0, &peer_pid, sizeof(peer_pid), &returned, nullptr, nullptr) != 0) {
+        return false;
+    }
+    const win::Handle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peer_pid));
+    if (!proc) return false;
+    HANDLE raw_peer = nullptr;
+    if (!OpenProcessToken(proc.get(), TOKEN_QUERY, &raw_peer)) return false;
+    const win::Handle peer_token(raw_peer);
+    HANDLE raw_self = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw_self)) return false;
+    const win::Handle self_token(raw_self);
+    auto token_sid = [](HANDLE tok, std::vector<unsigned char>& buf) -> PSID {
+        DWORD needed = 0;
+        GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
+        if (!needed) return nullptr;
+        buf.resize(needed);
+        if (!GetTokenInformation(tok, TokenUser, buf.data(), needed, &needed)) return nullptr;
+        return reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    };
+    std::vector<unsigned char> peer_buf, self_buf;
+    PSID peer_sid = token_sid(peer_token.get(), peer_buf);
+    PSID self_sid = token_sid(self_token.get(), self_buf);
+    return peer_sid && self_sid && EqualSid(peer_sid, self_sid);
+#else
+    (void)client;
+    return true;
+#endif
+#elif defined(__linux__)
+    ucred cred{};
+    socklen_t len = sizeof(cred);
+    return ::getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 &&
+           len == sizeof(cred) && cred.uid == ::geteuid();
+#else
+    uid_t euid = 0;
+    gid_t egid = 0;
+    return ::getpeereid(client, &euid, &egid) == 0 && euid == ::geteuid();
+#endif
+}
 } // namespace
 
 struct ControlServer::Impl {
@@ -287,12 +331,13 @@ struct ControlServer::Impl {
     UniqueSocket unix_listener, tcp_listener;
     std::atomic<std::uint16_t> port{0};
     std::atomic<bool> stopping{false};
-    std::stop_source server_stop;
+    std::stop_source read_stop, write_stop;
     bool bound = false;
     std::mutex mutex;
     std::condition_variable cv;
     std::condition_variable deferred_cv;
-    std::deque<std::pair<UniqueSocket, bool>> pending;
+    std::deque<UniqueSocket> unix_pending, tcp_pending;
+    std::size_t active_tcp_workers = 0;
     std::set<Socket> active;
     struct Deferred {
         UniqueSocket client;
@@ -464,10 +509,20 @@ struct ControlServer::Impl {
                     int yes = 1;
                     setsockopt(client.get(), SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
 #endif
+                    if (!is_tcp.at(i) && !verify_unix_peer(client.get())) {
+                        continue;
+                    }
                     std::scoped_lock guard(mutex);
-                    if (!stopping && pending.size() < 64) {
-                        pending.emplace_back(std::move(client), is_tcp.at(i));
-                        cv.notify_one();
+                    if (!stopping) {
+                        if (is_tcp.at(i)) {
+                            if (tcp_pending.size() < 32) {
+                                tcp_pending.emplace_back(std::move(client));
+                                cv.notify_one();
+                            }
+                        } else if (unix_pending.size() < 64) {
+                            unix_pending.emplace_back(std::move(client));
+                            cv.notify_one();
+                        }
                     }
                 }
             }
@@ -480,11 +535,19 @@ struct ControlServer::Impl {
             bool tcp = false;
             {
                 std::unique_lock guard(mutex);
-                cv.wait(guard, [this] { return stopping || !pending.empty(); });
+                cv.wait(guard, [this] {
+                    return stopping || !unix_pending.empty() || (!tcp_pending.empty() && active_tcp_workers < 4);
+                });
                 if (stopping) return;
-                client = std::move(pending.front().first);
-                tcp = pending.front().second;
-                pending.pop_front();
+                if (!unix_pending.empty()) {
+                    client = std::move(unix_pending.front());
+                    unix_pending.pop_front();
+                } else {
+                    client = std::move(tcp_pending.front());
+                    tcp_pending.pop_front();
+                    tcp = true;
+                    ++active_tcp_workers;
+                }
                 active.insert(client.get());
             }
             process_client(std::move(client), tcp);
@@ -492,15 +555,16 @@ struct ControlServer::Impl {
     }
 
     void process_client(UniqueSocket client, bool tcp) {
-        ScopeExit retire_active([this, &client]() noexcept {
+        ScopeExit retire_active([this, &client, tcp]() noexcept {
             std::scoped_lock guard(mutex);
             active.erase(client.get());
+            if (tcp && active_tcp_workers > 0) --active_tcp_workers;
             client.reset();
             cv.notify_all();
         });
         Json response;
         try {
-            const auto line = read_line(client.get(), request_limit, 5, server_stop.get_token());
+            const auto line = read_line(client.get(), request_limit, tcp ? 2 : 5, read_stop.get_token());
             const auto request = parse_json_bounded(line);
             if (!request.is_object()) {
                 response = failure("invalid request: expected object");
@@ -520,6 +584,7 @@ struct ControlServer::Impl {
                         if (!stopping && deferred_count < options.max_deferred_requests) {
                             const Socket raw = client.get();
                             active.erase(raw);
+                            if (tcp && active_tcp_workers > 0) --active_tcp_workers;
                             ++deferred_count;
                             retire_active.release(); // The monitor now exclusively owns this socket.
                             incoming_deferred.push_back(
@@ -538,7 +603,7 @@ struct ControlServer::Impl {
         }
         // A partially sent frame must only be closed, never followed by a
         // second envelope that could be mistaken for a successful reply.
-        try { send_all(client.get(), response_frame(response), 5, server_stop.get_token()); } catch (...) {}
+        try { send_all(client.get(), response_frame(response), 5, write_stop.get_token()); } catch (...) {}
     }
 
     void monitor() {
@@ -648,7 +713,7 @@ struct ControlServer::Impl {
     }
 
     void stop() noexcept {
-        server_stop.request_stop();
+        read_stop.request_stop();
         {
             std::scoped_lock guard(mutex);
             stopping = true;
@@ -658,9 +723,11 @@ struct ControlServer::Impl {
         if (acceptor.joinable()) acceptor.join();
         {
             std::unique_lock guard(mutex);
-            pending.clear();
+            unix_pending.clear();
+            tcp_pending.clear();
             // Give already-dispatched short replies (including shutdown) a bounded flush window.
             cv.wait_for(guard, std::chrono::milliseconds(100), [this] { return active.empty(); });
+            write_stop.request_stop();
             for (const auto client : active) shutdown_socket(client);
         }
         for (auto& w : workers) if (w.joinable()) w.join();
