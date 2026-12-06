@@ -58,6 +58,9 @@ inline std::string_view string_or_default(const Json& obj, std::string_view key,
     if (pattern == "^[^\\r\\n\\t]+$") {
         return !text.empty() && !contains_nul(text) && text.find_first_of("\r\n\t") == std::string_view::npos;
     }
+    if (pattern == "^[^\\x00-\\x1f\\x7f]+$") {
+        return !text.empty() && std::ranges::none_of(text, [](unsigned char c) { return c < 0x20U || c == 0x7fU; });
+    }
     if (pattern == "^(#[0-9a-fA-F]{6})?$") {
         if (text.empty()) return true;
         if (text.size() != 7 || text.front() != '#') return false;
