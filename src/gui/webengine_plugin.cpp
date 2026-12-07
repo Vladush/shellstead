@@ -20,9 +20,13 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#elif defined(__APPLE__)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef __APPLE__
 #include <cstdint>
 #include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace shellstead {
@@ -104,10 +108,43 @@ QString resolve_module_in_dir(const QString& dir) {
     for (const QString& name : plugin_filenames()) {
         const QFileInfo candidate(pluginDir, name);
         if (candidate.isFile()) {
-            return candidate.filePath();
+            const QString canonical = candidate.canonicalFilePath();
+            return canonical.isEmpty() ? candidate.filePath() : canonical;
         }
     }
     return {};
+}
+
+bool is_trusted_path_entry(const QString& rawPath, bool expectDir, QString* diagnostic) {
+#ifdef _WIN32
+    Q_UNUSED(rawPath);
+    Q_UNUSED(expectDir);
+    Q_UNUSED(diagnostic);
+    return true;
+#else
+    struct stat st{};
+    const QByteArray encoded = QFile::encodeName(rawPath);
+    if (::stat(encoded.constData(), &st) != 0) {
+        if (diagnostic != nullptr) {
+            *diagnostic = QStringLiteral("Cannot stat WebEngine plugin path: ") + rawPath;
+        }
+        return false;
+    }
+    if (expectDir ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode)) {
+        if (diagnostic != nullptr) {
+            *diagnostic = QStringLiteral("Invalid WebEngine plugin path type: ") + rawPath;
+        }
+        return false;
+    }
+    const uid_t euid = ::geteuid();
+    if ((st.st_uid != 0 && st.st_uid != euid) || (st.st_mode & 0022) != 0) {
+        if (diagnostic != nullptr) {
+            *diagnostic = QStringLiteral("Refusing untrusted/writable WebEngine plugin path: ") + rawPath;
+        }
+        return false;
+    }
+    return true;
+#endif
 }
 
 void resolve_webengine_runtime_versions(QString* webEngineVersion, QString* chromiumVersion) {
@@ -144,23 +181,50 @@ void resolve_webengine_runtime_versions(QString* webEngineVersion, QString* chro
     }
 }
 
-WebEnginePluginStatus try_load_plugin_file(const QString& modulePath, const QString& pluginDir) {
+WebEnginePluginStatus try_load_plugin_file(const QString& rawModulePath, const QString& rawPluginDir) {
     WebEnginePluginStatus status;
-    status.pluginPath = modulePath;
+    const QFileInfo dirInfo(rawPluginDir);
+    const QFileInfo moduleInfo(rawModulePath);
+    const QString pluginDir = dirInfo.canonicalFilePath();
+    const QString modulePath = moduleInfo.canonicalFilePath();
+    status.pluginPath = modulePath.isEmpty() ? rawModulePath : modulePath;
     status.qtRuntimeVersion = QString::fromLatin1(qVersion());
 
-    const QFileInfo overlayInfo(QDir(pluginDir), QStringLiteral("WebOverlay.qml"));
-    if (!overlayInfo.isFile() || !overlayInfo.isReadable()) {
+    if (pluginDir.isEmpty() || modulePath.isEmpty() ||
+        !is_trusted_path_entry(pluginDir, true, &status.diagnostic) ||
+        !is_trusted_path_entry(modulePath, false, &status.diagnostic)) {
         status.failed = true;
-        status.diagnostic = QStringLiteral("Missing WebOverlay.qml beside plugin: ") + overlayInfo.filePath();
+        status.summary = format_webengine_summary(status);
+        return status;
+    }
+
+    const QFileInfo overlayInfo(QDir(pluginDir), QStringLiteral("WebOverlay.qml"));
+    const QString overlayPath = overlayInfo.canonicalFilePath();
+    if (overlayPath.isEmpty() || !overlayInfo.isFile() || !overlayInfo.isReadable() ||
+        !is_trusted_path_entry(overlayPath, false, &status.diagnostic)) {
+        status.failed = true;
+        if (status.diagnostic.isEmpty()) {
+            status.diagnostic = QStringLiteral("Missing WebOverlay.qml beside plugin: ") + overlayInfo.filePath();
+        }
         status.summary = format_webengine_summary(status);
         return status;
     }
 
     auto loader = std::make_shared<QPluginLoader>(modulePath);
-    const QJsonObject customMeta = loader->metaData().value(QStringLiteral("MetaData")).toObject();
+    const QJsonObject meta = loader->metaData();
+    const QString iid = meta.value(QStringLiteral("IID")).toString();
+    const QJsonObject customMeta = meta.value(QStringLiteral("MetaData")).toObject();
+    const int pluginAbi = customMeta.contains(QStringLiteral("pluginAbi"))
+        ? customMeta.value(QStringLiteral("pluginAbi")).toInt(-1)
+        : 1;
     status.pluginAppVersion = customMeta.value(QStringLiteral("shellsteadVersion")).toString();
     status.pluginQtVersion = customMeta.value(QStringLiteral("qtVersion")).toString();
+
+    if (!webengine_plugin_compatible(iid, pluginAbi, status.pluginQtVersion, status.qtRuntimeVersion, {}, &status.diagnostic)) {
+        status.failed = true;
+        status.summary = format_webengine_summary(status);
+        return status;
+    }
 
     QObject* root = loader->instance();
     if (root == nullptr) {
@@ -196,6 +260,12 @@ WebEnginePluginStatus try_load_plugin_file(const QString& modulePath, const QStr
     }
 
     resolve_webengine_runtime_versions(&status.webEngineVersion, &status.chromiumVersion);
+    if (!webengine_plugin_compatible(iid, pluginAbi, status.pluginQtVersion, status.qtRuntimeVersion,
+                                     status.webEngineVersion, &status.diagnostic)) {
+        status.failed = true;
+        status.summary = format_webengine_summary(status);
+        return status;
+    }
     const QString appVersion = QStringLiteral(SHELLSTEAD_FULL_VERSION);
     const bool runtimeQtMismatch =
         !status.webEngineVersion.isEmpty() && !status.qtRuntimeVersion.isEmpty() &&
@@ -208,7 +278,7 @@ WebEnginePluginStatus try_load_plugin_file(const QString& modulePath, const QStr
 
     status.available = true;
     status.versionMismatch = runtimeQtMismatch || pluginQtMismatch || pluginAppMismatch;
-    status.overlayUrl = QUrl::fromLocalFile(overlayInfo.absoluteFilePath()).toString();
+    status.overlayUrl = QUrl::fromLocalFile(overlayPath).toString();
     status.loader = std::move(loader);
     status.summary = format_webengine_summary(status);
     return status;
@@ -217,10 +287,13 @@ WebEnginePluginStatus try_load_plugin_file(const QString& modulePath, const QStr
 WebEnginePluginStatus load_from_explicit_override(const QString& pathValue, const QString& sourceName) {
     const QFileInfo info(pathValue);
     if (info.isFile()) {
-        return try_load_plugin_file(info.absoluteFilePath(), info.absolutePath());
+        const QString canonicalFile = info.canonicalFilePath();
+        const QString resolvedFile = canonicalFile.isEmpty() ? info.absoluteFilePath() : canonicalFile;
+        return try_load_plugin_file(resolvedFile, QFileInfo(resolvedFile).absolutePath());
     }
     if (info.isDir()) {
-        const QString dir = info.absoluteFilePath();
+        const QString canonicalDir = info.canonicalFilePath();
+        const QString dir = canonicalDir.isEmpty() ? info.absoluteFilePath() : canonicalDir;
         const QString modulePath = resolve_module_in_dir(dir);
         if (modulePath.isEmpty()) {
             WebEnginePluginStatus missing;
@@ -241,6 +314,46 @@ WebEnginePluginStatus load_from_explicit_override(const QString& pathValue, cons
 }
 
 } // namespace
+
+bool webengine_plugin_compatible(
+    const QString& iid, int pluginAbi, const QString& pluginQtVersion, const QString& hostQtVersion,
+    const QString& runtimeWebEngineVersion, QString* diagnostic) {
+    if (iid != QStringLiteral("io.github.vladush.WebEnginePluginInterface/1.0")) {
+        if (diagnostic != nullptr) {
+            *diagnostic = QStringLiteral("Incompatible WebEngine plugin interface: %1").arg(iid);
+        }
+        return false;
+    }
+    if (pluginAbi != 1) {
+        if (diagnostic != nullptr) {
+            *diagnostic = QStringLiteral("Incompatible WebEngine plugin ABI version %1 (expected 1)").arg(pluginAbi);
+        }
+        return false;
+    }
+    const QVersionNumber hostQt = QVersionNumber::fromString(hostQtVersion);
+    const QVersionNumber pluginQt = QVersionNumber::fromString(pluginQtVersion);
+    if (pluginQt.isNull() || hostQt.isNull() || pluginQt.segmentCount() < 2 || hostQt.segmentCount() < 2 ||
+        pluginQt.majorVersion() != hostQt.majorVersion() || pluginQt.minorVersion() != hostQt.minorVersion()) {
+        if (diagnostic != nullptr) {
+            *diagnostic = QStringLiteral("Incompatible Qt library for WebEngine plugin (plugin Qt %1, host Qt %2)")
+                              .arg(pluginQtVersion, hostQtVersion);
+        }
+        return false;
+    }
+    if (!runtimeWebEngineVersion.isEmpty()) {
+        const QVersionNumber runtimeWe = QVersionNumber::fromString(runtimeWebEngineVersion);
+        if (runtimeWe.isNull() || runtimeWe.segmentCount() < 2 ||
+            runtimeWe.majorVersion() != hostQt.majorVersion() ||
+            runtimeWe.minorVersion() != hostQt.minorVersion()) {
+            if (diagnostic != nullptr) {
+                *diagnostic = QStringLiteral("Incompatible Qt WebEngine runtime %1 (host Qt %2)")
+                                  .arg(runtimeWebEngineVersion, hostQtVersion);
+            }
+            return false;
+        }
+    }
+    return true;
+}
 
 QString format_webengine_summary(const WebEnginePluginStatus& status) {
     if (status.available) {

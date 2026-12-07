@@ -39,6 +39,9 @@ public:
         const QString& pluginDir, QString* qmlImportPath, QString* diagnostic) = 0;
 };
 
+[[nodiscard]] bool webengine_plugin_compatible(
+    const QString& iid, int pluginAbi, const QString& pluginQtVersion, const QString& hostQtVersion,
+    const QString& runtimeWebEngineVersion = {}, QString* diagnostic = nullptr);
 [[nodiscard]] QString format_webengine_summary(const WebEnginePluginStatus& status);
 [[nodiscard]] WebEnginePluginStatus load_webengine_plugin_before_application(
     const char* argv0, const QString& cliOverride = {}, const QString& cliFlag = {});

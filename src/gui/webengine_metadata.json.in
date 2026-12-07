@@ -1,5 +1,6 @@
 {
     "name": "shellstead-webengine",
+    "pluginAbi": 1,
     "shellsteadVersion": "@SHELLSTEAD_FULL_VERSION@",
     "qtVersion": "@Qt6Core_VERSION@"
 }
