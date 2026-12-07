@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
-#include <fstream>
 #include <limits>
 #include <numeric>
 #include <ranges>
@@ -364,14 +363,7 @@ void Bridge::loop(std::stop_token stop) {
     auto refreshEndpointAndToken = [&] {
         if (!readyFile_.empty()) {
             try {
-                std::ifstream file(shellstead::fs_path(readyFile_));
-                if (file) {
-                    const auto content = shellstead::read_bounded_stream(file, shellstead::request_limit);
-                    auto ready = shellstead::parse_json_bounded(content);
-                    if (ready.contains("socket") && ready.at("socket").is_string()) {
-                        endpoint_ = ready.at("socket").get_ref<const std::string&>();
-                    }
-                }
+                endpoint_ = shellstead::read_ready_endpoint(readyFile_, true);
             } catch (...) {}
         }
         if (!tokenFile_.empty()) {
@@ -469,20 +461,52 @@ void Bridge::loop(std::stop_token stop) {
     }
 }
 void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, std::uint64_t, std::less<>>& tickets) {
-    if (epoch != epoch_) return;
-    auto frames = std::move(data.at("frames")); data.erase("frames");
-    if (!data.value("metadataIncluded", true) && stateRevision_ == 0) throw std::runtime_error("snapshot omitted initial metadata");
+    if (epoch != epoch_ || !data.is_object()) return;
+    Json frames = Json::array();
+    if (auto it = data.find("frames"); it != data.end() && it->is_array()) {
+        frames = std::move(*it);
+    }
+    data.erase("frames");
+    const bool metadataIncluded = !data.contains("metadataIncluded") ||
+        (data["metadataIncluded"].is_boolean() && data["metadataIncluded"].get<bool>());
+    if (!metadataIncluded && stateRevision_ == 0) throw std::runtime_error("snapshot omitted initial metadata");
     if (!connected_) { connected_ = true; error_.clear(); emit connectionChanged(); }
-    if (data.value("metadataIncluded", true) && data.at("revision").get<std::uint64_t>() != stateRevision_) {
+    const std::uint64_t revision = (data.contains("revision") && data["revision"].is_number_unsigned())
+        ? data["revision"].get<std::uint64_t>()
+        : stateRevision_;
+    if (metadataIncluded && revision != stateRevision_) {
         QSet<QString> owned;
-        auto add = [&](const Json& id) { if (!id.get_ref<const std::string&>().empty()) owned.insert(QString::fromStdString(id)); };
-        auto visitSession = [&](auto& self, const Json& node) -> void {
-            for (const auto& surface : node.value("surfaces", Json::array())) add(surface.at("paneID"));
-            for (const auto& overlay : node.value("overlays", Json::array())) add(overlay.at("paneID"));
-            for (const auto& child : node.value("companions", Json::array())) self(self, child);
+        auto add = [&](const Json& id) {
+            if (id.is_string() && !id.get_ref<const std::string&>().empty()) {
+                owned.insert(QString::fromStdString(id.get_ref<const std::string&>()));
+            }
         };
-        for (const auto& workspace : data.at("tree").at("workspaces")) for (const auto& node : workspace.at("sessions")) visitSession(visitSession, node);
-        add(data.at("quickPane")); ownedPanes_ = std::move(owned);
+        auto visitSession = [&](auto& self, const Json& node) -> void {
+            if (!node.is_object()) return;
+            if (node.contains("surfaces") && node["surfaces"].is_array()) {
+                for (const auto& surface : node["surfaces"]) {
+                    if (surface.is_object() && surface.contains("paneID")) add(surface["paneID"]);
+                }
+            }
+            if (node.contains("overlays") && node["overlays"].is_array()) {
+                for (const auto& overlay : node["overlays"]) {
+                    if (overlay.is_object() && overlay.contains("paneID")) add(overlay["paneID"]);
+                }
+            }
+            if (node.contains("companions") && node["companions"].is_array()) {
+                for (const auto& child : node["companions"]) self(self, child);
+            }
+        };
+        if (data.contains("tree") && data["tree"].is_object() &&
+            data["tree"].contains("workspaces") && data["tree"]["workspaces"].is_array()) {
+            for (const auto& workspace : data["tree"]["workspaces"]) {
+                if (workspace.is_object() && workspace.contains("sessions") && workspace["sessions"].is_array()) {
+                    for (const auto& node : workspace["sessions"]) visitSession(visitSession, node);
+                }
+            }
+        }
+        if (data.contains("quickPane")) add(data["quickPane"]);
+        ownedPanes_ = std::move(owned);
         std::vector<QString> retired;
         { std::scoped_lock lock(mutex_); for (auto& [id, subscription] : surfaces_) {
             const bool owns = ownedPanes_.contains(QString::fromStdString(id));
@@ -492,8 +516,10 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
             }
         } }
         for (const auto& id : retired) dropFrame(id, true);
-        stateRevision_ = data.at("revision"); const auto value = variant(data);
-        const auto activation = data.value("activation", std::uint64_t{0});
+        stateRevision_ = revision; const auto value = variant(data);
+        const std::uint64_t activation = (data.contains("activation") && data["activation"].is_number_unsigned())
+            ? data["activation"].get<std::uint64_t>()
+            : 0;
         if (activation != activation_) { activation_ = activation; emit windowActivationRequested(); }
         ui_ = value.value("ui").toMap(); geometry_ = value.value("geometry").toMap(); windowName_ = value.value("windowName").toString();
         if (tray_) tray_->setToolTip(windowName_.isEmpty() || windowName_ == QStringLiteral("shellstead")
@@ -528,24 +554,36 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         }
         emit stateChanged();
     }
-    for (const auto& notification : data.value("notifications", Json::array())) {
-        const auto id = QString::fromStdString(notification.at("id"));
-        if (seenNotifications_.contains(id)) continue;
-        seenNotifications_.insert(id);
-        if (seenNotifications_.size() > 128) seenNotifications_.clear();
-        if (tray_ && QSystemTrayIcon::supportsMessages()) tray_->showMessage(QString::fromStdString(notification.at("title")), QString::fromStdString(notification.at("message")));
+    if (data.contains("notifications") && data["notifications"].is_array()) {
+        for (const auto& notification : data["notifications"]) {
+            if (!notification.is_object() || !notification.contains("id") || !notification["id"].is_string()) continue;
+            const auto id = QString::fromStdString(notification["id"].get_ref<const std::string&>());
+            if (seenNotifications_.contains(id)) continue;
+            seenNotifications_.insert(id);
+            if (seenNotifications_.size() > 128) seenNotifications_.clear();
+            const QString title = (notification.contains("title") && notification["title"].is_string())
+                ? QString::fromStdString(notification["title"].get_ref<const std::string&>())
+                : QString{};
+            const QString message = (notification.contains("message") && notification["message"].is_string())
+                ? QString::fromStdString(notification["message"].get_ref<const std::string&>())
+                : QString{};
+            if (tray_ && QSystemTrayIcon::supportsMessages()) tray_->showMessage(title, message);
+        }
     }
     for (auto& frame : frames) {
-        const auto& key = frame.at("id").get_ref<const std::string&>(); auto ticket = tickets.find(key);
+        if (!frame.is_object() || !frame.contains("id") || !frame["id"].is_string() ||
+            !frame.contains("lines") || !frame["lines"].is_array() ||
+            !frame.contains("revision") || !frame["revision"].is_number_unsigned()) {
+            continue;
+        }
+        const auto& key = frame["id"].get_ref<const std::string&>(); auto ticket = tickets.find(key);
         { std::scoped_lock lock(mutex_); auto subscription = surfaces_.find(key);
           if (ticket == tickets.end() || subscription == surfaces_.end() || !subscription->second.owned ||
               subscription->second.generation != ticket->second) continue; }
         std::vector<qsizetype> updatedRowSizes;
-        const auto& rawLines = frame.at("lines");
-        if (rawLines.is_array()) {
-            updatedRowSizes.reserve(rawLines.size());
-            for (const auto& rawLine : rawLines) updatedRowSizes.push_back(jsonEncodedBytes(rawLine));
-        }
+        const auto& rawLines = frame["lines"];
+        updatedRowSizes.reserve(rawLines.size());
+        for (const auto& rawLine : rawLines) updatedRowSizes.push_back(jsonEncodedBytes(rawLine));
         qsizetype headerBytes = 2;
         for (auto it = frame.begin(); it != frame.end(); ++it) {
             if (it.key() != "lines")
@@ -553,12 +591,16 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         }
 
         const auto id = QString::fromStdString(key); auto delta = variant(frame);
+        const int cols = qBound(0, delta.value("cols").toInt(), 32767);
+        const int rows = qBound(0, delta.value("rows").toInt(), 32767);
+        if (static_cast<std::int64_t>(cols) * rows > 1'000'000) continue;
+        delta["cols"] = cols;
+        delta["rows"] = rows;
         auto cached = cache_.find(id);
         if (cached == cache_.end() && !delta.value("full").toBool()) { dropFrame(id, false); continue; }
         if (cached != cache_.end() && cached->frame.value("revision") == delta.value("revision")) { cached->touched = ++cacheClock_; continue; }
         auto full = cached == cache_.end() ? QVariantMap{} : cached->frame; auto lines = full.value("lines").toList();
         std::vector<qsizetype> rowSizes = cached == cache_.end() ? std::vector<qsizetype>{} : cached->rowSizes;
-        const int rows = qMax(0, delta.value("rows").toInt());
         const bool isFull = delta.value("full").toBool() || lines.size() != rows || std::cmp_not_equal(rowSizes.size(), rows);
         if (isFull) {
             lines.clear(); lines.reserve(rows);
@@ -581,7 +623,9 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         if (cached != cache_.end()) cacheBytes_ -= cached->bytes;
         cache_[id] = {std::move(full), std::move(rowSizes), headerBytes, bytes, ++cacheClock_}; cacheBytes_ += bytes;
         { std::scoped_lock lock(mutex_); auto subscription = surfaces_.find(key);
-          if (subscription != surfaces_.end() && subscription->second.generation == ticket->second) subscription->second.revision = frame.at("revision"); }
+          if (subscription != surfaces_.end() && subscription->second.generation == ticket->second) {
+              subscription->second.revision = frame["revision"].get<std::uint64_t>();
+          } }
         trimCache();
         emit frameReceived(id, delta);
     }

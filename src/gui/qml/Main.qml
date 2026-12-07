@@ -1282,7 +1282,7 @@ ApplicationWindow {
                     onClicked: aboutDialog.open()
                 }
             }
-            Label { text: (controller.selectedSession && controller.selectedSession.name) ? controller.selectedSession.name : "Terminal"; color: app.isLight ? "#334155" : "#c5cfdd"; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 36 }
+            Label { textFormat: Text.PlainText; text: (controller.selectedSession && controller.selectedSession.name) ? controller.selectedSession.name : "Terminal"; color: app.isLight ? "#334155" : "#c5cfdd"; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 36 }
             ToolButton { objectName: "newWindowButton"; visible: !mainToolbar.compact; text: "Window +"; onClicked: controller.command("window.new", {}) }
             ToolButton { visible: !mainToolbar.compact; text: "Split ↔"; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.split", {mode: "on", axis: "vertical"}) }
             ToolButton { visible: !mainToolbar.compact; text: "Split ↕"; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.split", {mode: "on", axis: "horizontal"}) }
@@ -1412,6 +1412,7 @@ ApplicationWindow {
                                             onClicked: controller.command(workspaceData.collapsed ? "workspace.expand" : "workspace.collapse", {}, workspaceData.id)
                                         }
                                         Label {
+                                            textFormat: Text.PlainText
                                             text: (workspaceData.flagged ? "⚑ " : "") + workspaceData.name
                                             font.bold: true
                                             color: workspaceData.active ? app.textColor : (app.isLight ? "#334155" : "#cbd6e5")
@@ -1578,6 +1579,7 @@ ApplicationWindow {
                                 color: (tileSession.tint && tileSession.tint.length > 0) ? tileSession.tint : "transparent"
                             }
                             Label {
+                                textFormat: Text.PlainText
                                 text: (tileSession.flagged ? "⚑ " : "") + app.statusGlyph(tileSession) + " " + (tileSession.name || "panel")
                                 color: app.statusColor(tileSession)
                                 font.pixelSize: 12
@@ -2007,6 +2009,7 @@ ApplicationWindow {
                                         }
                                         Label {
                                             objectName: "dashboardWorkspaceTitle-" + wsSection.wsGroup.workspaceID
+                                            textFormat: Text.PlainText
                                             text: (wsSection.wsGroup.workspaceFlagged ? "⚑ " : "") + wsSection.wsGroup.workspaceName
                                             font.bold: true
                                             font.pixelSize: 13
@@ -2063,6 +2066,7 @@ ApplicationWindow {
                                                     anchors.topMargin: 5; anchors.leftMargin: 10; anchors.rightMargin: 5; spacing: 6
                                                     z: 2
                                                     Label {
+                                                        textFormat: Text.PlainText
                                                         text: (dashTile.modelData.flagged ? "⚑ " : "") + app.statusGlyph(dashTile.modelData) + " " + dashTile.modelData.name
                                                         color: app.statusColor(dashTile.modelData)
                                                         elide: Text.ElideRight
@@ -2080,6 +2084,7 @@ ApplicationWindow {
                                                         Label {
                                                             id: kindLabel
                                                             objectName: "dashboardKindText-" + dashTile.modelData.id
+                                                            textFormat: Text.PlainText
                                                             anchors.left: parent.left
                                                             anchors.right: parent.right
                                                             anchors.leftMargin: 5
@@ -2167,6 +2172,7 @@ ApplicationWindow {
     footer: Label {
         height: controller.error ? 30 : 24
         leftPadding: 14; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+        textFormat: Text.PlainText
         text: controller.error || "Ctrl+Shift+T  New session     Ctrl+Shift+P  Panel +     Ctrl+J  Scratch     Ctrl+`  Quick     Ctrl+Shift+B  Sidebar     Ctrl+Shift+Q  Quit"
         color: controller.error ? (app.isLight ? "#b45309" : "#f5b861") : app.mutedColor; font.pixelSize: 11
         background: Rectangle { color: app.chromeColor }
@@ -2527,16 +2533,17 @@ ApplicationWindow {
                     Label { text: "Daemon"; color: app.mutedColor; font.pixelSize: 12 }
                     Label { text: controller.connected ? "Connected" : "Reconnecting…"; color: controller.connected ? app.brandColor : (app.isLight ? "#b45309" : "#f5b861"); font.pixelSize: 12; Layout.fillWidth: true }
                     Label { text: "Window"; color: app.mutedColor; font.pixelSize: 12 }
-                    Label { text: controller.windowName || "shellstead"; color: app.textColor; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Label { textFormat: Text.PlainText; text: controller.windowName || "shellstead"; color: app.textColor; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
                     Label { text: "Active"; color: app.mutedColor; font.pixelSize: 12 }
-                    Label { text: app.workspaceSummary(); color: app.textColor; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Label { textFormat: Text.PlainText; text: app.workspaceSummary(); color: app.textColor; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     Label { text: "Platform"; color: app.mutedColor; font.pixelSize: 12 }
-                    Label { text: Qt.platform.pluginName || Qt.platform.os; color: app.textColor; font.pixelSize: 12; Layout.fillWidth: true }
+                    Label { textFormat: Text.PlainText; text: Qt.platform.pluginName || Qt.platform.os; color: app.textColor; font.pixelSize: 12; Layout.fillWidth: true }
                     Label { text: "Renderer"; color: app.mutedColor; font.pixelSize: 12 }
                     Label { text: "Ghostty VT · Qt Quick QRhi"; color: app.textColor; font.pixelSize: 12; Layout.fillWidth: true }
                     Label { text: "WebEngine"; color: app.mutedColor; font.pixelSize: 12 }
                     Label {
                         objectName: "aboutWebEngineLabel"
+                        textFormat: Text.PlainText
                         text: controller.webengineStatus
                         color: controller.webengineAvailable
                             ? (controller.webengineVersionMismatch ? (app.isLight ? "#b45309" : "#f5b861") : app.textColor)
@@ -2584,7 +2591,7 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             id: promptLayout
             spacing: 14
-            Label { visible: !!prompt.config.message; text: prompt.config.message || ""; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Label { visible: !!prompt.config.message; textFormat: Text.PlainText; text: prompt.config.message || ""; wrapMode: Text.Wrap; Layout.fillWidth: true }
             TextField {
                 id: query; objectName: "remoteQuery"; visible: prompt.job && prompt.job.kind === "pick"; placeholderText: "Filter choices…"; Layout.fillWidth: true
                 onTextChanged: prompt.selectedIndex = 0

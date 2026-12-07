@@ -20,7 +20,6 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
-#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <span>
@@ -133,10 +132,7 @@ int main(int argc, char** argv) {
             std::error_code ec;
             if (std::filesystem::exists(shellstead::fs_path(ready_file), ec)) {
                 try {
-                    std::ifstream file(shellstead::fs_path(ready_file));
-                    const auto content = shellstead::read_bounded_stream(file, shellstead::request_limit);
-                    auto ready = shellstead::parse_json_bounded(content);
-                    endpoint = ready.at("socket");
+                    endpoint = shellstead::read_ready_endpoint(ready_file, true);
                     read_token();
                 } catch (const std::exception& error) {
                     std::cerr << "Note: ignoring stale or malformed readiness metadata: " << error.what() << '\n';
@@ -171,10 +167,7 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 100; ++i) {
                 if (tcp_only && std::filesystem::exists(shellstead::fs_path(ready_file))) {
                     try {
-                        std::ifstream file(shellstead::fs_path(ready_file));
-                        const auto content = shellstead::read_bounded_stream(file, shellstead::request_limit);
-                        auto ready = shellstead::parse_json_bounded(content);
-                        endpoint = ready.at("socket");
+                        endpoint = shellstead::read_ready_endpoint(ready_file, true);
                         read_token();
                     } catch (...) {}
                 }
