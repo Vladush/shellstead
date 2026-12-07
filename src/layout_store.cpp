@@ -13,6 +13,13 @@ std::shared_future<Json> ready(Json result) {
     promise.set_value(std::move(result));
     return promise.get_future().share();
 }
+void assign_error_noexcept(std::string& dst, std::string_view prefix, const char* msg) noexcept {
+    try {
+        dst = std::string(prefix) + (msg && *msg ? msg : "unknown error");
+    } catch (...) {
+        try { dst = "failed"; } catch (...) {}
+    }
+}
 }
 
 struct LayoutStore::Impl {
@@ -48,7 +55,14 @@ struct LayoutStore::Impl {
     std::jthread worker;
 
     Impl(std::string value, Options config) : path(std::move(value)), options(std::move(config)) {
-        if (!options.writer) options.writer = write_private_file;
+        if (!options.writer) {
+            options.writer = write_private_file;
+            if (!path.empty()) {
+                std::error_code ec;
+                const auto abs = std::filesystem::absolute(fs_path(path), ec);
+                if (!ec) path = fs_string(abs.lexically_normal());
+            }
+        }
         if (!options.remover) options.remover = [](const std::string& file) {
             std::error_code ec;
             std::filesystem::remove(fs_path(file), ec);
@@ -158,13 +172,17 @@ struct LayoutStore::Impl {
             auto operation = active;
             lock.unlock();
             std::string error;
+            bool retryable = true;
             try {
                 if (operation->kind == Kind::save) options.writer(path, operation->layout.dump(2) + "\n");
                 else options.remover(path);
+            } catch (const Json::exception& e) {
+                retryable = false;
+                assign_error_noexcept(error, "layout serialization failed: ", e.what());
             } catch (const std::exception& e) {
-                error = std::string("layout ") + (operation->kind == Kind::save ? "save" : "clear") + " failed: " + e.what();
+                assign_error_noexcept(error, operation->kind == Kind::save ? "layout save failed: " : "layout clear failed: ", e.what());
             } catch (...) {
-                error = "layout persistence failed: unknown error";
+                assign_error_noexcept(error, "", "layout persistence failed: unknown error");
             }
             lock.lock();
             ++operation->attempts;
@@ -178,7 +196,7 @@ struct LayoutStore::Impl {
                 last_error = std::move(error);
                 // Retry only while this is still the latest requested state.
                 // Never let an obsolete retry overwrite or delete newer state.
-                if (!stopping && pending.empty()) {
+                if (retryable && !stopping && pending.empty()) {
                     operation->due = Clock::now() + backoff(operation->attempts);
                     pending.push_back(operation);
                 }

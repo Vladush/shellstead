@@ -53,6 +53,7 @@ struct RetirementQueue::Impl {
     std::set<std::uint64_t> finished;
     std::uint64_t submitted = 0, completed = 0;
     std::size_t active = 0;
+    bool workers_stopped = false;
     std::vector<std::jthread> workers;
 
     Impl(std::size_t limit, std::size_t count) : state(std::make_shared<State>(limit)) {
@@ -102,6 +103,16 @@ struct RetirementQueue::Impl {
         for (auto& worker : workers) {
             if (worker.joinable()) worker.join();
         }
+        std::vector<Barrier> leftover;
+        {
+            std::scoped_lock lock(state->mutex);
+            workers_stopped = true;
+            leftover.swap(barriers);
+        }
+        for (auto& barrier : leftover) {
+            try { barrier.completion.set_value(failure("process lifecycle stopped")); } catch (...) {}
+        }
+        state->changed.notify_all();
     }
 };
 
@@ -124,8 +135,27 @@ std::shared_ptr<void> RetirementQueue::reserve() {
 }
 
 void RetirementQueue::retire(std::function<void()> cleanup, std::shared_ptr<std::promise<void>> completion) {
-    std::scoped_lock lock(impl_->state->mutex);
-    impl_->pending.push_back({++impl_->submitted, std::move(cleanup), std::move(completion)});
+    std::unique_lock lock(impl_->state->mutex);
+    if (!impl_->workers_stopped) {
+        impl_->pending.push_back({++impl_->submitted, std::move(cleanup), std::move(completion)});
+        impl_->state->changed.notify_all();
+        return;
+    }
+    const auto sequence = ++impl_->submitted;
+    ++impl_->active;
+    lock.unlock();
+    try { if (cleanup) cleanup(); } catch (...) {}
+    cleanup = {};
+    try { if (completion) completion->set_value(); } catch (...) {}
+    lock.lock();
+    --impl_->active;
+    impl_->finished.insert(sequence);
+    while (impl_->finished.erase(impl_->completed + 1)) ++impl_->completed;
+    std::erase_if(impl_->barriers, [this](Impl::Barrier& barrier) {
+        if (!barrier.ready(impl_->completed)) return false;
+        try { barrier.completion.set_value(std::move(barrier.response)); } catch (...) {}
+        return true;
+    });
     impl_->state->changed.notify_all();
 }
 
@@ -163,7 +193,9 @@ std::shared_future<Json> RetirementQueue::after(std::vector<std::shared_future<v
 void RetirementQueue::drain() {
     std::unique_lock lock(impl_->state->mutex);
     const auto target = impl_->submitted;
-    impl_->state->changed.wait(lock, [&] { return impl_->completed >= target; });
+    impl_->state->changed.wait(lock, [&] {
+        return impl_->completed >= target || (impl_->workers_stopped && impl_->active == 0 && impl_->pending.empty());
+    });
 }
 
 void RetirementQueue::shutdown() noexcept { impl_->shutdown(); }
