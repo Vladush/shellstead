@@ -466,6 +466,45 @@ void test_webengine_status_and_overrides() {
                     QStringLiteral("Loaded · Qt WebEngine 6.10.3 (Chromium 134.0.6998.208; host Qt 6.10.2)") &&
                 webBridge.webengineVersionMismatch() && !webBridge.webengineFailed(),
             "Bridge WebEngine Q_PROPERTY accessors mismatch");
+
+    // H4: Pre-load and post-load WebEngine compatibility policy checks.
+    QString diag;
+    require(webengine_plugin_compatible(QStringLiteral("io.github.vladush.WebEnginePluginInterface/1.0"),
+                                        1, QStringLiteral("6.10.2"), QStringLiteral("6.10.2"), {}, &diag),
+            "exact Qt match must be compatible");
+    require(webengine_plugin_compatible(QStringLiteral("io.github.vladush.WebEnginePluginInterface/1.0"),
+                                        1, QStringLiteral("6.10.3"), QStringLiteral("6.10.2"), QStringLiteral("6.10.3"), &diag),
+            "Qt patch drift with matching ABI/minor must stay compatible");
+    require(!webengine_plugin_compatible(QStringLiteral("io.github.vladush.WebEnginePluginInterface/2.0"),
+                                         1, QStringLiteral("6.10.2"), QStringLiteral("6.10.2"), {}, &diag),
+            "IID mismatch must be rejected");
+    require(!webengine_plugin_compatible(QStringLiteral("io.github.vladush.WebEnginePluginInterface/1.0"),
+                                         2, QStringLiteral("6.10.2"), QStringLiteral("6.10.2"), {}, &diag),
+            "pluginAbi mismatch must be rejected");
+    require(!webengine_plugin_compatible(QStringLiteral("io.github.vladush.WebEnginePluginInterface/1.0"),
+                                         1, QStringLiteral("6.8.3"), QStringLiteral("6.10.2"), {}, &diag),
+            "Qt major.minor plugin mismatch must be rejected");
+    require(!webengine_plugin_compatible(QStringLiteral("io.github.vladush.WebEnginePluginInterface/1.0"),
+                                         1, QStringLiteral("6.10.2"), QStringLiteral("6.10.2"), QStringLiteral("6.11.0"), &diag),
+            "Qt major.minor runtime mismatch must be rejected");
+
+    // M8: Readiness metadata must restrict TCP-only redirection to loopback endpoints.
+    require(is_loopback_tcp_endpoint("tcp://127.0.0.1:12345") && is_loopback_tcp_endpoint("tcp://[::1]:12345"),
+            "loopback TCP endpoints must be accepted");
+    require(!is_loopback_tcp_endpoint("tcp://192.168.1.50:12345") && !is_loopback_tcp_endpoint("unix:///tmp/x"),
+            "non-loopback endpoints must be rejected");
+    {
+        QTemporaryDir rdir;
+        require(rdir.isValid(), "create temp dir for ready endpoint test");
+        const auto goodReady = (rdir.path() + "/good.ready.json").toStdString();
+        const auto badReady = (rdir.path() + "/bad.ready.json").toStdString();
+        write_private_file(goodReady, R"({"socket":"tcp://127.0.0.1:4567"})");
+        write_private_file(badReady, R"({"socket":"tcp://evil.example:4567"})");
+        require(read_ready_endpoint(goodReady, true) == "tcp://127.0.0.1:4567", "valid ready endpoint failed");
+        bool threw = false;
+        try { std::ignore = read_ready_endpoint(badReady, true); } catch (const std::exception&) { threw = true; }
+        require(threw, "non-loopback ready endpoint must throw");
+    }
     std::cout << "PASS: WebEngine status formatting, CLI override precedence, and Bridge properties verified\n";
 }
 
