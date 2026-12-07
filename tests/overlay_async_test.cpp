@@ -69,6 +69,29 @@ void reader_capacity() {
         else require(result.content == "read content\n" && result.error.empty(), "read content survives completion");
     }
     require(bool(reader.submit("reused", 6, path, {})), "consumed completion frees admission");
+    eventually([&] { return reader.status().at("completed") == 1; }, "reused read finished");
+    std::ignore = reader.take_completed();
+#ifndef _WIN32
+    // M4 Option B: initial symlink resolves once; --follow refresh rejects symlink swaps.
+    const auto target = temporary.path / "target.txt";
+    const auto secret = temporary.path / "secret.txt";
+    write(target, "target-v1\n");
+    write(secret, "SECRET\n");
+    const auto symlink_log = temporary.path / "latest.log";
+    std::filesystem::create_symlink(target, symlink_log);
+    require(bool(reader.submit("sym-open", 7, symlink_log, {}, true)), "initial symlink submit");
+    eventually([&] { return reader.status().at("completed") == 1; }, "initial symlink read finished");
+    auto sym_res = reader.take_completed();
+    require(sym_res.size() == 1 && sym_res[0].content == "target-v1\n" && sym_res[0].resolved_path == std::filesystem::canonical(target),
+            "initial symlink open resolves target");
+    std::filesystem::remove(sym_res[0].resolved_path);
+    std::filesystem::create_symlink(secret, sym_res[0].resolved_path);
+    require(bool(reader.submit("sym-follow", 8, sym_res[0].resolved_path, {}, false)), "follow symlink submit");
+    eventually([&] { return reader.status().at("completed") == 1; }, "follow symlink swap finished");
+    auto follow_res = reader.take_completed();
+    require(follow_res.size() == 1 && !follow_res[0].error.empty() && follow_res[0].content.empty(),
+            "symlink swap on follow must fail cleanly");
+#endif
     reader.shutdown(); reader.shutdown();
     require(!reader.submit("stopped", 7, path, {}), "shutdown rejects admission");
     std::cout << "PASS: file reader bounds queued/active/completed work and cancels queued reads\n";

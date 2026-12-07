@@ -19,6 +19,7 @@ public:
         std::uint64_t generation;
         Ticket ticket;
         std::string content, error;
+        std::filesystem::path resolved_path;
     };
     explicit OverlayFileReader(BeforeRead before_read = {}, std::size_t limit = 8, std::size_t workers = 2);
     ~OverlayFileReader();
@@ -29,7 +30,8 @@ public:
     // Null means admission is full or shutdown has begun. No queued owner is
     // abandoned: cancelled active requests still occupy capacity until drained.
     [[nodiscard]] Ticket submit(std::string job, std::uint64_t generation,
-                                std::filesystem::path path, std::optional<int> tail);
+                                std::filesystem::path path, std::optional<int> tail,
+                                bool follow_symlinks = true);
     [[nodiscard]] std::vector<Completion> take_completed();
     void shutdown() noexcept;
     [[nodiscard]] Json status() const;

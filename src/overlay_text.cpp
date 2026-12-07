@@ -23,15 +23,19 @@ struct FileTail { std::string bytes; std::size_t retained_offset = 0; };
 // Size and contents come from the same open file, avoiding a path-stat race
 // during rotation. O_NONBLOCK also prevents an accidentally selected FIFO from
 // hanging before the descriptor can be checked on POSIX.
-FileTail read_tail(const std::filesystem::path& path, std::size_t limit = overlay_text_limit, bool suffix = true) {
+FileTail read_tail(const std::filesystem::path& path, std::size_t limit = overlay_text_limit,
+                   bool suffix = true, bool follow_symlinks = true) {
+    if (contains_nul(fs_string(path))) throw std::runtime_error("overlay path must not contain NUL bytes");
 #ifdef _WIN32
+    const DWORD flags = FILE_ATTRIBUTE_NORMAL | (follow_symlinks ? 0UL : FILE_FLAG_OPEN_REPARSE_POINT);
     win::Handle file(CreateFileW(path.c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL, nullptr));
+        flags, nullptr));
     if (!file) throw std::runtime_error("overlay file cannot be opened");
     BY_HANDLE_FILE_INFORMATION info{};
     if (GetFileType(file.get()) != FILE_TYPE_DISK || !GetFileInformationByHandle(file.get(), &info) ||
-        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (!follow_symlinks && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))) {
         throw std::runtime_error("overlay source must be a regular file");
     }
     LARGE_INTEGER length{};
@@ -40,7 +44,8 @@ FileTail read_tail(const std::filesystem::path& path, std::size_t limit = overla
     }
     const auto size = static_cast<std::uintmax_t>(length.QuadPart);
 #else
-    const UniqueFd file(posix::open_readonly(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+    const int flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC | (follow_symlinks ? 0 : O_NOFOLLOW);
+    const UniqueFd file(posix::open_readonly(path.c_str(), flags));
     if (!file) throw std::runtime_error("overlay file cannot be opened");
     struct stat info{};
     if (::fstat(file.get(), &info)) throw std::runtime_error("overlay file size unavailable");
@@ -148,15 +153,15 @@ std::string normalize(FileTail raw) {
 }
 } // namespace
 
-std::string read_regular_text(const std::filesystem::path& path, std::size_t max_bytes) {
-    return read_tail(path, max_bytes, false).bytes;
+std::string read_regular_text(const std::filesystem::path& path, std::size_t max_bytes, bool follow_symlinks) {
+    return read_tail(path, max_bytes, false, follow_symlinks).bytes;
 }
 
-std::string read_overlay_text(const std::filesystem::path& path, std::optional<int> tail) {
+std::string read_overlay_text(const std::filesystem::path& path, std::optional<int> tail, bool follow_symlinks) {
     if (tail && (*tail < 1 || *tail > 1000000)) {
         throw std::runtime_error("overlay tail must be between 1 and 1000000 lines");
     }
-    auto content = normalize(read_tail(path));
+    auto content = normalize(read_tail(path, overlay_text_limit, true, follow_symlinks));
     if (tail) {
         auto position = content.size();
         if (position && content.back() == '\n') --position;

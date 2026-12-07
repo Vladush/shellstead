@@ -106,7 +106,13 @@ void file_tests(const std::filesystem::path& directory, const std::filesystem::p
     const auto fifo = directory / "stream";
     require(::mkfifo(fifo.c_str(), 0600) == 0, "create FIFO fixture");
     rejects([&] { read(fifo); }, "must be a regular file");
+    const auto link = directory / "latest.log";
+    std::filesystem::create_symlink(path, link);
+    require(shellstead::read_overlay_text(link, std::nullopt, true) == "returned\n", "initial symlink follow should succeed");
+    rejects([&] { std::ignore = shellstead::read_overlay_text(link, std::nullopt, false); }, "cannot be opened");
 #endif
+    const auto nul_path = shellstead::fs_path(shellstead::fs_string(path) + std::string("\0ignored", 8));
+    rejects([&] { std::ignore = shellstead::read_overlay_text(nul_path); }, "NUL bytes");
 }
 }
 int main() {

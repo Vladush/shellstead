@@ -5,11 +5,22 @@
 #include <thread>
 
 namespace shellstead {
+namespace {
+void assign_error_noexcept(std::string& dst, const char* msg) noexcept {
+    try {
+        dst = (msg && *msg) ? msg : "overlay error";
+    } catch (...) {
+        try { dst = "overlay error"; } catch (...) {}
+    }
+}
+} // namespace
+
 struct OverlayFileReader::Impl {
     struct Request {
         Completion result;
         std::filesystem::path path;
         std::optional<int> tail;
+        bool follow_symlinks = true;
     };
     mutable std::mutex mutex;
     std::mutex shutdown_mutex;
@@ -37,11 +48,30 @@ struct OverlayFileReader::Impl {
             lock.unlock();
             if (!request.result.ticket->load()) {
                 try {
+                    if (contains_nul(fs_string(request.path))) {
+                        throw std::runtime_error("overlay path must not contain NUL bytes");
+                    }
                     if (before_read) before_read(request.path);
-                    if (!request.result.ticket->load())
-                        request.result.content = read_overlay_text(request.path, request.tail);
-                } catch (const std::exception& error) { request.result.error = error.what(); }
-                catch (...) { request.result.error = "overlay file read failed"; }
+                    if (!request.result.ticket->load()) {
+                        auto target = request.path;
+                        if (request.follow_symlinks) {
+                            std::error_code ec;
+                            const auto sym = std::filesystem::symlink_status(target, ec);
+                            if (ec) throw std::runtime_error("overlay file cannot be opened");
+                            if (sym.type() == std::filesystem::file_type::symlink) {
+                                auto canonical = std::filesystem::canonical(target, ec);
+                                if (ec) throw std::runtime_error("overlay file cannot be opened");
+                                target = std::move(canonical);
+                                request.result.resolved_path = target;
+                            }
+                        }
+                        request.result.content = read_overlay_text(target, request.tail, false);
+                    }
+                } catch (const std::exception& error) {
+                    assign_error_noexcept(request.result.error, error.what());
+                } catch (...) {
+                    assign_error_noexcept(request.result.error, "overlay file read failed");
+                }
             }
             lock.lock(); --active;
             completed.push_back(std::move(request.result));
@@ -63,11 +93,12 @@ OverlayFileReader::OverlayFileReader(BeforeRead hook, std::size_t limit, std::si
     : impl_(std::make_unique<Impl>(std::move(hook), limit, workers)) {}
 OverlayFileReader::~OverlayFileReader() { shutdown(); }
 OverlayFileReader::Ticket OverlayFileReader::submit(std::string job, std::uint64_t generation,
-    std::filesystem::path path, std::optional<int> tail) {
+    std::filesystem::path path, std::optional<int> tail, bool follow_symlinks) {
+    if (contains_nul(fs_string(path))) throw std::runtime_error("overlay path must not contain NUL bytes");
     std::scoped_lock lock(impl_->mutex);
     if (impl_->stopping || impl_->pending.size() + impl_->active + impl_->completed.size() >= impl_->limit) return {};
     auto ticket = std::make_shared<std::atomic<bool>>(false);
-    impl_->pending.push_back({{std::move(job), generation, ticket, {}, {}}, std::move(path), tail});
+    impl_->pending.push_back({{std::move(job), generation, ticket, {}, {}, {}}, std::move(path), tail, follow_symlinks});
     impl_->changed.notify_one();
     return ticket;
 }

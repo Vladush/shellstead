@@ -16,8 +16,10 @@ inline constexpr std::size_t overlay_text_limit = 1024UZ * 1024UZ;
 // terminates the last line rather than adding another empty line. Each call
 // opens the current file, so the next refresh sees rotations and replacements.
 // Throws std::runtime_error on invalid options, unsupported files or I/O errors.
-std::string read_overlay_text(const std::filesystem::path& path, std::optional<int> tail = std::nullopt);
+std::string read_overlay_text(const std::filesystem::path& path, std::optional<int> tail = std::nullopt,
+                              bool follow_symlinks = true);
 // Raw, complete bounded input for configuration parsing. Rejects oversized and
 // non-regular files rather than truncating or normalizing their bytes.
-std::string read_regular_text(const std::filesystem::path& path, std::size_t max_bytes);
+std::string read_regular_text(const std::filesystem::path& path, std::size_t max_bytes,
+                              bool follow_symlinks = true);
 }
