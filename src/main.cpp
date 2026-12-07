@@ -1,4 +1,5 @@
 #include "shellstead/ipc.hpp"
+#include "shellstead/protocol_schema.hpp"
 #include "shellstead/pty_session.hpp"
 #include "shellstead/signal_flag.hpp"
 #include <CLI/CLI.hpp>
@@ -83,9 +84,20 @@ int main(int argc, char** argv) {
         if (tcp_port >= 0) server_options.tcp_port = static_cast<std::uint16_t>(tcp_port);
         shellstead::ControlServer server(server_options, [&](const Json& request) -> Json {
             if (!started) return shellstead::failure("session is starting");
-            const auto& cmd = request.at("cmd").get_ref<const std::string&>();
+            std::optional<Json> normalized;
+            if (request.is_object() && request.contains("cmd") && request.at("cmd") == "shellstead.resize" &&
+                !request.contains("target")) {
+                normalized = request;
+                (*normalized)["target"] = "active";
+            }
+            const auto validation = shellstead::validate_request(normalized ? *normalized : request);
+            if (!validation) {
+                Json err = shellstead::failure(validation.error().message);
+                err["code"] = validation.error().code ? validation.error().code : -32602;
+                return err;
+            }
+            const std::string& cmd = *validation;
             const auto args = request.value("args", Json::object());
-            if (!args.is_object()) return shellstead::failure("invalid request: args must be an object");
             if (cmd == "shellstead.shutdown") { quit = true; return shellstead::success(); }
             if (cmd == "events.read") {
                 std::optional<std::pair<std::string, std::uint64_t>> cursor;
@@ -110,12 +122,14 @@ int main(int argc, char** argv) {
                         kinds.emplace(kind);
                     }
                 }
-                const int limit = args.value("limit", 100);
+                const std::int64_t limit = args.value("limit", std::int64_t{100});
                 if (limit < 1 || limit > 1000) return shellstead::failure("event limit must be between 1 and 1000");
                 return events.read(cursor, kinds, static_cast<std::size_t>(limit));
             }
             const auto window = args.value("window", std::string("active"));
-            if (window != "active" && (window.empty() || !wid.starts_with(window))) return shellstead::failure("window not found");
+            if (shellstead::contains_nul(window) || (window != "active" && (window.empty() || !wid.starts_with(window)))) {
+                return shellstead::failure("window not found");
+            }
             if (cmd == "tree") {
                 std::scoped_lock lock(state_mutex);
                 Json node = {{"id", sid}, {"name", name}, {"cwd", cwd}, {"active", true}, {"split", false},
@@ -128,6 +142,7 @@ int main(int argc, char** argv) {
                 return shellstead::failure("unsupported command in milestone 1: " + cmd);
             }
             auto target = request.value("target", std::string("active"));
+            if (shellstead::contains_nul(target)) return shellstead::failure("target must not contain NUL");
             std::string target_pane = "left";
             if (const auto sep = target.find(':'); sep != std::string::npos) {
                 target_pane = target.substr(sep + 1);
@@ -153,14 +168,16 @@ int main(int argc, char** argv) {
             }
             if (cmd == "session.text") {
                 const bool all = args.value("all", false);
-                const int lines = args.value("lines", 0);
+                const std::int64_t lines = args.value("lines", std::int64_t{0});
                 if (all && args.contains("lines")) return shellstead::failure("use either --all or --lines, not both");
-                if (args.contains("lines") && lines <= 0) return shellstead::failure("--lines must be greater than 0");
+                if (args.contains("lines") && (lines <= 0 || lines > std::numeric_limits<int>::max())) {
+                    return shellstead::failure("--lines must be greater than 0");
+                }
                 auto text = session.dump_text(all || lines > 0);
                 if (lines > 0) {
                     if (!text.empty() && text.back() == '\n') text.pop_back();
                     std::size_t position = text.size();
-                    for (int i = 0; i < lines; ++i) {
+                    for (std::int64_t i = 0; i < lines; ++i) {
                         if (position == 0) break;
                         position = text.rfind('\n', position - 1);
                         if (position == std::string::npos) break;
@@ -183,7 +200,7 @@ int main(int argc, char** argv) {
                 events.publish("status", sid, {{"name", name}, {"status", status}, {"pane", "left"}});
                 return shellstead::success({{"id", sid}});
             }
-            const auto width = args.at("cols").get<int>(), height = args.at("rows").get<int>();
+            const auto width = args.at("cols").get<std::int64_t>(), height = args.at("rows").get<std::int64_t>();
             if (width < 1 || width > 32767 || height < 1 || height > 32767) return shellstead::failure("invalid terminal size");
             std::scoped_lock lock(state_mutex);
             session.resize(static_cast<std::uint16_t>(width), static_cast<std::uint16_t>(height));

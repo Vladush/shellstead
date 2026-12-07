@@ -105,10 +105,30 @@ std::uint64_t parse_sequence(std::string_view s) {
     return result;
 }
 
+bool contains_control_chars(std::string_view value) noexcept {
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const auto c = static_cast<unsigned char>(value[i]);
+        if (c < 0x20U || c == 0x7fU) return true;
+        if (c == 0xc2U && i + 1 < value.size()) {
+            const auto next = static_cast<unsigned char>(value[i + 1]);
+            if (next >= 0x80U && next <= 0x9fU) return true;
+        }
+    }
+    return false;
+}
+
 std::string plain_name(const Json& args, const char* key, const std::string& fallback) {
     auto value = args.value(key, fallback);
-    if (value.empty() || value.size() > 256 || contains_nul(value) || value.find_first_of("\r\n\t") != std::string::npos) {
-        throw std::runtime_error(std::string(key) + " must be nonempty, single-line text (max 256 bytes)");
+    if (value.empty() || value.size() > 256 || contains_control_chars(value)) {
+        throw std::runtime_error(std::string(key) + " must be nonempty, single-line text without control characters (max 256 bytes)");
+    }
+    return value;
+}
+
+std::string bounded_line_field(const Json& args, const char* key, std::size_t max_len = 256) {
+    auto value = args.value(key, std::string{});
+    if (value.size() > max_len || contains_control_chars(value)) {
+        throw std::runtime_error(std::string(key) + " must not exceed length or contain control characters");
     }
     return value;
 }
@@ -216,7 +236,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         std::shared_future<void> retired;
         int percent = 100;
         OverlayFormat format = OverlayFormat::command;
-        std::string content, file;
+        std::string content, file, resolved_file;
         Clock::time_point refreshed = Clock::now();
         std::uint64_t read_generation = 0;
         OverlayFileReader::Ticket read_ticket;
@@ -845,7 +865,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             request["target"] = s->id;
         }
         request["args"]["window"] = w.id;
-        const auto path = fs_path(args.at(config ? "path" : "image").get_ref<const std::string&>());
+        const auto& raw_path = args.at(config ? "path" : "image").get_ref<const std::string&>();
+        if (contains_nul(raw_path)) throw std::runtime_error("path must not contain NUL bytes");
+        const auto path = fs_path(raw_path);
         reservation->permit = retirement.reserve();
         creations.emplace(reservation->id, reservation);
         try {
@@ -1138,11 +1160,12 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         });
     }
 
-    bool refresh_file(const std::shared_ptr<Job>& job) {
+    bool refresh_file(const std::shared_ptr<Job>& job, bool initial = false) {
         if (stopping || job->read_ticket) return false;
         std::optional<int> tail;
         if (job->args.contains("tail")) tail = job->args.at("tail").get<int>();
-        auto ticket = file_reader.submit(job->id, job->read_generation + 1, fs_path(job->file), tail);
+        const std::string& target_file = (!initial && !job->resolved_file.empty()) ? job->resolved_file : job->file;
+        auto ticket = file_reader.submit(job->id, job->read_generation + 1, fs_path(target_file), tail, initial);
         if (!ticket) return false;
         ++job->read_generation;
         job->read_ticket = std::move(ticket);
@@ -1179,6 +1202,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 opening->set_value(failure(result.error));
                 finish(j, {{"result", "cancelled"}, {"reason", "file-read-failed"}});
                 continue;
+            }
+            if (result.error.empty() && !result.resolved_path.empty() && j->resolved_file.empty()) {
+                j->resolved_file = fs_string(result.resolved_path);
             }
             auto content = result.error.empty() ? std::move(result.content) : std::move(result.error);
             if (opening || j->content != content) {
@@ -1625,6 +1651,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             return events.read(cursor, kinds, static_cast<std::size_t>(limit));
         }
         if (cmd == "shellstead.wait") {
+            if (stopping) return failure("daemon is stopping");
             auto j = job(target);
             if (j->done) return job_response(j);
             if (j->waiting) return failure("job already has a blocking waiter");
@@ -1783,11 +1810,14 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 }
             }
             if (!found && j->kind == JobKind::pick && j->args.value("allowCustom", false)) {
-                result = {{"result", "custom"}, {"query", args.value("text", "")}};
+                const auto custom_text = persisted_text(args.value("text", std::string{}), "text");
+                result = {{"result", "custom"}, {"query", custom_text}};
             } else if (!found) {
                 return failure("unknown choice");
             }
-            if (j->kind == JobKind::ask && j->args.contains("input")) result["text"] = args.value("text", "");
+            if (j->kind == JobKind::ask && j->args.contains("input")) {
+                result["text"] = persisted_text(args.value("text", std::string{}), "text");
+            }
             if (j->kind == JobKind::ask && chosen == j->args.value("cancelButton", "cancel")) result = {{"result", "escaped"}};
             finish(j, std::move(result));
             return success();
@@ -2070,7 +2100,13 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             if (cmd == "workspace.context") ws.context = persisted_text(args.at("text").get<std::string>(), "context");
             if (cmd == "workspace.info") ws.info = persisted_text(args.at("text").get<std::string>(), "info");
             if (cmd == "workspace.collapse" || cmd == "workspace.expand") ws.collapsed = cmd == "workspace.collapse";
-            if (cmd == "workspace.filter") ws.filter = args.at("query");
+            if (cmd == "workspace.filter") {
+                auto filter_query = args.at("query").get<std::string>();
+                if (contains_nul(filter_query) || filter_query.size() > 1024) {
+                    throw std::runtime_error("query exceeds maximum length or contains NUL bytes");
+                }
+                ws.filter = std::move(filter_query);
+            }
             if (cmd == "workspace.filter") changed(); else persisted_changed();
             return success({{"id", ws.id}, {"value", ws.flagged}, {"color", ws.tint}});
         }
@@ -2111,6 +2147,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             return launch_sessions(&w, &workspace(w, ws_target), Json::array({args}));
         }
         if (cmd == "pick.open" || cmd == "ask.open") {
+            if (stopping) return failure("daemon is stopping");
             if (!has_gui(w.id)) return failure("no GUI is attached to this window");
             check_job_capacity();
             const bool pick = cmd == "pick.open";
@@ -2195,6 +2232,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 });
             }
             auto text = args.at("text").get<std::string>();
+            if (contains_nul(text)) throw std::runtime_error("text must not contain NUL bytes");
             std::ranges::replace(text, '\n', '\r');
             return operate({p}, "input", [p, text = std::move(text)] {
                 return p->terminal.write_input(text) ? success() : failure("quick terminal unavailable");
@@ -2215,7 +2253,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 if (cmd == "shellstead.scroll") { p->terminal.scroll(args.value("rows", 0)); return success(); }
                 if (cmd == "shellstead.key") return !p->exited() && p->terminal.key_input(args) ? success() : failure("pane unavailable");
                 if (cmd == "shellstead.paste") {
-                    return !p->exited() && p->terminal.paste_input(args.at("text").get_ref<const std::string&>())
+                    const auto& paste_text = args.at("text").get_ref<const std::string&>();
+                    if (contains_nul(paste_text)) return failure("text must not contain NUL bytes");
+                    return !p->exited() && p->terminal.paste_input(paste_text)
                         ? success() : failure("pane unavailable");
                 }
                 return !p->exited() && p->terminal.write_input(args.at("text").get_ref<const std::string&>())
@@ -2241,6 +2281,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         }
         if (cmd == "session.close") { close_session(w, s); return success({{"id", s->id}}); }
         if (cmd == "session.wait") {
+            if (stopping) return failure("daemon is stopping");
             const auto desired = parse_status(args.at("status").get_ref<const std::string&>());
             if (!desired) return failure("invalid status");
             const bool has_pane = args.contains("pane") || args.contains("paneID") || target.find(':') != std::string::npos;
@@ -2333,8 +2374,10 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     inboxes | std::views::values | std::views::transform([](const auto& q) { return q.size(); }),
                     0UZ, std::plus<>{});
                 if (count >= 1024) return failure("message capacity reached; acknowledge messages before sending more");
+                const auto from_session = bounded_line_field(args, "fromSession", 256);
+                const auto from_pane = bounded_line_field(args, "fromPane", 256);
                 Json message = {{"id", uuid()}, {"session", s->id}, {"paneID", p->id}, {"text", args.at("text")},
-                    {"fromSession", args.value("fromSession", "")}, {"fromPane", args.value("fromPane", "")}};
+                    {"fromSession", from_session}, {"fromPane", from_pane}};
                 inbox.push_back(message);
                 events.publish("message", s->id, message);
                 return success(std::move(message));
@@ -2533,6 +2576,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             return success({{"id", s->id}, {"splitRatio", s->ratio}});
         }
         if (cmd == "session.overlay.open") {
+            if (stopping) return failure("daemon is stopping");
             check_job_capacity();
             const auto key = args.value("pane", std::string{});
             if (!key.empty() && key != "left" && key != "right") return failure("overlay pane must be left or right");
@@ -2660,7 +2704,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     }
                 }
                 if (args.contains("file")) {
-                    j->file = args.at("file");
+                    const auto& raw_file = args.at("file").get_ref<const std::string&>();
+                    if (contains_nul(raw_file)) return failure("file path must not contain NUL bytes");
+                    j->file = raw_file;
                     j->format = parse_overlay_format(args.value("format", std::string("text"))).value_or(OverlayFormat::text);
                     j->args = args;
                 }
@@ -2675,7 +2721,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 }
                 if (args.contains("file")) {
                     j->opening_file = std::make_shared<std::promise<Json>>();
-                    if (!refresh_file(j)) return failure("overlay file reader capacity reached or stopping");
+                    if (!refresh_file(j, true)) return failure("overlay file reader capacity reached or stopping");
                 }
                 jobs[j->id] = j;
                 s->overlays[key] = j->id;
@@ -2739,6 +2785,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 });
             }
             auto text = args.at("text").get<std::string>();
+            if (contains_nul(text)) return failure("text must not contain NUL bytes");
             std::ranges::replace(text, '\n', '\r');
             auto reply = operate({p}, "input", [p, sid = s->id, text = std::move(text)] {
                 if (p->exited() || !p->terminal.write_input(text)) return failure("pane unavailable");
@@ -2777,7 +2824,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             for (const auto& [id, job] : jobs) {
                 if (!job->done && !job->finishing && !job->opening_file && !job->file.empty() &&
                     job->args.value("follow", false) && Clock::now() - job->refreshed > std::chrono::milliseconds(250)) {
-                    refresh_file(job);
+                    refresh_file(job, false);
                 }
             }
             for (const auto& s : all_sessions(windows)) {
