@@ -89,6 +89,10 @@ def run(opts):
             assert result['error']['code']==-32602
             result=request('tools/call',{'_meta':META,'name':'raw_rpc','arguments':{'cmd':'session.text','args':{'lines':0}}})
             assert result['result']['isError']
+            result=request('tools/call',{'_meta':META,'name':'raw_rpc','arguments':{'cmd':'shellstead.attach'}})
+            assert result['result']['isError']
+            result=request('tools/call',{'_meta':META,'name':'raw_rpc','arguments':{'cmd':'shellstead.answer','args':{'id':'x'}}})
+            assert result['result']['isError']
             # Notifications carrying a tool method must neither execute nor reply.
             before=len(host.sessions())
             send({'jsonrpc':'2.0','method':'tools/call','params':{'_meta':META,'name':'shellstead_session','arguments':{'operation':'session.new'}}})
