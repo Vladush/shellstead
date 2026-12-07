@@ -63,7 +63,7 @@ Json make_tools() {
     }
     Json tools = Json::array();
     for (auto& [name, tool] : groups) tools.push_back(std::move(tool));
-    tools.push_back({{"name", "raw_rpc"}, {"description", "Send a validated Shellstead wire command, including internal presentation commands."},
+    tools.push_back({{"name", "raw_rpc"}, {"description", "Send a validated non-internal Shellstead wire command."},
         {"inputSchema", {{"type", "object"}, {"properties", {{"cmd", {{"type", "string"}}}, {"target", {{"type", "string"}}}, {"args", {{"type", "object"}}}}}, {"required", {"cmd"}}, {"additionalProperties", false}}},
         {"annotations", {{"readOnlyHint", false}, {"destructiveHint", true}, {"openWorldHint", false}}}});
     tools.push_back({{"name", "send_and_read"}, {"description", "Send text to a pane and read output after a requested session status or changing output settles. Settling does not prove command completion."},
@@ -79,9 +79,29 @@ Json make_tools() {
     return tools;
 }
 
-Json tool_result(Json response) {
-    return {{"content", Json::array({{{"type", "text"}, {"text", response.dump(2, ' ', false, Json::error_handler_t::replace)}}})},
-        {"structuredContent", response}, {"isError", !response.value("ok", false)}};
+Json tool_result(Json response, std::atomic<std::size_t>& inflight_bytes, std::size_t& reserved_cost) {
+    reserved_cost = 0;
+    const bool is_error = !response.value("ok", false);
+    std::string text = response.dump(-1, ' ', false, Json::error_handler_t::replace);
+    constexpr std::size_t max_inflight_bytes = 128UZ * 1024UZ * 1024UZ;
+    const std::size_t cost = text.size();
+    std::size_t current = inflight_bytes.load(std::memory_order_relaxed);
+    bool reserved = false;
+    while (cost <= max_inflight_bytes && current <= max_inflight_bytes - cost) {
+        if (inflight_bytes.compare_exchange_weak(current, current + cost, std::memory_order_relaxed)) {
+            reserved = true;
+            break;
+        }
+    }
+    if (!reserved) {
+        Json overflow = failure("MCP response memory budget exceeded");
+        std::string fallback_text = overflow.dump(-1, ' ', false, Json::error_handler_t::replace);
+        return {{"content", Json::array({{{"type", "text"}, {"text", std::move(fallback_text)}}})},
+            {"structuredContent", std::move(overflow)}, {"isError", true}};
+    }
+    reserved_cost = cost;
+    return {{"content", Json::array({{{"type", "text"}, {"text", std::move(text)}}})},
+        {"structuredContent", std::move(response)}, {"isError", is_error}};
 }
 
 bool read_bounded_line(std::istream& in, std::string& line, std::size_t limit) {
@@ -106,6 +126,7 @@ int run_mcp_server(const McpOptions& options) {
     auto token_path = options.token_file;
     if (token_path.empty() && endpoint.starts_with("tcp://")) token_path = environment_value("SHELLSTEAD_TOKEN_FILE");
     std::mutex output_mutex;
+    std::atomic<std::size_t> inflight_reply_bytes{0};
 
     auto emit = [&](Json response) {
         std::scoped_lock lock(output_mutex);
@@ -136,7 +157,12 @@ int run_mcp_server(const McpOptions& options) {
         }
     };
     auto invoke = [&](std::string_view name, Json args, std::stop_token cancel) -> Json {
-        if (name == "raw_rpc") return send(std::move(args), cancel);
+        if (name == "raw_rpc") {
+            if (args.contains("cmd") && args.at("cmd").is_string() && internal(args.at("cmd").get_ref<const std::string&>())) {
+                return failure("internal GUI presentation commands are not allowed via raw_rpc");
+            }
+            return send(std::move(args), cancel);
+        }
         if (name != "send_and_read") {
             auto cmd = args.at("operation").get<std::string>();
             args.erase("operation");
@@ -333,7 +359,13 @@ int run_mcp_server(const McpOptions& options) {
                     raw_call->worker = std::jthread([&, raw_call, name, args = std::move(args), id, modern] {
                         const ScopeExit done_guard([raw_call]() noexcept { raw_call->done.store(true); });
                         auto send_reply = [&](Json payload) {
-                            Json value = tool_result(std::move(payload));
+                            std::size_t reserved_cost = 0;
+                            const ScopeExit release_budget([&inflight_reply_bytes, &reserved_cost]() noexcept {
+                                if (reserved_cost > 0) {
+                                    inflight_reply_bytes.fetch_sub(reserved_cost, std::memory_order_relaxed);
+                                }
+                            });
+                            Json value = tool_result(std::move(payload), inflight_reply_bytes, reserved_cost);
                             if (modern) value["resultType"] = "complete";
                             if (!raw_call->stop.stop_requested()) emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(value)}});
                         };
@@ -345,9 +377,10 @@ int run_mcp_server(const McpOptions& options) {
                             try { send_reply(failure("unknown tool execution error")); } catch (...) {}
                         }
                     });
-                } catch (...) {
+                } catch (const std::exception&) {
                     active_calls.map.erase(call_key);
-                    throw;
+                    error(id, -32603, "Internal error: failed to start tool worker");
+                    continue;
                 }
             } else {
                 error(id, -32601, "Method not found: " + method);
