@@ -47,6 +47,15 @@ int main() {
         rejected = false;
         try { std::ignore = queue.reserve(); } catch (const std::runtime_error&) { rejected = true; }
         require(rejected, "shutdown stops admission");
+
+        // M13: retire() after shutdown executes cleanup inline and drain() does not hang.
+        bool post_shutdown_cleaned = false;
+        auto late = std::make_shared<std::promise<void>>();
+        auto late_done = late->get_future();
+        queue.retire([&] { post_shutdown_cleaned = true; }, late);
+        require(post_shutdown_cleaned, "post-shutdown retire() must run cleanup inline");
+        require(late_done.wait_for(0ms) == std::future_status::ready, "post-shutdown retire() must settle promise");
+        queue.drain();
         std::cout << "Retirement: bounded admission, independent cleanup, ordered close barrier and shutdown passed\n";
     } catch (const std::exception& error) {
         std::cerr << "Retirement test: " << error.what() << '\n'; return EXIT_FAILURE;

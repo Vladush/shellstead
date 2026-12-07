@@ -197,6 +197,11 @@ void serialization_failure_does_not_escape_worker() {
     LayoutStore store("fixture", backend.options());
     auto invalid = store.submit({{"value", std::string(1, '\xff')}});
     require(!ok(result(invalid)), "invalid UTF-8 serialization must be reported");
+    // Permanent serialization error must not keep retrying indefinitely.
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const auto status = store.status();
+    require(status.at("retryAttempt") == 0 && status.at("pendingCount") == 0 && backend.writes == 0,
+            "serialization error must not keep retrying or touch backend");
     require(ok(result(store.submit({{"value", 9}}))), "worker must remain usable after serialization failure");
     store.shutdown();
     require(backend.writes == 1, "invalid JSON must never reach atomic writer");

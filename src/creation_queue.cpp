@@ -4,6 +4,13 @@
 #include <thread>
 
 namespace shellstead {
+namespace {
+Json safe_failure(const char* msg, const char* fallback) noexcept {
+    try { return failure(msg && *msg ? msg : fallback); } catch (...) {}
+    try { return failure(fallback); } catch (...) {}
+    return Json{};
+}
+} // namespace
 struct CreationQueue::Impl {
     struct Task { std::function<Json()> work; std::promise<Json> completion; };
     mutable std::mutex mutex;
@@ -28,8 +35,8 @@ struct CreationQueue::Impl {
             lock.unlock();
             Json result;
             try { result = task.work(); }
-            catch (const std::exception& error) { result = failure(error.what()); }
-            catch (...) { result = failure("creation failed"); }
+            catch (const std::exception& error) { result = safe_failure(error.what(), "creation failed"); }
+            catch (...) { result = safe_failure(nullptr, "creation failed"); }
             task.work = {}; // release captured owners outside both locks
             task.completion.set_value(std::move(result));
             lock.lock(); --active;

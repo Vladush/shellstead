@@ -7,6 +7,13 @@
 #include <thread>
 
 namespace shellstead {
+namespace {
+Json safe_failure(const char* msg, const char* fallback) noexcept {
+    try { return failure(msg && *msg ? msg : fallback); } catch (...) {}
+    try { return failure(fallback); } catch (...) {}
+    return Json{};
+}
+} // namespace
 struct PaneOperations::Impl {
     struct Wake { std::mutex mutex; std::condition_variable changed; };
     struct Task {
@@ -53,8 +60,8 @@ struct PaneOperations::Impl {
             Json result = failure("pane operation cancelled");
             if (execute) {
                 try { result = task.work(); }
-                catch (const std::exception& error) { result = failure(error.what()); }
-                catch (...) { result = failure("pane operation failed"); }
+                catch (const std::exception& error) { result = safe_failure(error.what(), "pane operation failed"); }
+                catch (...) { result = safe_failure(nullptr, "pane operation failed"); }
             }
             task.work = {}; // release leases outside the queue/model locks
             task.completion.set_value(std::move(result));
