@@ -92,10 +92,16 @@ jobs:
         run: python scripts/prefetch_ghostty.py --zig "$SHELLSTEAD_ZIG"
       - name: Configure
         shell: bash
+        env:
+          INPUT_REVISION: ${{ inputs.revision }}
         run: |
           REV_ARGS=()
-          if [ -n "${{ inputs.revision }}" ]; then
-            REV_ARGS=(-DSHELLSTEAD_PACKAGE_REVISION="${{ inputs.revision }}")
+          if [ -n "$INPUT_REVISION" ]; then
+            if [[ ! "$INPUT_REVISION" =~ ^[0-9]+$ ]]; then
+              echo "Invalid revision: $INPUT_REVISION" >&2
+              exit 1
+            fi
+            REV_ARGS=(-DSHELLSTEAD_PACKAGE_REVISION="$INPUT_REVISION")
           elif [[ "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)($|[-+]) ]]; then
             REV_ARGS=(-DSHELLSTEAD_PACKAGE_REVISION="${BASH_REMATCH[1]}")
           fi
@@ -178,37 +184,45 @@ jobs:
           for old in dist.glob("SHA256SUMS-*.txt"):
               old.unlink()
           debs = sorted(dist.glob("shellstead_*_amd64.deb"))
+          webengine_debs = sorted(dist.glob("shellstead-webengine_*_amd64.deb"))
           exes = sorted(dist.glob("shellstead-*-windows-x64-setup.exe"))
           zips = sorted(dist.glob("shellstead-*-windows-x64-portable.zip"))
-          assert len(debs) == 1 and len(exes) == 1 and len(zips) == 1, (debs, exes, zips)
+          assert len(debs) == 1 and len(webengine_debs) <= 1 and len(exes) == 1 and len(zips) == 1, (debs, webengine_debs, exes, zips)
           deb_m = re.fullmatch(r"shellstead_([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)_amd64\.deb", debs[0].name)
           exe_m = re.fullmatch(r"shellstead-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-windows-x64-setup\.exe", exes[0].name)
           zip_m = re.fullmatch(r"shellstead-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-windows-x64-portable\.zip", zips[0].name)
           assert deb_m and exe_m and zip_m
           assert deb_m.groups() == exe_m.groups() == zip_m.groups(), (deb_m.groups(), exe_m.groups(), zip_m.groups())
           ver, rev = deb_m.groups()
+          if webengine_debs:
+              assert webengine_debs[0].name == f"shellstead-webengine_{ver}-{rev}_amd64.deb", webengine_debs
+          expected_files = set(debs + webengine_debs + exes + zips)
+          unexpected = [p.name for p in dist.iterdir() if p not in expected_files]
+          assert not unexpected, f"Unexpected release files: {unexpected}"
           tag = os.environ["GITHUB_REF_NAME"]
           tag_m = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9]+))?(?:[-+].*)?", tag)
           assert tag_m and tag_m.group(1) == ver, f"Tag {tag} does not match package version {ver}"
           if tag_m.group(2) is not None:
               assert tag_m.group(2) == rev, f"Tag revision {tag_m.group(2)} does not match package revision {rev}"
-          lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in (debs + exes + zips)]
+          lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in (debs + webengine_debs + exes + zips)]
           (dist / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf8")
           print((dist / "SHA256SUMS.txt").read_text(encoding="utf8"))
           PY
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
         shell: bash
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
             FLAGS=(--verify-tag --generate-notes)
-            if [ "${{ inputs.prerelease }}" = "true" ] || [[ "$GITHUB_REF_NAME" =~ -(alpha|beta|rc) ]]; then
+            if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$GITHUB_REF_NAME" =~ -(alpha|beta|rc) ]]; then
               FLAGS+=(--prerelease)
             fi
-            if [ "${{ inputs.draft }}" = "true" ]; then
+            if [ "$INPUT_DRAFT" = "true" ]; then
               FLAGS+=(--draft)
             fi
             gh release create "$GITHUB_REF_NAME" dist/* "${FLAGS[@]}"
