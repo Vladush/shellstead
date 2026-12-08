@@ -112,7 +112,8 @@ def main():
                 relative = PurePosixPath(name)
                 if relative.is_absolute() or ".." in relative.parts:
                     raise ValueError("Unsafe archive member")
-                target = out / module / Path(*relative.parts[1:])
+                stripped = Path(*relative.parts[1:]) if len(relative.parts) > 1 else Path(relative.name)
+                target = out / module / stripped
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(archive.extractfile(entries[name]).read())
         return {"name": module, "version": args.qt_version, "source": url,
