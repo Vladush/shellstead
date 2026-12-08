@@ -36,11 +36,12 @@ public:
     [[nodiscard]] QVariantMap frame() const { return frame_; }
     [[nodiscard]] QSize cellSize() const { return cellSize_; }
     [[nodiscard]] bool cursorOn() const { return cursorOn_; }
-    [[nodiscard]] QPair<int,int> selection() const {
-        const int cols = frame_.value("cols").toInt();
-        if (selectionStart_.x() < 0 || selectionStart_ == selectionEnd_) return {-1,-1};
-        int first = selectionStart_.y() * cols + selectionStart_.x(), last = selectionEnd_.y() * cols + selectionEnd_.x();
-        return first < last ? QPair<int,int>{first,last} : QPair<int,int>{last,first};
+    [[nodiscard]] QPair<qint64, qint64> selection() const {
+        const qint64 cols = qBound(0, frame_.value("cols").toInt(), 32767);
+        if (selectionStart_.x() < 0 || selectionStart_ == selectionEnd_) return {-1, -1};
+        const qint64 first = static_cast<qint64>(selectionStart_.y()) * cols + selectionStart_.x();
+        const qint64 last = static_cast<qint64>(selectionEnd_.y()) * cols + selectionEnd_.x();
+        return first < last ? QPair<qint64, qint64>{first, last} : QPair<qint64, qint64>{last, first};
     }
     [[nodiscard]] AtlasStats atlasStats() const noexcept { return atlasStats_; }
     void setAtlasStats(AtlasStats stats) noexcept { atlasStats_ = stats; }

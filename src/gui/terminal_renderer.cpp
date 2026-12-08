@@ -57,11 +57,13 @@ class TerminalRenderer final : public QQuickRhiItemRenderer {
     QSizeF size_;
     double dpr_ = 1.0;
     QVariantMap frame_;
-    QPair<int, int> selection_{-1, -1};
+    QPair<qint64, qint64> selection_{-1, -1};
     QVariantList rows_;
     std::vector<std::vector<Vertex>> rowVertices_;
+    std::vector<Vertex> packedVertices_;
     std::vector<bool> dirty_;
     bool rebuild_ = true;
+    bool packedDirty_ = true;
     bool ready_ = false;
     bool cursorOn_ = true;
     bool viewOnly_ = false;
@@ -76,10 +78,6 @@ class TerminalRenderer final : public QQuickRhiItemRenderer {
     std::uint32_t defaultBg_ = 0x10151EU;
     std::uint64_t frameCounter_ = 0;
     static constexpr int atlasSize = GlyphAtlas::defaultAtlasSize;
-
-    [[nodiscard]] std::size_t stride() const noexcept {
-        return cols_ <= 0 ? 0UZ : static_cast<std::size_t>(cols_) * 18UZ * sizeof(Vertex);
-    }
 
     void resetAtlas() {
         const QSize tile(qMax(4, qCeil(static_cast<double>(cell_.width()) * 2.0 * dpr_) + 2),
@@ -171,18 +169,18 @@ class TerminalRenderer final : public QQuickRhiItemRenderer {
     template <typename EmitFn>
     void splitBySelection(int y, int x, int count, EmitFn onSlice) const {
         if (count <= 0) return;
-        const int rowBase = y * cols_;
-        const int runStart = rowBase + x;
-        const int runEnd = runStart + count;
+        const qint64 rowBase = static_cast<qint64>(y) * cols_;
+        const qint64 runStart = rowBase + x;
+        const qint64 runEnd = runStart + count;
         if (selection_.first < 0 || selection_.second < runStart || selection_.first >= runEnd) {
             onSlice(x, count, false);
             return;
         }
-        const int selLo = qMax(runStart, selection_.first);
-        const int selHi = qMin(runEnd, selection_.second + 1);
-        if (runStart < selLo) onSlice(x, selLo - runStart, false);
-        if (selLo < selHi) onSlice(x + (selLo - runStart), selHi - selLo, true);
-        if (selHi < runEnd) onSlice(x + (selHi - runStart), runEnd - selHi, false);
+        const qint64 selLo = qMax(runStart, selection_.first);
+        const qint64 selHi = qMin(runEnd, selection_.second + 1);
+        if (runStart < selLo) onSlice(x, static_cast<int>(selLo - runStart), false);
+        if (selLo < selHi) onSlice(x + static_cast<int>(selLo - runStart), static_cast<int>(selHi - selLo), true);
+        if (selHi < runEnd) onSlice(x + static_cast<int>(selHi - runStart), static_cast<int>(runEnd - selHi), false);
     }
 
     void emitSolidSpan(std::vector<Vertex>& out, int y, int x, int count,
@@ -199,18 +197,21 @@ class TerminalRenderer final : public QQuickRhiItemRenderer {
 
     void emitGlyphCell(std::vector<Vertex>& out, int y, int x, int width, const QString& text,
                        std::uint32_t fgRgb, std::uint32_t bgRgb, int flags) {
+        const qint64 cellIdx = static_cast<qint64>(y) * cols_ + x;
         const bool selected = selection_.first >= 0
-            && (y * cols_ + x) >= selection_.first
-            && (y * cols_ + x) <= selection_.second;
+            && cellIdx >= selection_.first
+            && cellIdx <= selection_.second;
         const auto [fg, bg] = resolvedColors(fgRgb, bgRgb, flags, selected);
         const QRectF rect(x * cell_.width(), y * cell_.height(),
                           width * cell_.width(), cell_.height());
         const QRect tile = acquireGlyph(text, flags);
+        const double maxU = static_cast<double>(qMax(1, tile.width() - 2));
+        const double maxV = static_cast<double>(qMax(1, tile.height() - 2));
         const QRectF uv(
             (static_cast<double>(tile.x()) + 1.0) / atlasSize,
             (static_cast<double>(tile.y()) + 1.0) / atlasSize,
-            static_cast<double>(width * cell_.width()) * dpr_ / atlasSize,
-            static_cast<double>(cell_.height()) * dpr_ / atlasSize);
+            qMin(static_cast<double>(width * cell_.width()) * dpr_, maxU) / atlasSize,
+            qMin(static_cast<double>(cell_.height()) * dpr_, maxV) / atlasSize);
         quad(out, rect, uv, fg, bg);
         if ((flags & 4) != 0) solid(out, QRectF(rect.x(), rect.bottom() - 2.0, rect.width(), 1.0), fg);
         if ((flags & 8) != 0) solid(out, QRectF(rect.x(), rect.y() + rect.height() * 0.55, rect.width(), 1.0), fg);
@@ -283,14 +284,16 @@ protected:
             rebuild_ = true;
         }
 
-        const int cols = qMax(0, frame.value(QStringLiteral("cols")).toInt());
-        const int rows = qMax(0, frame.value(QStringLiteral("rows")).toInt());
+        const int cols = qBound(0, frame.value(QStringLiteral("cols")).toInt(), 32767);
+        int rows = qBound(0, frame.value(QStringLiteral("rows")).toInt(), 32767);
+        if (static_cast<qint64>(cols) * rows > 1'000'000LL) rows = 0;
         if (cols != cols_ || rows != rowCount_) {
             cols_ = cols;
             rowCount_ = rows;
             rowVertices_.resize(static_cast<std::size_t>(rows));
             dirty_.assign(static_cast<std::size_t>(rows), true);
             rebuild_ = true;
+            packedDirty_ = true;
         }
         auto lines = frame.value(QStringLiteral("lines")).toList();
         for (int y = 0; y < rows; ++y) {
@@ -400,42 +403,69 @@ protected:
         if (pixels.isEmpty()) return;
         ++frameCounter_;
         touchedVisibleForFrame_ = false;
-        const std::size_t rowStride = stride();
-        const std::size_t bytes = static_cast<std::size_t>(qMax(0, rowCount_)) * rowStride;
-        if (bytes > 64UZ * 1024UZ * 1024UZ) {
-            qWarning("Terminal vertex buffer exceeds budget");
-            return;
+        bool anyRowRebuilt = rebuild_ || packedDirty_;
+        for (int y = 0; y < rowCount_; ++y) {
+            const auto rowIdx = static_cast<std::size_t>(y);
+            if (rebuild_ || dirty_[rowIdx]) {
+                buildRow(y);
+                dirty_[rowIdx] = false;
+                anyRowRebuilt = true;
+            }
         }
-        if (bytes > allocated_) {
+        rebuild_ = false;
+
+        std::size_t totalVerts = 0;
+        constexpr std::size_t maxVertexBytes = 64UZ * 1024UZ * 1024UZ;
+        bool overBudget = false;
+        for (int y = 0; y < rowCount_; ++y) {
+            const auto count = rowVertices_[static_cast<std::size_t>(y)].size();
+            if (count > (maxVertexBytes / sizeof(Vertex)) - totalVerts) {
+                overBudget = true;
+                break;
+            }
+            totalVerts += count;
+        }
+        const std::size_t bytes = totalVerts * sizeof(Vertex);
+        bool drawVertices = totalVerts > 0 && !overBudget;
+        if (overBudget) {
+            qWarning("Terminal vertex buffer exceeds budget");
+            vertices_.reset();
+            allocated_ = 0;
+            packedVertices_.clear();
+            packedDirty_ = false;
+        } else if (bytes > allocated_) {
             vertices_.reset(rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, static_cast<quint32>(bytes)));
             if (!vertices_ || !vertices_->create()) {
                 qWarning("RHI terminal vertex buffer failed");
                 vertices_.reset();
-                ready_ = false;
-                return;
+                allocated_ = 0;
+                drawVertices = false;
+            } else {
+                allocated_ = bytes;
+                anyRowRebuilt = true;
             }
-            allocated_ = bytes;
-            rebuild_ = true;
         }
         UniqueUpdateBatch updates(rhi()->nextResourceUpdateBatch());
         if (!updates) {
             qWarning("RHI resource update batch exhausted");
             return;
         }
-        for (int y = 0; y < rowCount_; ++y) {
-            const auto rowIdx = static_cast<std::size_t>(y);
-            if (rebuild_ || dirty_[rowIdx]) {
-                buildRow(y);
-                auto& row = rowVertices_[rowIdx];
-                if (!row.empty()) {
-                    const std::size_t rowBytes = std::min(rowStride, row.size() * sizeof(Vertex));
-                    updates->updateDynamicBuffer(vertices_.get(), static_cast<quint32>(rowIdx * rowStride),
-                                                 static_cast<quint32>(rowBytes), row.data());
-                }
-                dirty_[rowIdx] = false;
+        if (drawVertices && vertices_ && anyRowRebuilt) {
+            packedVertices_.clear();
+            packedVertices_.reserve(totalVerts);
+            for (int y = 0; y < rowCount_; ++y) {
+                const auto& row = rowVertices_[static_cast<std::size_t>(y)];
+                packedVertices_.insert(packedVertices_.end(), row.begin(), row.end());
             }
+            if (!packedVertices_.empty()) {
+                updates->updateDynamicBuffer(vertices_.get(), 0,
+                                             static_cast<quint32>(packedVertices_.size() * sizeof(Vertex)),
+                                             packedVertices_.data());
+            }
+            packedDirty_ = false;
+        } else if (!drawVertices) {
+            packedDirty_ = false;
         }
-        rebuild_ = false;
 
         if (atlas_.fullDirty()) {
             updates->uploadTexture(texture_.get(), atlas_.image());
@@ -487,18 +517,10 @@ protected:
         cb->setGraphicsPipeline(pipeline_.get());
         cb->setShaderResources(bindings_.get());
         cb->setViewport({0, 0, static_cast<float>(pixels.width()), static_cast<float>(pixels.height())});
-        if (vertices_) {
-            const std::size_t maxVerts = rowStride / sizeof(Vertex);
-            for (int y = 0; y < rowCount_; ++y) {
-                const auto rowIdx = static_cast<std::size_t>(y);
-                if (!rowVertices_[rowIdx].empty()) {
-                    const auto vertCount = static_cast<quint32>(
-                        std::min(maxVerts, rowVertices_[rowIdx].size()));
-                    const QRhiCommandBuffer::VertexInput input(vertices_.get(), static_cast<quint32>(rowIdx * rowStride));
-                    cb->setVertexInput(0, 1, &input);
-                    cb->draw(vertCount);
-                }
-            }
+        if (drawVertices && vertices_ && !packedVertices_.empty()) {
+            const QRhiCommandBuffer::VertexInput input(vertices_.get(), 0);
+            cb->setVertexInput(0, 1, &input);
+            cb->draw(static_cast<quint32>(packedVertices_.size()));
         }
         if (!cursor.empty()) {
             const QRhiCommandBuffer::VertexInput input(cursorBuffer_.get(), 0);
