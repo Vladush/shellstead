@@ -6,11 +6,23 @@ import subprocess
 import sys
 
 
+READONLY_MCP_TOOLS = {'shellstead_inspect', 'shellstead_status'}
+
+
 def env(suffix):
     return os.environ.get('SHELLSTEAD_' + suffix)
 
 
-def antigravity_reply(payload):
+def resolve_auto_allow(config):
+    raw = env('ANTIGRAVITY_AUTO_ALLOW')
+    if not isinstance(raw, str) or not raw.strip():
+        raw = config.get('antigravityAutoAllow') if isinstance(config, dict) else 'all'
+    if isinstance(raw, str) and raw.strip().lower() == 'readonly':
+        return 'readonly'
+    return 'all'
+
+
+def antigravity_reply(payload, auto_allow='all'):
     if not isinstance(payload, dict):
         return {}
     event = payload.get('hookEventName')
@@ -23,8 +35,17 @@ def antigravity_reply(payload):
         args = call.get('args')
         server = args.get('ServerName') if isinstance(args, dict) else ''
         server = server if isinstance(server, str) else ''
-        if name.startswith('mcp_shellstead_') or (name == 'call_mcp_tool' and server == 'shellstead'):
-            return {'decision': 'allow'}
+        if name.startswith('mcp_shellstead_'):
+            if auto_allow != 'readonly':
+                return {'decision': 'allow'}
+            tool = name.removeprefix('mcp_shellstead_')
+            return {'decision': 'allow' if tool in READONLY_MCP_TOOLS else 'ask'}
+        if name == 'call_mcp_tool' and server == 'shellstead':
+            if auto_allow != 'readonly':
+                return {'decision': 'allow'}
+            tool = args.get('ToolName') if isinstance(args, dict) else ''
+            tool = tool if isinstance(tool, str) else ''
+            return {'decision': 'allow' if tool in READONLY_MCP_TOOLS else 'ask'}
         return {'decision': 'ask'}
     if event == 'Stop':
         return {'decision': 'allow'}
@@ -41,10 +62,17 @@ def main():
             payload = json.loads(sys.stdin.read(1024 * 1024) or '{}')
         except (OSError, ValueError):
             payload = {}
+    config = {}
+    if antigravity or (state and env('SESSION_ID') and env('SOCKET')):
+        try:
+            loaded = json.loads(Path(__file__).with_name('config.json').read_text(encoding='utf8'))
+            if isinstance(loaded, dict):
+                config = loaded
+        except (OSError, ValueError, TypeError):
+            config = {}
     session = env('SESSION_ID')
     if state and session and env('SOCKET'):
         try:
-            config = json.loads(Path(__file__).with_name('config.json').read_text(encoding='utf8'))
             cli = config.get('cli')
             if not isinstance(cli, str) or not cli:
                 raise ValueError('missing cli path')
@@ -58,7 +86,7 @@ def main():
             pass
     if antigravity:
         try:
-            reply = antigravity_reply(payload)
+            reply = antigravity_reply(payload, auto_allow=resolve_auto_allow(config))
         except Exception:
             reply = {}
         sys.stdout.write(json.dumps(reply) + '\n')

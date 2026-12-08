@@ -25,9 +25,37 @@ def read(path):
     return path.read_text(encoding='utf8') if path.exists() else ''
 
 
+def write_backup_secure(path, backup, mode):
+    data = path.read_bytes()
+    st = path.stat()
+    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(backup, mode)
+        os.utime(backup, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except Exception:
+        if backup.exists():
+            backup.unlink()
+        raise
+
+
+def target_for_write(path):
+    if not path.is_symlink():
+        return path
+    resolved = path.resolve(strict=False)
+    if not resolved.exists() and not resolved.parent.is_dir():
+        raise ValueError(f'Symlink target parent directory does not exist: {path}')
+    return resolved
+
+
 def managed_toml(original, emitter, python, cli=None, install_mcp=False, force=False):
     text = re.sub(r'(?ms)^'+re.escape(BEGIN)+r'\n.*?^'+re.escape(END)+r'\n?', '', original).rstrip()+'\n'
     parsed = tomllib.loads(text)
+    if not isinstance(parsed, dict):
+        raise ValueError('Codex config must be a TOML table')
     features = parsed.get('features', {})
     if not isinstance(features, dict):
         raise ValueError('Codex features must be a table')
@@ -56,11 +84,20 @@ def managed_toml(original, emitter, python, cli=None, install_mcp=False, force=F
         block += [f'[[hooks.{event}]]', f'[[hooks.{event}.hooks]]', 'type = "command"',
                   'command = '+json.dumps(shlex.join(argv)), 'commandWindows = '+json.dumps(win), 'timeout = 3', '']
     if install_mcp and cli:
-        existing = tomllib.loads(text).get('mcp_servers', {}).get('shellstead')
+        mcp_servers = tomllib.loads(text).get('mcp_servers', {})
+        if not isinstance(mcp_servers, dict):
+            raise ValueError('Codex mcp_servers must be a table')
+        existing = mcp_servers.get('shellstead')
         desired = {'command': str(cli), 'args': ['mcp']}
+        if existing is not None and not isinstance(existing, dict):
+            if force:
+                text = re.sub(r'(?ms)^[ \t]*shellstead[ \t]*=.*?\n', '', text)
+                existing = None
+            else:
+                raise ValueError('Existing mcp_servers.shellstead must be a table; pass --force to overwrite')
         is_legacy = existing and ('shellstead-mcp' in str(existing.get('command', '')) or force)
         if is_legacy:
-            text = re.sub(r'(?ms)^\[mcp_servers\.shellstead\][ \t]*(?:#.*)?\n(?:(?!^\s*\[).)*\n?', '', text)
+            text = re.sub(r'(?ms)^\[mcp_servers\.shellstead(?:\.[^\]]+)?\][ \t]*(?:#.*)?\n(?:(?!^\s*\[).)*\n?', '', text)
             existing = None
         if existing is None:
             block += ['[mcp_servers.shellstead]', 'command = '+json.dumps(str(cli)), 'args = ["mcp"]', '']
@@ -73,12 +110,23 @@ def managed_toml(original, emitter, python, cli=None, install_mcp=False, force=F
 
 def merge_claude(original, emitter, python, cli=None, install_mcp=False):
     document = json.loads(original or '{}')
+    if not isinstance(document, dict):
+        raise ValueError('Claude settings.json must be a JSON object')
     events = document.setdefault('hooks', {})
+    if not isinstance(events, dict):
+        raise ValueError('Claude settings.json hooks must be a JSON object')
     for event, state in {**STATES, 'Notification':'blocked'}.items():
         groups = events.setdefault(event, [])
+        if not isinstance(groups, list):
+            raise ValueError(f'Claude settings.json hooks.{event} must be a JSON array')
         for group in groups:
-            group['hooks'] = [h for h in group.get('hooks', []) if not
-                (h.get('type')=='command' and h.get('args',[])[:2] == [str(emitter), '--shellstead-hook'])]
+            if not isinstance(group, dict):
+                raise ValueError(f'Claude settings.json hooks.{event} entry must be a JSON object')
+            hook_list = group.get('hooks', [])
+            if not isinstance(hook_list, list):
+                raise ValueError(f'Claude settings.json hooks.{event} group hooks must be a JSON array')
+            group['hooks'] = [h for h in hook_list if not
+                (isinstance(h, dict) and h.get('type')=='command' and h.get('args',[])[:2] == [str(emitter), '--shellstead-hook'])]
         groups[:] = [g for g in groups if g.get('hooks')]
         group = {'hooks':[{'type':'command','command':str(python),
                           'args':[str(emitter),'--shellstead-hook',state], 'timeout':3,'onFailure':'continue'}]}
@@ -116,7 +164,10 @@ def install(args):
     source = Path(__file__).resolve().parent.parent/'hooks'
     common = root/'.config/shellstead/hooks'
     emitter = common/'emit.py'
-    plans = {common/'config.json': json.dumps({'cli':str(cli),'python':str(python)},indent=2)+'\n'}
+    auto_allow = getattr(args, 'antigravity_auto_allow', 'all')
+    if auto_allow not in ('all', 'readonly'):
+        raise ValueError('--antigravity-auto-allow must be all or readonly')
+    plans = {common/'config.json': json.dumps({'cli':str(cli),'python':str(python),'antigravityAutoAllow':auto_allow},indent=2)+'\n'}
     for name in ('emit.py','reporter.mjs','opencode-state.mjs'): plans[common/name] = read(source/name)
     selected = ['antigravity','claude','codex','pi','opencode'] if args.agent=='all' else [args.agent]
     install_mcp = getattr(args, 'mcp', False)
@@ -125,10 +176,17 @@ def install(args):
         path=root/'.claude/settings.json'; plans[path]=merge_claude(read(path),emitter,python)
         if install_mcp:
             path=root/'.claude.json'; doc=json.loads(read(path) or '{}')
-            doc.setdefault('mcpServers', {})['shellstead']={'type':'stdio','command':str(cli),'args':['mcp']}
+            if not isinstance(doc, dict):
+                raise ValueError('.claude.json must be a JSON object')
+            servers = doc.setdefault('mcpServers', {})
+            if not isinstance(servers, dict):
+                raise ValueError('.claude.json mcpServers must be a JSON object')
+            servers['shellstead']={'type':'stdio','command':str(cli),'args':['mcp']}
             projects = doc.get('projects', {})
+            if not isinstance(projects, dict):
+                raise ValueError('.claude.json projects must be a JSON object')
             for proj in projects.values():
-                if isinstance(proj, dict) and 'mcpServers' in proj and 'shellstead' in proj['mcpServers']:
+                if isinstance(proj, dict) and isinstance(proj.get('mcpServers'), dict) and 'shellstead' in proj['mcpServers']:
                     del proj['mcpServers']['shellstead']
             plans[path]=json.dumps(doc,ensure_ascii=False,indent=2)+'\n'
     if 'codex' in selected:
@@ -155,6 +213,8 @@ def install(args):
     skill_source = source.parent/'skills/shellstead'
     manifest_path = common/'skills.json'
     previous = json.loads(read(manifest_path) or '{}')
+    if not isinstance(previous, dict):
+        raise ValueError('skills.json must be a JSON object')
     manifest = dict(previous)
     locations = {'antigravity':'.gemini/config/skills/shellstead','claude':'.claude/skills/shellstead',
                  'codex':'.codex/skills/shellstead','pi':'.pi/agent/skills/shellstead'}
@@ -176,6 +236,8 @@ def install(args):
             plans[plugin/'tui.js']=render('opencode-v2.js')
             plans[plugin/'package.json']=json.dumps({'name':'shellstead-status','type':'module','exports':{'./tui':'./tui.js'}},indent=2)+'\n'
             path=root/'.config/opencode/cli.json'; doc=json.loads(read(path) or '{}')
+            if not isinstance(doc, dict):
+                raise ValueError('OpenCode cli.json must be a JSON object')
             plugins=doc.setdefault('plugins',[])
             if not isinstance(plugins,list): raise ValueError('OpenCode cli.json plugins must be an array')
             if str(plugin) not in plugins: plugins.append(str(plugin))
@@ -186,24 +248,26 @@ def install(args):
     for path, text in changes.items():
         print(('Would write ' if args.dry_run else 'Writing ')+str(path))
         if args.dry_run: continue
-        path.parent.mkdir(parents=True,exist_ok=True)
-        mode=stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
-        if path.exists():
+        dest = target_for_write(path)
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        mode=stat.S_IMODE(dest.stat().st_mode) if dest.exists() else 0o600
+        if dest.exists():
             stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-            shutil.copy2(path,path.with_name(path.name+'.shellstead-backup-'+stamp))
-        fd,tmp=tempfile.mkstemp(prefix=path.name+'.',dir=path.parent)
+            write_backup_secure(dest, dest.with_name(dest.name+'.shellstead-backup-'+stamp), mode)
+        fd,tmp=tempfile.mkstemp(prefix=dest.name+'.',dir=dest.parent)
         try:
             with os.fdopen(fd,'w',encoding='utf8',newline='\n') as stream:
                 stream.write(text);stream.flush();os.fsync(stream.fileno())
-            os.chmod(tmp,mode);os.replace(tmp,path)
+            os.chmod(tmp,mode);os.replace(tmp,dest)
         finally:
             if os.path.exists(tmp):os.unlink(tmp)
     for path in retired:
         print(('Would retire ' if args.dry_run else 'Retiring ')+str(path))
         if not args.dry_run:
+            dest = target_for_write(path)
             stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-            backup=path.with_name(path.name+'.shellstead-backup-'+stamp)
-            shutil.copy2(path,backup)
+            backup=dest.with_name(dest.name+'.shellstead-backup-'+stamp)
+            write_backup_secure(dest, backup, stat.S_IMODE(dest.stat().st_mode))
             path.unlink()
     print(f'{len(changes)} file(s) '+('planned' if args.dry_run else 'updated'))
     return plans
@@ -217,6 +281,7 @@ def main():
     p.add_argument('--cli',required=True);p.add_argument('--python',default=sys.executable)
     p.add_argument('--root',type=Path,default=Path.home(),help='Agent home directory; supports isolated installations')
     p.add_argument('--opencode',choices=['v1','v2'],default='v2')
+    p.add_argument('--antigravity-auto-allow',choices=['all','readonly'],default='all')
     p.add_argument('--dry-run',action='store_true')
     try:install(p.parse_args())
     except (OSError,ValueError,TypeError,KeyError) as error:p.exit(1,f'install-hooks: {error}\n')
