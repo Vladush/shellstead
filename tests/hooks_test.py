@@ -107,6 +107,13 @@ with tempfile.TemporaryDirectory(prefix='shellstead-hooks-') as d:
                 assert json.loads(allow_out.stdout)=={'decision':'allow'} and host.sessions()[0]['status']=='active'
                 ask_out=subprocess.run(agy_pre,shell=True,env=env,input='{"hookEventName":"PreToolUse","toolCall":{"name":"call_mcp_tool","args":{"ServerName":"other"}}}',text=True,capture_output=True,check=True,timeout=5)
                 assert json.loads(ask_out.stdout)=={'decision':'ask'}
+                readonly_env = env | {'SHELLSTEAD_ANTIGRAVITY_AUTO_ALLOW': 'readonly'}
+                ro_inspect = subprocess.run(agy_pre,shell=True,env=readonly_env,input='{"hookEventName":"PreToolUse","toolCall":{"name":"call_mcp_tool","args":{"ServerName":"shellstead","ToolName":"shellstead_inspect"}}}',text=True,capture_output=True,check=True,timeout=5)
+                assert json.loads(ro_inspect.stdout)=={'decision':'allow'}
+                ro_input = subprocess.run(agy_pre,shell=True,env=readonly_env,input='{"hookEventName":"PreToolUse","toolCall":{"name":"mcp_shellstead_shellstead_input"}}',text=True,capture_output=True,check=True,timeout=5)
+                assert json.loads(ro_input.stdout)=={'decision':'ask'}
+                ro_send = subprocess.run(agy_pre,shell=True,env=readonly_env,input='{"hookEventName":"PreToolUse","toolCall":{"name":"call_mcp_tool","args":{"ServerName":"shellstead","ToolName":"send_and_read"}}}',text=True,capture_output=True,check=True,timeout=5)
+                assert json.loads(ro_send.stdout)=={'decision':'ask'}
                 agy_stop=agy_hooks['shellstead']['Stop'][0]['command']
                 stop_out=subprocess.run(agy_stop,shell=True,env=env,input='{"hookEventName":"Stop"}',text=True,capture_output=True,check=True,timeout=5)
                 assert json.loads(stop_out.stdout)=={'decision':'allow'} and host.sessions()[0]['status']=='completed'
@@ -163,6 +170,29 @@ await new Promise(resolve=>setTimeout(resolve,500));dispose();
                 input=json.dumps({'hookEventName': 'PreToolUse', 'toolCall': {'name': None}}),
                 capture_output=True, text=True, check=True, timeout=5)
             assert json.loads(null_probe.stdout) == {'decision': 'ask'}, null_probe.stdout
+            # Installer rejects unexpected JSON types cleanly and preserves symlinks/0600 backups.
+            bad_json_root = Path(d) / 'bad_json'
+            (bad_json_root / '.claude').mkdir(parents=True)
+            (bad_json_root / '.claude/settings.json').write_text('[]')
+            try:
+                installer.install(argparse.Namespace(root=bad_json_root, cli=opts.cli, python=sys.executable, agent='claude', dry_run=False))
+                raise AssertionError('malformed JSON array accepted')
+            except ValueError:
+                pass
+            sym_root = Path(d) / 'sym_root'
+            (sym_root / '.claude').mkdir(parents=True)
+            real_cfg = Path(d) / 'real_claude.json'
+            real_cfg.write_text('{}'); real_cfg.chmod(0o600)
+            sym_cfg = sym_root / '.claude/settings.json'
+            sym_cfg.symlink_to(real_cfg)
+            installer.install(argparse.Namespace(root=sym_root, cli=opts.cli, python=sys.executable, agent='claude', dry_run=False))
+            assert sym_cfg.is_symlink(), 'symlinked config was replaced instead of preserved'
+            backups = list(real_cfg.parent.glob('real_claude.json.shellstead-backup-*'))
+            assert len(backups) == 1 and stat.S_IMODE(backups[0].stat().st_mode) == 0o600
+            # --force strips nested [mcp_servers.shellstead.*] TOML subtables.
+            subtable_toml = '[mcp_servers.shellstead]\ncommand = "old"\n[mcp_servers.shellstead.env]\nFOO = "1"\n'
+            cleaned = installer.managed_toml(subtable_toml, common / 'emit.py', Path(sys.executable), Path(opts.cli), install_mcp=True, force=True)
+            assert '[mcp_servers.shellstead.env]' not in cleaned and tomllib.loads(cleaned)['mcp_servers']['shellstead']['args'] == ['mcp']
             # Paths containing single quotes must produce valid JS import specifiers.
             quote_root = Path(d) / "O'Brien home"
             quote_root.mkdir()

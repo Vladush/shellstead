@@ -148,12 +148,14 @@ std::optional<int> registry_cli(int argc, char** argv) {
     std::string agent = "all", root, python = "python3", cli;
 #endif
     bool dry_run = false, force = false;
+    std::string antigravity_auto_allow = "all";
     auto* install = app.add_subcommand("agent")->require_subcommand(1)->add_subcommand(
         "install", "Provision agent skills, hooks and MCP configuration");
     install->add_option("--agent", agent)->check(CLI::IsMember({"antigravity", "claude", "codex", "pi", "opencode", "all"}));
     install->add_option("--root", root);
     install->add_option("--python", python);
     install->add_option("--cli", cli);
+    install->add_option("--antigravity-auto-allow", antigravity_auto_allow)->check(CLI::IsMember({"all", "readonly"}));
     install->add_flag("--dry-run", dry_run);
     install->add_flag("--force", force);
     app.require_subcommand(1);
@@ -215,20 +217,23 @@ std::optional<int> registry_cli(int argc, char** argv) {
             }
             std::vector<std::string> values{
                 python, shellstead::fs_string(script), "--agent", agent, "--mcp", "--cli",
-                cli.empty() ? shellstead::fs_string(public_cli) : cli};
+                cli.empty() ? shellstead::fs_string(public_cli) : cli,
+                "--antigravity-auto-allow", antigravity_auto_allow};
             if (!root.empty()) { values.push_back("--root"); values.push_back(root); }
             if (force) values.push_back("--force");
             if (dry_run) values.push_back("--dry-run");
 #ifdef _WIN32
-            std::wstring command_line;
-            for (const auto& value : values) {
-                if (!command_line.empty()) command_line += L' ';
-                command_line += shellstead::win::quote_argument(shellstead::win::wide(value));
+            const std::wstring app_path = shellstead::win::resolve_executable_no_cwd(python);
+            if (app_path.empty()) throw std::runtime_error("could not execute Python installer");
+            std::wstring command_line = shellstead::win::quote_argument(app_path);
+            for (std::size_t i = 1; i < values.size(); ++i) {
+                command_line += L' ';
+                command_line += shellstead::win::quote_argument(shellstead::win::wide(values[i]));
             }
             STARTUPINFOW startup{};
             startup.cb = sizeof(startup);
             PROCESS_INFORMATION info{};
-            if (!CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &info)) {
+            if (!CreateProcessW(app_path.c_str(), command_line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &info)) {
                 throw shellstead::win::error("CreateProcessW");
             }
             shellstead::win::Handle process(info.hProcess);
