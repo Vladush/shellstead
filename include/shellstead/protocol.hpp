@@ -63,6 +63,18 @@ inline constexpr int max_json_depth = 64;
     return text.find('\0') != std::string_view::npos;
 }
 
+[[nodiscard]] inline bool contains_control_chars(std::string_view value) noexcept {
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const auto c = static_cast<unsigned char>(value[i]);
+        if (c < 0x20U || c == 0x7fU) return true;
+        if (c == 0xc2U && i + 1 < value.size()) {
+            const auto next = static_cast<unsigned char>(value[i + 1]);
+            if (next >= 0x80U && next <= 0x9fU) return true;
+        }
+    }
+    return false;
+}
+
 [[nodiscard]] inline Json parse_json_bounded(std::string_view input, int max_depth = max_json_depth) {
     auto callback = [max_depth](int depth, Json::parse_event_t, Json&) -> bool {
         if (depth > max_depth) throw std::runtime_error("JSON nesting depth exceeded");
@@ -104,12 +116,13 @@ public:
     explicit EventRingBuffer(std::string run = uuid()) : run_(std::move(run)) {}
     void publish(std::string kind, std::string_view session, Json payload = Json::object()) {
         std::scoped_lock lock(mutex_);
-        const auto seq = ++head_;
+        const auto seq = head_ + 1;
         Json event = {{"seq", seq}, {"ts", std::chrono::duration<double>(
             std::chrono::system_clock::now().time_since_epoch()).count()},
             {"kind", std::move(kind)}, {"payload", std::move(payload)}};
         if (!session.empty()) event["session"] = session;
         ring_.at((seq - 1) % capacity) = std::move(event);
+        head_ = seq;
     }
     [[nodiscard]] Json read(const std::optional<std::pair<std::string, std::uint64_t>>& cursor,
               const std::set<std::string, std::less<>>& kinds = {}, std::size_t limit = 100) const {
