@@ -131,6 +131,11 @@ void schema_tests(const std::filesystem::path& cwd) {
     sessions(good).at(0)["info"] = "session details";
     sessions(good).at(1)["ratio"] = .95; sessions(good).at(1)["name"] = std::string(256, 'x');
     shellstead::validate_layout(good);
+    for (const auto* bad_name : {"bad\x1b]0;title", "bad\x7f", "bad\xc2\x9b"}) {
+        auto bad = good;
+        sessions(bad).at(0)["name"] = bad_name;
+        rejects([&] { shellstead::validate_layout(bad); }, "control characters");
+    }
 }
 void limit_tests(const std::filesystem::path& cwd) {
     auto layout = sample(cwd);

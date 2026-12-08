@@ -61,8 +61,8 @@ void hex_color_field(const Json& value, std::string_view key, std::string_view p
 void name_field(const Json& value, std::string_view path, bool required = false) {
     const auto name = string_field(value, "name", path, required);
     if (!required && !value.contains("name")) return;
-    if (name.empty() || name.size() > 256 || name.find_first_of("\r\n\t") != std::string::npos) {
-        invalid(std::string(path) + ".name", "must be nonempty, single-line text (max 256 bytes)");
+    if (name.empty() || name.size() > 256 || contains_control_chars(name)) {
+        invalid(std::string(path) + ".name", "must be nonempty, single-line text without control characters (max 256 bytes)");
     }
 }
 
