@@ -108,10 +108,26 @@ void GlobalHotkey::registerNative() {
     const auto key = XKeysymToKeycode(display.get(), XK_grave);
     if (!key) return;
     // A shortcut already owned by another app is a recoverable registration failure.
-    static std::atomic<bool> grab_failed{false}; grab_failed.store(false, std::memory_order_relaxed);
-    const auto previous = XSetErrorHandler(+[](Display*, XErrorEvent*) { grab_failed.store(true, std::memory_order_relaxed); return 0; });
+    static std::atomic<bool> grab_failed{false};
+    static std::atomic<Display*> grab_display{nullptr};
+    static std::atomic<XErrorHandler> prev_handler{nullptr};
+    grab_failed.store(false, std::memory_order_relaxed);
+    grab_display.store(display.get(), std::memory_order_release);
+    const auto previous = XSetErrorHandler(+[](Display* dpy, XErrorEvent* ev) -> int {
+        if (dpy == grab_display.load(std::memory_order_acquire)) {
+            grab_failed.store(true, std::memory_order_relaxed);
+            return 0;
+        }
+        if (const auto chained = prev_handler.load(std::memory_order_acquire)) {
+            return chained(dpy, ev);
+        }
+        return 0;
+    });
+    prev_handler.store(previous, std::memory_order_release);
     for (auto mask : {0, LockMask, Mod2Mask, LockMask | Mod2Mask}) XGrabKey(display.get(), key, ControlMask | mask, DefaultRootWindow(display.get()), False, GrabModeAsync, GrabModeAsync);
     XSync(display.get(), False); XSetErrorHandler(previous);
+    grab_display.store(nullptr, std::memory_order_release);
+    prev_handler.store(nullptr, std::memory_order_release);
     if (grab_failed.load(std::memory_order_relaxed)) {
         XUngrabKey(display.get(), key, AnyModifier, DefaultRootWindow(display.get())); XFlush(display.get()); return;
     }

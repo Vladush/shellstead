@@ -29,12 +29,13 @@ TerminalItem::TerminalItem(QQuickItem* parent) : QQuickRhiItem(parent) {
     setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton | Qt::RightButton);
     setActiveFocusOnTab(true);
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont); font.setPixelSize(14);
-    QFontMetrics metrics(font); cellSize_ = {metrics.horizontalAdvance('M'), metrics.height() + 2};
+    QFontMetrics metrics(font); cellSize_ = {qMax(1, metrics.horizontalAdvance('M')), qMax(1, metrics.height() + 2)};
     resizeTimer_.setSingleShot(true); resizeTimer_.setInterval(40);
     connect(&resizeTimer_, &QTimer::timeout, this, [this] {
         const auto* activeBridge = bridge();
         const auto& id = lease_.paneId();
         if (!activeBridge || id.isEmpty() || viewOnly_ || !isVisible() ||
+            cellSize_.width() <= 0 || cellSize_.height() <= 0 ||
             width() < cellSize_.width() || height() < cellSize_.height()) return;
         const QSize size(qBound(1, static_cast<int>(width()) / cellSize_.width(), 512),
                          qBound(1, static_cast<int>(height()) / cellSize_.height(), 256));
@@ -61,7 +62,7 @@ void TerminalItem::SurfaceLease::reset() {
 void TerminalItem::setFontSize(int size) {
     size = qBound(6, size, 72); if (fontSize_ == size) return; fontSize_ = size;
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont); font.setPixelSize(size);
-    QFontMetrics metrics(font); cellSize_ = {metrics.horizontalAdvance('M'), metrics.height() + 2};
+    QFontMetrics metrics(font); cellSize_ = {qMax(1, metrics.horizontalAdvance('M')), qMax(1, metrics.height() + 2)};
     resetScrollRemainders();
     scheduleResize(); emit fontSizeChanged(); update();
 }
@@ -95,8 +96,10 @@ void TerminalItem::setPaneId(const QString& value) {
 void TerminalItem::receive(const QString& id, const QVariantMap& delta) {
     if (id.isEmpty() || id != lease_.paneId() || delta.isEmpty()) return;
     if (frame_.value(QStringLiteral("revision")) == delta.value(QStringLiteral("revision"))) return;
+    const int cols = qBound(0, delta.value(QStringLiteral("cols")).toInt(), 32767);
+    const int count = qBound(0, delta.value(QStringLiteral("rows")).toInt(), 32767);
+    if (static_cast<qint64>(cols) * count > 1'000'000LL) return;
     auto lines = frame_.value(QStringLiteral("lines")).toList();
-    const int count = delta.value(QStringLiteral("rows")).toInt();
     if (delta.value(QStringLiteral("full")).toBool() || lines.size() != count) {
         lines.clear();
         lines.reserve(count);

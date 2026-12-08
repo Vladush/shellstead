@@ -231,6 +231,31 @@ void testWheelScrollHandling(Bridge& bridge) {
     require(item.scrolledRows.size() == 15 && item.scrolledRows.back() == -1,
             "new fontSize step should complete cleanly after remainder reset");
 }
+
+void testFrameDimensionBounds(Bridge& bridge) {
+    TerminalItem item;
+    item.setBridge(&bridge);
+    item.setPaneId(QStringLiteral("pane-bounds"));
+    require(item.cellSize().width() >= 1 && item.cellSize().height() >= 1,
+            "TerminalItem cellSize must stay positive");
+
+    emit bridge.frameReceived(QStringLiteral("pane-bounds"), makeSampleFrame(1));
+    require(item.frame().value(QStringLiteral("revision")).toInt() == 1, "baseline frame applied");
+
+    QVariantMap negativeRows = makeSampleFrame(2);
+    negativeRows[QStringLiteral("rows")] = -5;
+    emit bridge.frameReceived(QStringLiteral("pane-bounds"), negativeRows);
+    require(item.frame().value(QStringLiteral("revision")).toInt() == 2 &&
+                item.frame().value(QStringLiteral("lines")).toList().isEmpty(),
+            "negative row count must clamp safely to zero");
+
+    QVariantMap hugeGrid = makeSampleFrame(3);
+    hugeGrid[QStringLiteral("cols")] = 5000;
+    hugeGrid[QStringLiteral("rows")] = 5000;
+    emit bridge.frameReceived(QStringLiteral("pane-bounds"), hugeGrid);
+    require(item.frame().value(QStringLiteral("revision")).toInt() == 2,
+            "oversized grid frame must be ignored without huge allocation");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -241,7 +266,8 @@ int main(int argc, char** argv) {
         testRebindPaneAndBridge(bridge);
         testEmptyPaneDestruction(bridge);
         testWheelScrollHandling(bridge);
-        std::cout << "PASS: TerminalItem destruction, pane rebind, empty pane reset, and wheel scrolling verified\n";
+        testFrameDimensionBounds(bridge);
+        std::cout << "PASS: TerminalItem destruction, pane rebind, empty pane reset, wheel scrolling, and frame bounds verified\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

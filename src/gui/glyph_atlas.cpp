@@ -9,10 +9,17 @@
 
 namespace {
 constexpr qsizetype maxIncrementalDirtyRects = 64;
+constexpr qsizetype maxGraphemeUtf16Length = 32;
+
+QString boundedGlyphText(const QString& text) {
+    if (text.size() <= maxGraphemeUtf16Length) return text;
+    return QString(QChar(0xfffd));
+}
 }
 
 QString GlyphAtlas::makeKey(const QString& text, int flags) {
-    return QString::number(flags & 3) + ':' + text;
+    const QString bounded = boundedGlyphText(text);
+    return QString::number(flags & 3) + ':' + bounded;
 }
 
 void GlyphAtlas::reset(int atlasSize, QSize tileSize, const QFont& font) {
@@ -81,7 +88,7 @@ QRect GlyphAtlas::acquire(const QString& text, int flags, std::uint64_t frame, b
     if (nextSlot_ < maxSlots_) {
         const int slot = nextSlot_++;
         const QRect rect = slotRect(slot);
-        rasterizeInto(rect, text, flags, false);
+        rasterizeInto(rect, boundedGlyphText(text), flags, false);
         lru_.push_front(key);
         entries_.insert(key, Entry{rect, slot, frame, false, lru_.begin()});
         markDirtyRect(rect);
@@ -101,7 +108,7 @@ QRect GlyphAtlas::acquire(const QString& text, int flags, std::uint64_t frame, b
         entries_.erase(victim);
         lru_.erase(pos);
 
-        rasterizeInto(rect, text, flags, true);
+        rasterizeInto(rect, boundedGlyphText(text), flags, true);
         lru_.push_front(key);
         entries_.insert(key, Entry{rect, slot, frame, false, lru_.begin()});
         ++evictions_;
