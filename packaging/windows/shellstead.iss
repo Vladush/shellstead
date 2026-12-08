@@ -63,8 +63,12 @@ var
   ResultCode: Integer;
 begin
   CtlPath := ExpandConstant('{app}\bin\shellsteadctl.exe');
-  if FileExists(CtlPath) then
-    Exec(CtlPath, 'daemon stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if FileExists(CtlPath) then begin
+    if IsAdminInstallMode() then
+      ExecAsOriginalUser(CtlPath, 'daemon stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+    else
+      Exec(CtlPath, 'daemon stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
 end;
 
 function EnvironmentRootKey(): Integer;

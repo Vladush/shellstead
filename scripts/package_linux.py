@@ -34,6 +34,21 @@ def copy_file(source, target):
     target.chmod(0o644)
 
 
+def copy_tree_normalized(source, target, ignore_names=()):
+    target.mkdir(parents=True, exist_ok=True)
+    target.chmod(0o755)
+    for item in sorted(source.iterdir()):
+        if item.name in ignore_names or item.is_symlink():
+            continue
+        dest = target / item.name
+        if item.is_dir():
+            copy_tree_normalized(item, dest, ignore_names)
+        elif item.is_file():
+            copy_file(item, dest)
+            if item.stat().st_mode & 0o111:
+                dest.chmod(0o755)
+
+
 def elf(path):
     with path.open("rb") as stream:
         return stream.read(4) == b"\x7fELF"
@@ -262,15 +277,15 @@ def main():
         catalog_file.write_bytes(gzip.compress(ET.tostring(catalog, encoding="utf-8", xml_declaration=True), mtime=0))
 
         doc = root / "usr/share/doc/shellstead"
-        shutil.copytree(notices, doc / "third-party")
+        copy_tree_normalized(notices, doc / "third-party")
         if is_system_libdir:
             copy_file(REPO / "LICENSE", doc / "LICENSE")
             (doc / "copyright").write_text(
                 f"Shellstead (https://github.com/Vladush/shellstead)\n"
                 f"Copyright (c) 2026 Vladimir Orlinski\n"
                 f"License: MIT\n\n"
-                f"This package dynamically links the system Qt {qt_version} runtime libraries.\n"
-                f"Notices for bundled third-party static/header dependencies reside in third-party/.\n"
+                f"Includes a private Qt {qt_version} base runtime; optional shellstead-webengine links system Qt WebEngine.\n"
+                f"Notices for bundled third-party dependencies reside in third-party/.\n"
             )
             (doc / "copyright").chmod(0o644)
         else:
@@ -278,8 +293,8 @@ def main():
         copy_file(REPO / "docs/installation-linux.md", doc / "README.md")
         # Ship optional hook tools, but never edit agent configuration on install.
         share = root / "usr/share/shellstead"
-        shutil.copytree(REPO / "hooks", share / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(REPO / "skills", share / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+        copy_tree_normalized(REPO / "hooks", share / "hooks", ignore_names=("__pycache__",))
+        copy_tree_normalized(REPO / "skills", share / "skills", ignore_names=("__pycache__",))
         copy_file(REPO / "scripts/install_hooks.py", share / "scripts/install_hooks.py")
 
         # Some build containers have no dpkg package database. Use an explicit
@@ -327,7 +342,10 @@ def main():
         control.mkdir()
         size = sum(x.stat().st_size for x in root.rglob("*") if x.is_file()) // 1024
         suggests = f"Suggests: shellstead-webengine (= {version}-{a.revision})\n" if build_webengine_pkg else ""
-        runtime_note = " Dynamically links system Qt libraries." if is_system_libdir else " Includes a private Qt runtime."
+        runtime_note = (
+            " Includes a private Qt base runtime; optional shellstead-webengine uses system Qt WebEngine."
+            if is_system_libdir else " Includes a private Qt runtime."
+        )
         (control / "control").write_text(
             f"Package: shellstead\nVersion: {version}-{a.revision}\nArchitecture: amd64\n"
             "Section: utils\nPriority: optional\n"
