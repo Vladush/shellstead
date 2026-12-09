@@ -82,6 +82,14 @@ int main() {
         depth_rejected = true;
     }
     if (!depth_rejected) ++failures;
+    const Json umax = Json::parse("18446744073709551615");
+    if (shellstead::schema_matches(umax, Json{{"type", "integer"}, {"minimum", -100}, {"maximum", 100}})) ++failures;
+    if (shellstead::schema_matches(umax, Json{{"type", "integer"}, {"const", -1}})) ++failures;
+    if (shellstead::schema_matches(umax, Json{{"type", "integer"}, {"enum", {-1}}})) ++failures;
+    if (!shellstead::schema_matches(umax, Json{{"type", "integer"}, {"minimum", 0}})) ++failures;
+    Json deep_not = false;
+    for (int d = 0; d <= shellstead::max_json_depth + 2; ++d) deep_not = Json{{"not", std::move(deep_not)}};
+    if (shellstead::schema_matches(1, deep_not)) ++failures;
     if (failures) { std::cerr << failures << " validation failures\n"; return 1; }
     std::cout << "PASS: concurrent cold validation, name/color rejection and pattern search semantics\n";
 }

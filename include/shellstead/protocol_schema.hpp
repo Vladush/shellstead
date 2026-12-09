@@ -2,6 +2,8 @@
 #include "shellstead/protocol_registry.hpp"
 #include <algorithm>
 #include <cmath>
+#include <compare>
+#include <cstdint>
 #include <deque>
 #include <expected>
 #include <mutex>
@@ -102,22 +104,92 @@ inline std::string_view string_or_default(const Json& obj, std::string_view key,
     }
 }
 
-[[nodiscard]] inline bool schema_matches(const Json& value, const Json& schema, int depth = 0) {
-    if (depth > max_json_depth) return false;
+namespace detail {
+inline std::partial_ordering json_number_cmp_uint_double(std::uint64_t u, double d) noexcept {
+    if (std::isnan(d)) return std::partial_ordering::unordered;
+    if (d < 0.0) return std::partial_ordering::greater;
+    if (d >= 18446744073709551616.0) return std::partial_ordering::less;
+    const double trunc_d = std::trunc(d);
+    const auto int_part = static_cast<std::uint64_t>(trunc_d);
+    if (u != int_part) return u <=> int_part;
+    return d == trunc_d ? std::partial_ordering::equivalent : std::partial_ordering::less;
+}
+
+inline std::partial_ordering json_number_cmp_int_double(std::int64_t s, double d) noexcept {
+    if (std::isnan(d)) return std::partial_ordering::unordered;
+    if (d < -9223372036854775808.0) return std::partial_ordering::greater;
+    if (d >= 9223372036854775808.0) return std::partial_ordering::less;
+    const double floor_d = std::floor(d);
+    const auto int_part = static_cast<std::int64_t>(floor_d);
+    if (s != int_part) return s <=> int_part;
+    return d == floor_d ? std::partial_ordering::equivalent : std::partial_ordering::less;
+}
+
+inline std::partial_ordering json_number_cmp(const Json& a, const Json& b) noexcept {
+    if (a.is_number_float() || b.is_number_float()) {
+        if (a.is_number_unsigned()) return json_number_cmp_uint_double(a.get<std::uint64_t>(), b.get<double>());
+        if (b.is_number_unsigned()) {
+            const auto ord = json_number_cmp_uint_double(b.get<std::uint64_t>(), a.get<double>());
+            return ord == std::partial_ordering::less ? std::partial_ordering::greater
+                 : ord == std::partial_ordering::greater ? std::partial_ordering::less : ord;
+        }
+        if (a.is_number_integer()) return json_number_cmp_int_double(a.get<std::int64_t>(), b.get<double>());
+        if (b.is_number_integer()) {
+            const auto ord = json_number_cmp_int_double(b.get<std::int64_t>(), a.get<double>());
+            return ord == std::partial_ordering::less ? std::partial_ordering::greater
+                 : ord == std::partial_ordering::greater ? std::partial_ordering::less : ord;
+        }
+        return a.get<double>() <=> b.get<double>();
+    }
+    if (a.is_number_unsigned() && b.is_number_unsigned()) return a.get<std::uint64_t>() <=> b.get<std::uint64_t>();
+    if (a.is_number_unsigned()) {
+        const auto au = a.get<std::uint64_t>();
+        const auto bs = b.get<std::int64_t>();
+        return std::cmp_less(au, bs) ? std::partial_ordering::less
+             : std::cmp_greater(au, bs) ? std::partial_ordering::greater : std::partial_ordering::equivalent;
+    }
+    if (b.is_number_unsigned()) {
+        const auto as = a.get<std::int64_t>();
+        const auto bu = b.get<std::uint64_t>();
+        return std::cmp_less(as, bu) ? std::partial_ordering::less
+             : std::cmp_greater(as, bu) ? std::partial_ordering::greater : std::partial_ordering::equivalent;
+    }
+    return a.get<std::int64_t>() <=> b.get<std::int64_t>();
+}
+
+inline bool json_values_equal(const Json& a, const Json& b) noexcept {
+    if (a.is_number() && b.is_number()) return json_number_cmp(a, b) == std::partial_ordering::equivalent;
+    return a == b;
+}
+
+inline bool schema_matches_impl(const Json& value, const Json& schema, int depth, bool& depth_exceeded) {
+    if (depth > max_json_depth) {
+        depth_exceeded = true;
+        return false;
+    }
     if (schema.is_boolean()) return schema.get<bool>();
-    if (const auto it = schema.find("not"); it != schema.end() && schema_matches(value, *it, depth + 1)) return false;
+    if (const auto it = schema.find("not"); it != schema.end()) {
+        const bool matched = schema_matches_impl(value, *it, depth + 1, depth_exceeded);
+        if (depth_exceeded || matched) return false;
+    }
     if (const auto it = schema.find("allOf"); it != schema.end()) {
-        if (!std::ranges::all_of(*it, [&](const Json& branch) { return schema_matches(value, branch, depth + 1); })) {
+        if (!std::ranges::all_of(*it, [&](const Json& branch) {
+                return schema_matches_impl(value, branch, depth + 1, depth_exceeded);
+            }) || depth_exceeded) {
             return false;
         }
     }
     if (const auto it = schema.find("anyOf"); it != schema.end()) {
-        if (!std::ranges::any_of(*it, [&](const Json& branch) { return schema_matches(value, branch, depth + 1); })) {
+        if (!std::ranges::any_of(*it, [&](const Json& branch) {
+                return schema_matches_impl(value, branch, depth + 1, depth_exceeded);
+            }) || depth_exceeded) {
             return false;
         }
     }
     if (const auto it = schema.find("oneOf"); it != schema.end()) {
-        if (std::ranges::count_if(*it, [&](const Json& branch) { return schema_matches(value, branch, depth + 1); }) != 1) {
+        if (std::ranges::count_if(*it, [&](const Json& branch) {
+                return schema_matches_impl(value, branch, depth + 1, depth_exceeded);
+            }) != 1 || depth_exceeded) {
             return false;
         }
     }
@@ -137,11 +209,21 @@ inline std::string_view string_or_default(const Json& obj, std::string_view key,
             return false;
         }
     }
-    if (const auto it = schema.find("enum"); it != schema.end() && !std::ranges::contains(*it, value)) return false;
-    if (const auto it = schema.find("const"); it != schema.end() && value != *it) return false;
+    if (const auto it = schema.find("enum"); it != schema.end()) {
+        if (std::ranges::none_of(*it, [&](const Json& entry) { return json_values_equal(value, entry); })) {
+            return false;
+        }
+    }
+    if (const auto it = schema.find("const"); it != schema.end() && !json_values_equal(value, *it)) return false;
     if (value.is_number()) {
-        if (const auto it = schema.find("minimum"); it != schema.end() && value < *it) return false;
-        if (const auto it = schema.find("maximum"); it != schema.end() && value > *it) return false;
+        if (const auto it = schema.find("minimum"); it != schema.end()) {
+            const auto ord = json_number_cmp(value, *it);
+            if (ord == std::partial_ordering::less || ord == std::partial_ordering::unordered) return false;
+        }
+        if (const auto it = schema.find("maximum"); it != schema.end()) {
+            const auto ord = json_number_cmp(value, *it);
+            if (ord == std::partial_ordering::greater || ord == std::partial_ordering::unordered) return false;
+        }
     }
     if (value.is_string()) {
         const auto& text = value.get_ref<const std::string&>();
@@ -155,7 +237,9 @@ inline std::string_view string_or_default(const Json& obj, std::string_view key,
         if (const auto it = schema.find("minItems"); it != schema.end() && value.size() < it->get<std::size_t>()) return false;
         if (const auto it = schema.find("maxItems"); it != schema.end() && value.size() > it->get<std::size_t>()) return false;
         if (const auto items_it = schema.find("items"); items_it != schema.end()) {
-            if (!std::ranges::all_of(value, [&](const Json& item) { return schema_matches(item, *items_it, depth + 1); })) {
+            if (!std::ranges::all_of(value, [&](const Json& item) {
+                    return schema_matches_impl(item, *items_it, depth + 1, depth_exceeded);
+                }) || depth_exceeded) {
                 return false;
             }
         }
@@ -183,15 +267,22 @@ inline std::string_view string_or_default(const Json& obj, std::string_view key,
         const auto add_it = schema.find("additionalProperties");
         for (auto it = value.begin(); it != value.end(); ++it) {
             if (const auto prop_it = properties.find(it.key()); prop_it != properties.end()) {
-                if (!schema_matches(it.value(), *prop_it, depth + 1)) return false;
+                if (!schema_matches_impl(it.value(), *prop_it, depth + 1, depth_exceeded) || depth_exceeded) return false;
             } else if (add_it != schema.end()) {
-                if (*add_it == false || (add_it->is_object() && !schema_matches(it.value(), *add_it, depth + 1))) {
+                if (*add_it == false || (add_it->is_object() &&
+                    (!schema_matches_impl(it.value(), *add_it, depth + 1, depth_exceeded) || depth_exceeded))) {
                     return false;
                 }
             }
         }
     }
     return true;
+}
+} // namespace detail
+
+[[nodiscard]] inline bool schema_matches(const Json& value, const Json& schema, int depth = 0) {
+    bool depth_exceeded = false;
+    return detail::schema_matches_impl(value, schema, depth, depth_exceeded) && !depth_exceeded;
 }
 
 [[nodiscard]] inline ValidationResult validate_request(const Json& request) {
