@@ -56,6 +56,21 @@ int main() {
         require(post_shutdown_cleaned, "post-shutdown retire() must run cleanup inline");
         require(late_done.wait_for(0ms) == std::future_status::ready, "post-shutdown retire() must settle promise");
         queue.drain();
+
+        // Regression: permit released during shutdown() while workers exit runs inline and drain() finishes.
+        RetirementQueue race_queue(2, 2);
+        auto held = race_queue.reserve();
+        std::atomic<bool> race_cleaned{false};
+        auto race_promise = std::make_shared<std::promise<void>>();
+        auto race_done = race_promise->get_future();
+        std::jthread stopper([&] { race_queue.shutdown(); });
+        std::this_thread::sleep_for(5ms);
+        race_queue.retire([permit = std::move(held), &race_cleaned] { race_cleaned.store(true); }, race_promise);
+        stopper.join();
+        require(race_cleaned.load(), "retire during shutdown must execute cleanup");
+        require(race_done.wait_for(2s) == std::future_status::ready, "retire during shutdown must settle promise");
+        race_done.get();
+        race_queue.drain();
         std::cout << "Retirement: bounded admission, independent cleanup, ordered close barrier and shutdown passed\n";
     } catch (const std::exception& error) {
         std::cerr << "Retirement test: " << error.what() << '\n'; return EXIT_FAILURE;
