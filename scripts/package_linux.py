@@ -103,6 +103,20 @@ def resolve_qt_paths(qt_arg):
     }
 
 
+def normalize_stage_permissions(stage_root: Path) -> None:
+    def apply_mode(entry: Path) -> None:
+        if entry.is_symlink():
+            return
+        if entry.is_dir():
+            entry.chmod(0o755)
+        elif entry.is_file():
+            entry.chmod(0o755 if (entry.stat().st_mode & 0o111) else 0o644)
+
+    apply_mode(stage_root)
+    for entry in stage_root.rglob("*"):
+        apply_mode(entry)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build", type=Path, required=True)
@@ -362,6 +376,7 @@ def main():
         (control / "md5sums").write_text("".join(
             hashlib.md5(x.read_bytes()).hexdigest() + "  " + str(x.relative_to(root)) + "\n"
             for x in sorted(root.rglob("*")) if x.is_file() and not x.is_symlink() and control not in x.parents))
+        normalize_stage_permissions(root)
         print(run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", root, output))
         print(f"Package: {output}\nDepends: {deps}")
 
@@ -456,6 +471,7 @@ def main():
             (wcontrol / "md5sums").write_text("".join(
                 hashlib.md5(x.read_bytes()).hexdigest() + "  " + str(x.relative_to(wroot)) + "\n"
                 for x in sorted(wroot.rglob("*")) if x.is_file() and not x.is_symlink() and wcontrol not in x.parents))
+            normalize_stage_permissions(wroot)
             webengine_output.parent.mkdir(parents=True, exist_ok=True)
             print(run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", wroot, webengine_output))
             print(f"WebEngine package: {webengine_output}\nDepends: {wdeps}")

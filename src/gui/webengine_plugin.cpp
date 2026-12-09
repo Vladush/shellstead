@@ -21,8 +21,12 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <cerrno>
+#include <grp.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 #ifdef __APPLE__
 #include <cstdint>
 #include <mach-o/dyld.h>
@@ -115,6 +119,39 @@ QString resolve_module_in_dir(const QString& dir) {
     return {};
 }
 
+#ifndef _WIN32
+bool is_private_user_group(gid_t gid, uid_t uid) {
+    const long pw_size = ::sysconf(_SC_GETPW_R_SIZE_MAX);
+    const long gr_size = ::sysconf(_SC_GETGR_R_SIZE_MAX);
+    const std::size_t pw_cap = pw_size > 0 ? static_cast<std::size_t>(pw_size) : 4096UZ;
+    const std::size_t gr_cap = gr_size > 0 ? static_cast<std::size_t>(gr_size) : 4096UZ;
+    passwd pw{};
+    passwd* pw_res = nullptr;
+    std::vector<char> pw_buf(pw_cap);
+    while (::getpwuid_r(uid, &pw, pw_buf.data(), pw_buf.size(), &pw_res) == ERANGE) {
+        if (pw_buf.size() >= 1024UZ * 1024UZ) return false;
+        pw_buf.resize(pw_buf.size() * 2UZ);
+    }
+    if (pw_res == nullptr || pw.pw_name == nullptr) return false;
+
+    group gr{};
+    group* gr_res = nullptr;
+    std::vector<char> gr_buf(gr_cap);
+    while (::getgrgid_r(gid, &gr, gr_buf.data(), gr_buf.size(), &gr_res) == ERANGE) {
+        if (gr_buf.size() >= 1024UZ * 1024UZ) return false;
+        gr_buf.resize(gr_buf.size() * 2UZ);
+    }
+    if (gr_res == nullptr || gr.gr_name == nullptr) return false;
+
+    const std::string_view user_name(pw.pw_name);
+    if (std::string_view(gr.gr_name) != user_name) return false;
+    for (auto* member = gr.gr_mem; member != nullptr && *member != nullptr; ++member) { // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        if (std::string_view(*member) != user_name) return false;
+    }
+    return true;
+}
+#endif
+
 bool is_trusted_path_entry(const QString& rawPath, bool expectDir, QString* diagnostic) {
 #ifdef _WIN32
     Q_UNUSED(rawPath);
@@ -137,7 +174,16 @@ bool is_trusted_path_entry(const QString& rawPath, bool expectDir, QString* diag
         return false;
     }
     const uid_t euid = ::geteuid();
-    if ((st.st_uid != 0 && st.st_uid != euid) || (st.st_mode & 0022) != 0) {
+    const bool owner_ok = (st.st_uid == 0 || st.st_uid == euid);
+    const bool world_writable = (st.st_mode & 0002) != 0;
+    bool group_write_ok = true;
+    if ((st.st_mode & 0020) != 0) {
+        const bool root_group = (st.st_uid == 0 && st.st_gid == 0);
+        const bool user_private_group =
+            (st.st_uid == euid && st.st_gid == ::getegid() && is_private_user_group(st.st_gid, euid));
+        group_write_ok = root_group || user_private_group;
+    }
+    if (!owner_ok || world_writable || !group_write_ok) {
         if (diagnostic != nullptr) {
             *diagnostic = QStringLiteral("Refusing untrusted/writable WebEngine plugin path: ") + rawPath;
         }

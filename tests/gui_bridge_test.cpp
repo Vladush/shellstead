@@ -14,6 +14,7 @@
 #include <QSignalSpy>
 #include <cmath>
 #include <condition_variable>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <ranges>
@@ -487,6 +488,36 @@ void test_webengine_status_and_overrides() {
     require(!webengine_plugin_compatible(QStringLiteral("io.github.vladush.WebEnginePluginInterface/1.0"),
                                          1, QStringLiteral("6.10.2"), QStringLiteral("6.10.2"), QStringLiteral("6.11.0"), &diag),
             "Qt major.minor runtime mismatch must be rejected");
+#ifndef _WIN32
+    {
+        QTemporaryDir pdir;
+        require(pdir.isValid(), "create temp dir for WebEngine permission test");
+        const auto base = std::filesystem::path(pdir.path().toStdString());
+        const auto dummy_so = base / "shellstead-webengine.so";
+        const auto dummy_qml = base / "WebOverlay.qml";
+        { std::ofstream out(dummy_so); out << "not an elf"; }
+        { std::ofstream out(dummy_qml); out << "import QtQuick\nItem {}\n"; }
+        std::filesystem::permissions(dummy_so, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
+                                                   std::filesystem::perms::group_read | std::filesystem::perms::others_read);
+        std::filesystem::permissions(dummy_qml, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
+                                                    std::filesystem::perms::group_read | std::filesystem::perms::others_read);
+        std::filesystem::permissions(base, std::filesystem::perms::all);
+        const auto world_writable = load_webengine_plugin_before_application(
+            "shellstead", pdir.path(), QStringLiteral("--webengine"));
+        require(!world_writable.available && world_writable.failed &&
+                    world_writable.diagnostic.contains(QStringLiteral("Refusing untrusted/writable")),
+                "world-writable WebEngine plugin directory must be refused");
+
+        std::filesystem::permissions(base, std::filesystem::perms::owner_all |
+                                               std::filesystem::perms::group_read | std::filesystem::perms::group_exec |
+                                               std::filesystem::perms::others_read | std::filesystem::perms::others_exec);
+        const auto safe_perm = load_webengine_plugin_before_application(
+            "shellstead", pdir.path(), QStringLiteral("--webengine"));
+        require(!safe_perm.available && safe_perm.failed &&
+                    !safe_perm.diagnostic.contains(QStringLiteral("Refusing untrusted/writable")),
+                "0755 WebEngine plugin directory must pass trust check");
+    }
+#endif
 
     // M8: Readiness metadata must restrict TCP-only redirection to loopback endpoints.
     require(is_loopback_tcp_endpoint("tcp://127.0.0.1:12345") && is_loopback_tcp_endpoint("tcp://[::1]:12345"),
