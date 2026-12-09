@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cwchar>
+#include <filesystem>
 
 namespace shellstead {
 namespace {
@@ -60,7 +61,9 @@ public:
     ~WindowsPty() override { stop(); }
 
     void spawn(const SpawnOptions& opts, Output output, Exit exited) override {
-        if (pc_ || opts.argv.empty()) throw std::runtime_error("invalid or repeated PTY spawn");
+        if (pc_ || opts.argv.empty() || !opts.cols || !opts.rows || opts.cols > 32767 || opts.rows > 32767) {
+            throw std::runtime_error("invalid or repeated PTY spawn");
+        }
         if (contains_nul(opts.cwd)) throw std::runtime_error("cwd must not contain NUL bytes");
         for (const auto& arg : opts.argv) {
             if (contains_nul(arg)) throw std::runtime_error("argv must not contain NUL bytes");
@@ -100,10 +103,13 @@ public:
             startup.StartupInfo.cb = sizeof(startup);
             startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             startup.lpAttributeList = attrs;
+            const std::wstring app_path = win::resolve_executable_no_cwd(opts.argv[0]);
+            if (app_path.empty()) throw std::runtime_error("executable not found: " + opts.argv[0]);
+            const bool is_cmd = _wcsicmp(std::filesystem::path(app_path).filename().c_str(), L"cmd.exe") == 0;
             std::wstring command;
-            if (opts.argv.size() == 5 && opts.argv[1] == "/D" && opts.argv[2] == "/S" && opts.argv[3] == "/C") {
+            if (is_cmd && opts.argv.size() == 5 && opts.argv[1] == "/D" && opts.argv[2] == "/S" && opts.argv[3] == "/C") {
                 command = win::quote_argument(win::wide(opts.argv[0])) + L" /D /S /C \"" + win::wide(opts.argv[4]) + L"\"";
-            } else if (opts.argv.size() == 3 && opts.argv[1] == "/D" && opts.argv[2] == "/Q") {
+            } else if (is_cmd && opts.argv.size() == 3 && opts.argv[1] == "/D" && opts.argv[2] == "/Q") {
                 command = win::quote_argument(win::wide(opts.argv[0])) + L" /D /Q";
             } else {
                 for (const auto& arg : opts.argv) {
@@ -130,8 +136,6 @@ public:
             }
             environment.push_back(0);
             const auto directory = win::wide(opts.cwd);
-            const std::wstring app_path = win::resolve_executable_no_cwd(opts.argv[0]);
-            if (app_path.empty()) throw std::runtime_error("executable not found: " + opts.argv[0]);
             job_.reset(CreateJobObjectW(nullptr, nullptr));
             if (!job_) throw win::error("CreateJobObject");
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -234,6 +238,9 @@ public:
     }
 
     void resize(std::uint16_t cols, std::uint16_t rows) override {
+        if (!cols || !rows || cols > 32767 || rows > 32767) {
+            throw std::runtime_error("PTY dimensions must be between 1 and 32767");
+        }
         if (FAILED(ResizePseudoConsole(pc_.get(), {static_cast<SHORT>(cols), static_cast<SHORT>(rows)}))) {
             throw std::runtime_error("ResizePseudoConsole failed");
         }
@@ -247,15 +254,20 @@ public:
     void stop() noexcept override {
         if (!pc_) return;
         cancel_io();
+        auto join_or_detach = [](std::jthread& worker) noexcept {
+            if (!worker.joinable()) return;
+            if (worker.get_id() == std::this_thread::get_id()) worker.detach();
+            else worker.join();
+        };
+        if (stop_wait_) SetEvent(stop_wait_.get());
+        join_or_detach(waiter_);
         if (job_) TerminateJobObject(job_.get(), 1);
         // Output reader remains alive: ClosePseudoConsole can synchronously flush output.
         pc_.reset();
         if (stop_read_) SetEvent(stop_read_.get());
         if (out_) CancelIoEx(out_.get(), nullptr);
-        if (reader_.joinable()) reader_.join();
+        join_or_detach(reader_);
         if (process_) WaitForSingleObject(process_.get(), 1000);
-        if (stop_wait_) SetEvent(stop_wait_.get());
-        if (waiter_.joinable()) waiter_.join();
         in_.reset();
         out_.reset();
         process_.reset();
