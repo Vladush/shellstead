@@ -56,6 +56,7 @@ void PtySession::spawn(const SpawnOptions& options, IPtyProcess::Exit on_exit) {
             check(ghostty_terminal_resize(vt_.get(), options.cols, options.rows, 0, 0), "VT resize");
             cols_ = options.cols;
             rows_ = options.rows;
+            resized_ = ++revision_;
         }
         process_->spawn(options, [this](std::string_view data) {
             std::scoped_lock lock(vt_mutex_);
@@ -99,8 +100,13 @@ void PtySession::spawn(const SpawnOptions& options, IPtyProcess::Exit on_exit) {
 
 bool PtySession::write_input(std::string_view bytes) {
     constexpr std::size_t max_queued = 4UZ * 1024UZ * 1024UZ;
+    constexpr std::size_t max_queue_chunks = 65536UZ;
     std::scoped_lock lock(queue_mutex_);
-    if (!running_ || bytes.size() > max_queued || queued_bytes_ > max_queued - bytes.size()) return false;
+    if (!running_) return false;
+    if (bytes.empty()) return true;
+    if (queue_.size() >= max_queue_chunks || bytes.size() > max_queued || queued_bytes_ > max_queued - bytes.size()) {
+        return false;
+    }
     queue_.emplace_back(bytes);
     queued_bytes_ += bytes.size();
     queue_cv_.notify_one();

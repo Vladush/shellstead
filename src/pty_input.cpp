@@ -1,6 +1,8 @@
 #include "shellstead/pty_session.hpp"
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -40,26 +42,39 @@ GhosttyKey key_code(std::string_view key) noexcept {
 
 bool PtySession::key_input(const Json& args) {
     if (!args.is_object()) throw std::runtime_error("key_input arguments must be an object");
-    auto int_arg = [&](const char* name, int fallback) {
+    auto int_arg = [&](const char* name, int fallback, int min_val, int max_val) {
         const auto it = args.find(name);
         if (it == args.end()) return fallback;
         if (!it->is_number_integer()) throw std::runtime_error(std::string(name) + " must be an integer");
-        return it->get<int>();
+        if (it->is_number_unsigned()) {
+            const auto raw = it->get<std::uint64_t>();
+            if (std::cmp_less(raw, min_val) || std::cmp_greater(raw, max_val)) {
+                throw std::runtime_error(std::string(name) + " out of range");
+            }
+            return static_cast<int>(raw);
+        }
+        const auto raw = it->get<std::int64_t>();
+        if (raw < min_val || raw > max_val) throw std::runtime_error(std::string(name) + " out of range");
+        return static_cast<int>(raw);
     };
-    const int action = int_arg("action", 1);
-    if (action < 0 || action > 2) throw std::runtime_error("invalid key action");
+    const int action = int_arg("action", 1, 0, 2);
     const std::string key = [&] {
         const auto it = args.find("key");
         if (it == args.end()) return std::string{};
         if (!it->is_string()) throw std::runtime_error("key must be a string");
         return it->get<std::string>();
     }();
-    const int mods = int_arg("mods", 0);
-    const int consumed = int_arg("consumed", 0);
+    const int mods = int_arg("mods", 0, 0, std::numeric_limits<int>::max());
+    const int consumed = int_arg("consumed", 0, 0, std::numeric_limits<int>::max());
     const std::uint32_t codepoint = [&]() -> std::uint32_t {
         const auto it = args.find("codepoint");
         if (it == args.end()) return 0;
         if (!it->is_number_integer()) throw std::runtime_error("codepoint must be an integer");
+        if (it->is_number_unsigned()) {
+            const auto raw = it->get<std::uint64_t>();
+            if (raw > 0x10FFFFULL) throw std::runtime_error("codepoint out of Unicode range");
+            return static_cast<std::uint32_t>(raw);
+        }
         const auto raw = it->get<std::int64_t>();
         if (raw < 0 || raw > 0x10FFFF) throw std::runtime_error("codepoint out of Unicode range");
         return static_cast<std::uint32_t>(raw);
