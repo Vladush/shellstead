@@ -282,31 +282,38 @@ void cancel_reply(std::function<void()>& cancel) noexcept {
 bool verify_unix_peer(Socket client) noexcept {
 #ifdef _WIN32
 #ifdef SIO_AF_UNIX_GETPEERPID
-    ULONG peer_pid = 0;
-    DWORD returned = 0;
-    if (WSAIoctl(client, SIO_AF_UNIX_GETPEERPID, nullptr, 0, &peer_pid, sizeof(peer_pid), &returned, nullptr, nullptr) != 0) {
+    try {
+        ULONG peer_pid = 0;
+        DWORD returned = 0;
+        if (WSAIoctl(client, SIO_AF_UNIX_GETPEERPID, nullptr, 0, &peer_pid, sizeof(peer_pid), &returned, nullptr, nullptr) != 0 ||
+            returned != sizeof(peer_pid)) {
+            return false;
+        }
+        const win::Handle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peer_pid));
+        if (!proc) return false;
+        HANDLE raw_peer = nullptr;
+        if (!OpenProcessToken(proc.get(), TOKEN_QUERY, &raw_peer)) return false;
+        const win::Handle peer_token(raw_peer);
+        HANDLE raw_self = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw_self)) return false;
+        const win::Handle self_token(raw_self);
+        auto token_sid = [](HANDLE tok, std::vector<unsigned char>& buf) -> PSID {
+            DWORD needed = 0;
+            GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
+            if (needed < sizeof(TOKEN_USER)) return nullptr;
+            buf.resize(needed);
+            if (!GetTokenInformation(tok, TokenUser, buf.data(), needed, &needed) || needed < sizeof(TOKEN_USER)) {
+                return nullptr;
+            }
+            return reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        };
+        std::vector<unsigned char> peer_buf, self_buf;
+        PSID peer_sid = token_sid(peer_token.get(), peer_buf);
+        PSID self_sid = token_sid(self_token.get(), self_buf);
+        return peer_sid && self_sid && EqualSid(peer_sid, self_sid);
+    } catch (...) {
         return false;
     }
-    const win::Handle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peer_pid));
-    if (!proc) return false;
-    HANDLE raw_peer = nullptr;
-    if (!OpenProcessToken(proc.get(), TOKEN_QUERY, &raw_peer)) return false;
-    const win::Handle peer_token(raw_peer);
-    HANDLE raw_self = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw_self)) return false;
-    const win::Handle self_token(raw_self);
-    auto token_sid = [](HANDLE tok, std::vector<unsigned char>& buf) -> PSID {
-        DWORD needed = 0;
-        GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
-        if (!needed) return nullptr;
-        buf.resize(needed);
-        if (!GetTokenInformation(tok, TokenUser, buf.data(), needed, &needed)) return nullptr;
-        return reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    };
-    std::vector<unsigned char> peer_buf, self_buf;
-    PSID peer_sid = token_sid(peer_token.get(), peer_buf);
-    PSID self_sid = token_sid(self_token.get(), self_buf);
-    return peer_sid && self_sid && EqualSid(peer_sid, self_sid);
 #else
     (void)client;
     return true;
@@ -614,6 +621,7 @@ struct ControlServer::Impl {
         std::size_t buffered = 0;
         auto stop_deadline = std::chrono::steady_clock::time_point::max();
         for (;;) {
+            bool stop_seen = false;
             {
                 std::unique_lock guard(mutex);
                 if (entries.empty()) {
@@ -623,13 +631,14 @@ struct ControlServer::Impl {
                     entries.push_back(std::move(incoming_deferred.front()));
                     incoming_deferred.pop_front();
                 }
+                stop_seen = stopping.load(std::memory_order_relaxed);
             }
             const auto now = std::chrono::steady_clock::now();
-            if (stopping && stop_deadline == std::chrono::steady_clock::time_point::max()) {
+            if (stop_seen && stop_deadline == std::chrono::steady_clock::time_point::max()) {
                 stop_deadline = now + std::chrono::milliseconds(100);
             }
             if (entries.empty()) {
-                if (stopping) return;
+                if (stop_seen) return;
                 continue;
             }
             std::vector<PollFd> polls;
@@ -670,7 +679,7 @@ struct ControlServer::Impl {
                         }
                         buffered += entry.wire.size();
                         entry.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                    } else if (stopping) {
+                    } else if (stop_seen) {
                         remove = true;
                     }
                 }
