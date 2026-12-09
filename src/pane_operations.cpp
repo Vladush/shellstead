@@ -64,10 +64,13 @@ struct PaneOperations::Impl {
                 catch (...) { result = safe_failure(nullptr, "pane operation failed"); }
             }
             task.work = {}; // release leases outside the queue/model locks
-            task.completion.set_value(std::move(result));
             lock.lock();
             if (execute) for (const auto& key : task.keys) active_keys.erase(key);
-            --active; wake->changed.notify_all();
+            --active;
+            wake->changed.notify_all();
+            lock.unlock();
+            task.completion.set_value(std::move(result));
+            lock.lock();
         }
     }
     void shutdown() noexcept {

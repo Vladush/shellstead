@@ -95,8 +95,15 @@ void shutdown() {
     require(shutting.wait_for(0ms) != std::future_status::ready, "shutdown retains active work");
     gate.release(); done(active); require(shutting.wait_for(3s) == std::future_status::ready, "shutdown joins active work");
 }
+void capacity_released_before_future() {
+    PaneOperations ops(1, 1);
+    for (int i = 0; i < 50; ++i) {
+        auto reply = ops.submit({"p1"}, [i] { return success({{"i", i}}); });
+        require(reply.completion.get().at("result").at("i") == i, "future result mismatch");
+    }
+}
 }
 int main() {
-    try { ordering(); detached_fence(); shutdown(); std::cout << "PASS: pane operation bounds, FIFO, cancellation, detached close fences and shutdown\n"; }
+    try { ordering(); detached_fence(); shutdown(); capacity_released_before_future(); std::cout << "PASS: pane operation bounds, FIFO, cancellation, detached close fences and shutdown\n"; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return EXIT_FAILURE; }
 }

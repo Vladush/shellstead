@@ -38,8 +38,11 @@ struct CreationQueue::Impl {
             catch (const std::exception& error) { result = safe_failure(error.what(), "creation failed"); }
             catch (...) { result = safe_failure(nullptr, "creation failed"); }
             task.work = {}; // release captured owners outside both locks
+            lock.lock();
+            --active;
+            lock.unlock();
             task.completion.set_value(std::move(result));
-            lock.lock(); --active;
+            lock.lock();
         }
     }
     void shutdown() noexcept {
