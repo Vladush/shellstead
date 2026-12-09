@@ -108,6 +108,15 @@ def run(opts):
             eventually(lambda:host.sessions()[0]['overlay'])
             proc.stdin.close();proc.wait(timeout=3);assert proc.returncode==0
             eventually(lambda:not host.sessions()[0]['overlay'])
+
+            # Oversized unterminated line must fail immediately without draining indefinitely.
+            proc=subprocess.Popen([opts.cli,'mcp','--socket',host.endpoint,'--token-file',str(host.token_path)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+            proc.stdin.write(' ' * (1024 * 1024 + 1024))
+            proc.stdin.flush()
+            overflow_line=proc.stdout.readline()
+            assert json.loads(overflow_line)['error']['code']==-32600
+            proc.wait(timeout=3);assert proc.returncode==0
+            proc.stdin.close()
             print('PASS: official MCP SDK legacy/modern clients, grouped schemas, malformed input, metadata, concurrent ping and cancellation')
         finally:
             if proc and proc.poll() is None:proc.kill();proc.wait()

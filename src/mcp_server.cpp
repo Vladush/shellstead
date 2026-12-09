@@ -4,6 +4,7 @@
 #include "shellstead/raii.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <iostream>
 #include <map>
 #include <ranges>
@@ -79,44 +80,95 @@ Json make_tools() {
     return tools;
 }
 
+std::size_t estimate_json_bytes(const Json& root, std::size_t cap) {
+    std::vector<const Json*> stack{&root};
+    std::size_t total = 0;
+    std::size_t visited = 0;
+    while (!stack.empty() && total < cap) {
+        if (++visited > 1'000'000UZ) return cap;
+        const Json* node = stack.back();
+        stack.pop_back();
+        if (node->is_string()) {
+            total += node->get_ref<const std::string&>().size() + 2;
+        } else if (node->is_array()) {
+            total += 2 + node->size();
+            for (const auto& item : *node) stack.push_back(&item);
+        } else if (node->is_object()) {
+            total += 2 + node->size();
+            for (auto it = node->begin(); it != node->end(); ++it) {
+                total += it.key().size() + 4;
+                if (total >= cap) return cap;
+                stack.push_back(&it.value());
+            }
+        } else {
+            total += 24;
+        }
+    }
+    return std::min(total, cap);
+}
+
 Json tool_result(Json response, std::atomic<std::size_t>& inflight_bytes, std::size_t& reserved_cost) {
     reserved_cost = 0;
     const bool is_error = !response.value("ok", false);
-    std::string text = response.dump(-1, ' ', false, Json::error_handler_t::replace);
     constexpr std::size_t max_inflight_bytes = 128UZ * 1024UZ * 1024UZ;
-    const std::size_t cost = text.size();
-    std::size_t current = inflight_bytes.load(std::memory_order_relaxed);
-    bool reserved = false;
-    while (cost <= max_inflight_bytes && current <= max_inflight_bytes - cost) {
-        if (inflight_bytes.compare_exchange_weak(current, current + cost, std::memory_order_relaxed)) {
-            reserved = true;
-            break;
-        }
-    }
-    if (!reserved) {
+    constexpr std::size_t rep_multiplier = 3UZ; // Account for text, structuredContent, and wire dump.
+    constexpr std::size_t max_single_bytes = max_inflight_bytes / rep_multiplier;
+    auto budget_error = [&]() -> Json {
         Json overflow = failure("MCP response memory budget exceeded");
         std::string fallback_text = overflow.dump(-1, ' ', false, Json::error_handler_t::replace);
         return {{"content", Json::array({{{"type", "text"}, {"text", std::move(fallback_text)}}})},
             {"structuredContent", std::move(overflow)}, {"isError", true}};
+    };
+    auto try_reserve = [&](std::size_t amount) noexcept {
+        if (amount == 0) return true;
+        std::size_t current = inflight_bytes.load(std::memory_order_relaxed);
+        while (amount <= max_inflight_bytes && current <= max_inflight_bytes - amount) {
+            if (inflight_bytes.compare_exchange_weak(current, current + amount, std::memory_order_relaxed)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const std::size_t estimated = estimate_json_bytes(response, max_single_bytes + 1);
+    if (estimated > max_single_bytes) return budget_error();
+    const std::size_t est_cost = estimated * rep_multiplier;
+    if (!try_reserve(est_cost)) return budget_error();
+    reserved_cost = est_cost;
+
+    std::string text = response.dump(-1, ' ', false, Json::error_handler_t::replace);
+    if (text.size() > max_single_bytes) {
+        inflight_bytes.fetch_sub(reserved_cost, std::memory_order_relaxed);
+        reserved_cost = 0;
+        return budget_error();
     }
-    reserved_cost = cost;
+    const std::size_t actual_cost = text.size() * rep_multiplier;
+    if (actual_cost > reserved_cost) {
+        if (!try_reserve(actual_cost - reserved_cost)) {
+            inflight_bytes.fetch_sub(reserved_cost, std::memory_order_relaxed);
+            reserved_cost = 0;
+            return budget_error();
+        }
+    } else if (actual_cost < reserved_cost) {
+        inflight_bytes.fetch_sub(reserved_cost - actual_cost, std::memory_order_relaxed);
+    }
+    reserved_cost = actual_cost;
     return {{"content", Json::array({{{"type", "text"}, {"text", std::move(text)}}})},
         {"structuredContent", std::move(response)}, {"isError", is_error}};
 }
 
-bool read_bounded_line(std::istream& in, std::string& line, std::size_t limit) {
+enum class ReadLineStatus : std::uint8_t { Ok, Eof, Overflow };
+
+ReadLineStatus read_bounded_line(std::istream& in, std::string& line, std::size_t limit) {
     line.clear();
     char ch = '\0';
     bool read_any = false;
-    bool overflow = false;
     while (in.get(ch)) {
         read_any = true;
-        if (ch == '\n') break;
-        if (line.size() <= limit) line.push_back(ch);
-        else overflow = true;
+        if (ch == '\n') return ReadLineStatus::Ok;
+        if (line.size() >= limit) return ReadLineStatus::Overflow;
+        line.push_back(ch);
     }
-    if (overflow && line.size() <= limit) line.resize(limit + 1, ' ');
-    return read_any;
+    return read_any ? ReadLineStatus::Ok : ReadLineStatus::Eof;
 }
 } // namespace
 
@@ -254,7 +306,9 @@ int run_mcp_server(const McpOptions& options) {
 
     bool initialized = false, ready = false;
     std::string line;
-    while (read_bounded_line(std::cin, line, request_limit)) {
+    for (;;) {
+        const auto line_status = read_bounded_line(std::cin, line, request_limit);
+        if (line_status == ReadLineStatus::Eof) break;
         {
             std::scoped_lock lock(active_calls.mutex);
             std::erase_if(active_calls.map, [](auto& entry) {
@@ -263,8 +317,11 @@ int run_mcp_server(const McpOptions& options) {
                 return true;
             });
         }
+        if (line_status == ReadLineStatus::Overflow) {
+            error(nullptr, -32600, "Request too large");
+            break;
+        }
         if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
-        if (line.size() > request_limit) { error(nullptr, -32600, "Request too large"); continue; }
         Json req;
         try { req = parse_json_bounded(line); } catch (...) { error(nullptr, -32700, "Parse error"); continue; }
         if (!req.is_object() || req.value("jsonrpc", Json()) != "2.0" || !req.contains("method") || !req["method"].is_string() ||
