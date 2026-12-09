@@ -176,13 +176,16 @@ int main(int argc, char** argv) {
                 auto text = session.dump_text(all || lines > 0);
                 if (lines > 0) {
                     if (!text.empty() && text.back() == '\n') text.pop_back();
-                    std::size_t position = text.size();
+                    std::size_t pos = text.size();
+                    std::size_t cut = 0;
                     for (std::int64_t i = 0; i < lines; ++i) {
-                        if (position == 0) break;
-                        position = text.rfind('\n', position - 1);
-                        if (position == std::string::npos) break;
+                        if (pos == 0) { cut = 0; break; }
+                        const auto nl = text.rfind('\n', pos - 1);
+                        if (nl == std::string::npos) { cut = 0; break; }
+                        cut = nl + 1;
+                        pos = nl;
                     }
-                    if (position != std::string::npos && position > 0) text.erase(0, position + 1);
+                    if (cut) text.erase(0, cut);
                 }
                 return shellstead::success({{"id", sid}, {"pane", "left"}, {"text", std::move(text)}});
             }

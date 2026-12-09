@@ -105,18 +105,6 @@ std::uint64_t parse_sequence(std::string_view s) {
     return result;
 }
 
-bool contains_control_chars(std::string_view value) noexcept {
-    for (std::size_t i = 0; i < value.size(); ++i) {
-        const auto c = static_cast<unsigned char>(value[i]);
-        if (c < 0x20U || c == 0x7fU) return true;
-        if (c == 0xc2U && i + 1 < value.size()) {
-            const auto next = static_cast<unsigned char>(value[i + 1]);
-            if (next >= 0x80U && next <= 0x9fU) return true;
-        }
-    }
-    return false;
-}
-
 std::string plain_name(const Json& args, const char* key, const std::string& fallback) {
     auto value = args.value(key, fallback);
     if (value.empty() || value.size() > 256 || contains_control_chars(value)) {
@@ -2491,7 +2479,10 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         }
         if (cmd == "session.split.close") {
             cancel_creations([&](const auto& creation) {
-                return creation.target_session == s->id && creation.role == CreationRole::split;
+                return creation.target_session == s->id &&
+                    (creation.role == CreationRole::split ||
+                     ((creation.role == CreationRole::image || creation.role == CreationRole::overlay) &&
+                      creation.parent == "right"));
             });
             if (s->overlays.contains("right")) {
                 finish(jobs.at(s->overlays.at("right")), {{"result", "cancelled"}, {"reason", "pane-closed"}});
@@ -2773,13 +2764,16 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                         if (count < 1) return failure("lines must be positive");
                         auto end = text.size();
                         if (end && text.back() == '\n') --end;
-                        auto start = end;
-                        for (int i = 0; i < count && start > 0; ++i) {
-                            const auto pos = text.rfind('\n', start - 1);
-                            if (pos == std::string::npos) { start = 0; break; }
-                            start = pos;
+                        std::size_t pos = end;
+                        std::size_t cut = 0;
+                        for (int i = 0; i < count; ++i) {
+                            if (pos == 0) { cut = 0; break; }
+                            const auto nl = text.rfind('\n', pos - 1);
+                            if (nl == std::string::npos) { cut = 0; break; }
+                            cut = nl + 1;
+                            pos = nl;
                         }
-                        if (start) text.erase(0, start + 1);
+                        if (cut) text.erase(0, cut);
                     }
                     return success({{"id", sid}, {"pane", p->role}, {"paneID", p->id}, {"text", std::move(text)}});
                 });
