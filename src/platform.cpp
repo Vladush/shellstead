@@ -1,5 +1,6 @@
 #include "shellstead/protocol.hpp"
 #include "shellstead/raii.hpp"
+#include "shellstead/signal_flag.hpp"
 #include <array>
 #include <cerrno>
 #include <cstdlib>
@@ -99,6 +100,63 @@ std::string default_socket() {
 #endif
 }
 
+#ifdef _WIN32
+namespace detail {
+BOOL WINAPI windows_ctrl_handler(DWORD event) noexcept {
+    switch (event) {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+    case CTRL_CLOSE_EVENT:
+        termination_flag().store(true, std::memory_order_relaxed);
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+void install_windows_termination_handlers() noexcept {
+    SetConsoleCtrlHandler(windows_ctrl_handler, TRUE);
+    std::signal(SIGTERM, handle_termination_signal);
+}
+} // namespace detail
+
+namespace {
+void verify_dacl_restricted(PACL dacl, PSID self_sid, const char* message) {
+    if (dacl == nullptr) throw std::runtime_error(message);
+    ACL_SIZE_INFORMATION acl_info{};
+    if (!GetAclInformation(dacl, &acl_info, sizeof(acl_info), AclSizeInformation)) {
+        throw win::error("GetAclInformation");
+    }
+    SID_IDENTIFIER_AUTHORITY nt_auth = SECURITY_NT_AUTHORITY;
+    PSID system_sid = nullptr;
+    PSID admins_sid = nullptr;
+    AllocateAndInitializeSid(&nt_auth, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &system_sid);
+    AllocateAndInitializeSid(&nt_auth, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins_sid);
+    const ScopeExit free_sids([&]() noexcept {
+        if (system_sid) FreeSid(system_sid);
+        if (admins_sid) FreeSid(admins_sid);
+    });
+    for (DWORD idx = 0; idx < acl_info.AceCount; ++idx) {
+        void* ace_ptr = nullptr;
+        if (!GetAce(dacl, idx, &ace_ptr)) throw std::runtime_error(message);
+        auto* header = static_cast<PACE_HEADER>(ace_ptr);
+        if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+            auto* allowed = static_cast<PACCESS_ALLOWED_ACE>(ace_ptr);
+            PSID ace_sid = &allowed->SidStart;
+            const bool trusted = EqualSid(ace_sid, self_sid) ||
+                (system_sid && EqualSid(ace_sid, system_sid)) ||
+                (admins_sid && EqualSid(ace_sid, admins_sid));
+            if (!trusted) throw std::runtime_error(message);
+        } else if (header->AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE ||
+                   header->AceType == ACCESS_ALLOWED_CALLBACK_ACE_TYPE ||
+                   header->AceType == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE) {
+            throw std::runtime_error(message);
+        }
+    }
+}
+} // namespace
+#endif
+
 void private_directory(std::string_view path) {
     if (path.empty()) throw std::runtime_error("endpoint must have an absolute parent directory");
 #ifdef _WIN32
@@ -130,36 +188,7 @@ void private_directory(std::string_view path) {
     if (!owner_sid || !EqualSid(owner_sid, self_sid)) {
         throw std::runtime_error("state directory must be owned by this user");
     }
-    if (dacl != nullptr) {
-        ACL_SIZE_INFORMATION acl_info{};
-        if (!GetAclInformation(dacl, &acl_info, sizeof(acl_info), AclSizeInformation)) {
-            throw win::error("GetAclInformation");
-        }
-        SID_IDENTIFIER_AUTHORITY nt_auth = SECURITY_NT_AUTHORITY;
-        PSID system_sid = nullptr;
-        PSID admins_sid = nullptr;
-        AllocateAndInitializeSid(&nt_auth, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &system_sid);
-        AllocateAndInitializeSid(&nt_auth, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins_sid);
-        const ScopeExit free_sids([&]() noexcept {
-            if (system_sid) FreeSid(system_sid);
-            if (admins_sid) FreeSid(admins_sid);
-        });
-        for (DWORD idx = 0; idx < acl_info.AceCount; ++idx) {
-            void* ace_ptr = nullptr;
-            if (!GetAce(dacl, idx, &ace_ptr)) continue;
-            auto* header = static_cast<PACE_HEADER>(ace_ptr);
-            if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
-                auto* allowed = static_cast<PACCESS_ALLOWED_ACE>(ace_ptr);
-                PSID ace_sid = &allowed->SidStart;
-                const bool trusted = EqualSid(ace_sid, self_sid) ||
-                    (system_sid && EqualSid(ace_sid, system_sid)) ||
-                    (admins_sid && EqualSid(ace_sid, admins_sid));
-                if (!trusted) {
-                    throw std::runtime_error("state directory ACL must not grant access to other users");
-                }
-            }
-        }
-    }
+    verify_dacl_restricted(dacl, self_sid, "state directory ACL must be explicit and not grant access to other users");
 #else
     const auto parent_dir = fs_path(path).parent_path();
     if (!parent_dir.empty()) {
@@ -331,14 +360,17 @@ std::string read_token(std::string_view path) {
     if (!GetTokenInformation(proc_token.get(), TokenUser, tok_buf.data(), tok_size, &tok_size)) throw win::error("GetTokenInformation");
     PSID self_sid = reinterpret_cast<TOKEN_USER*>(tok_buf.data())->User.Sid; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     PSID owner_sid = nullptr;
+    PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR raw_sd = nullptr;
-    if (GetSecurityInfo(fd.get(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner_sid, nullptr, nullptr, nullptr, &raw_sd) != ERROR_SUCCESS) {
+    if (GetSecurityInfo(fd.get(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        &owner_sid, nullptr, &dacl, nullptr, &raw_sd) != ERROR_SUCCESS) {
         throw std::runtime_error("invalid or unreadable bridge token file");
     }
     UniqueCHandle<PSECURITY_DESCRIPTOR, LocalFree> sd_guard(raw_sd);
     if (!owner_sid || !EqualSid(owner_sid, self_sid)) {
         throw std::runtime_error("invalid or unreadable bridge token file");
     }
+    verify_dacl_restricted(dacl, self_sid, "invalid or unreadable bridge token file");
     std::array<char, 128> buf{};
     DWORD total = 0;
     while (total < buf.size()) {
