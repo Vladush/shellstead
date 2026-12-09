@@ -142,6 +142,11 @@ struct LayoutStore::Impl {
             if (active->completion->settled) active->completion = std::make_shared<Completion>();
             return active->completion->future;
         }
+        if (dirty && !last_error.empty()) {
+            auto result = failure(last_error);
+            result["result"] = {{"generation", generation}, {"path", path}};
+            return ready(std::move(result));
+        }
         return ready(success({{"generation", completed_generation}, {"path", path}}));
     }
 
@@ -173,16 +178,24 @@ struct LayoutStore::Impl {
             lock.unlock();
             std::string error;
             bool retryable = true;
-            try {
-                if (operation->kind == Kind::save) options.writer(path, operation->layout.dump(2) + "\n");
-                else options.remover(path);
-            } catch (const Json::exception& e) {
-                retryable = false;
-                assign_error_noexcept(error, "layout serialization failed: ", e.what());
-            } catch (const std::exception& e) {
-                assign_error_noexcept(error, operation->kind == Kind::save ? "layout save failed: " : "layout clear failed: ", e.what());
-            } catch (...) {
-                assign_error_noexcept(error, "", "layout persistence failed: unknown error");
+            std::string serialized;
+            if (operation->kind == Kind::save) {
+                try {
+                    serialized = operation->layout.dump(2) + "\n";
+                } catch (const Json::exception& e) {
+                    retryable = false;
+                    assign_error_noexcept(error, "layout serialization failed: ", e.what());
+                }
+            }
+            if (error.empty()) {
+                try {
+                    if (operation->kind == Kind::save) options.writer(path, serialized);
+                    else options.remover(path);
+                } catch (const std::exception& e) {
+                    assign_error_noexcept(error, operation->kind == Kind::save ? "layout save failed: " : "layout clear failed: ", e.what());
+                } catch (...) {
+                    assign_error_noexcept(error, "", "layout persistence failed: unknown error");
+                }
             }
             lock.lock();
             ++operation->attempts;

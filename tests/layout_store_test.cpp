@@ -202,7 +202,11 @@ void serialization_failure_does_not_escape_worker() {
     const auto status = store.status();
     require(status.at("retryAttempt") == 0 && status.at("pendingCount") == 0 && backend.writes == 0,
             "serialization error must not keep retrying or touch backend");
+    const auto flushed_err = result(store.flush());
+    require(!ok(flushed_err) && flushed_err.at("error").get<std::string>().contains("serialization"),
+            "flush after permanent serialization error must report failure");
     require(ok(result(store.submit({{"value", 9}}))), "worker must remain usable after serialization failure");
+    require(ok(result(store.flush())), "flush must succeed after valid snapshot persists");
     store.shutdown();
     require(backend.writes == 1, "invalid JSON must never reach atomic writer");
 }
