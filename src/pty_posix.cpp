@@ -328,15 +328,15 @@ public:
                     if (fd != write_err.get()) std::ignore = posix::fcntl_setfd_cloexec(fd);
                 }
             }
-            sigset_t mask;
-            sigemptyset(&mask);
-            ::sigprocmask(SIG_SETMASK, &mask, nullptr);
             struct sigaction action{};
             action.sa_handler = SIG_DFL;
             sigemptyset(&action.sa_mask);
             for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGPIPE, SIGCHLD, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU}) {
                 ::sigaction(sig, &action, nullptr);
             }
+            sigset_t mask;
+            sigemptyset(&mask);
+            ::sigprocmask(SIG_SETMASK, &mask, nullptr);
             if (*cwd == '\0' || ::chdir(cwd) == 0) ::execve(exe, argv.data(), envp.data());
             int saved = errno;
             // <= PIPE_BUF, so the error fits in one atomic write.
@@ -453,8 +453,13 @@ public:
         if (!fd_ && pid_ <= 0) return;
         cancel_io();
         stopping_ = true;
-        if (reader_.joinable()) reader_.join();
-        if (waiter_.joinable()) waiter_.join();
+        auto join_or_detach = [](std::jthread& worker) noexcept {
+            if (!worker.joinable()) return;
+            if (worker.get_id() == std::this_thread::get_id()) worker.detach();
+            else worker.join();
+        };
+        join_or_detach(reader_);
+        join_or_detach(waiter_);
         if (pid_ > 0) {
             try {
                 // Escalate all still-owned processes independently of whether
