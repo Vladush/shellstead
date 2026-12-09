@@ -12,16 +12,24 @@ inline std::atomic<bool>& termination_flag() noexcept {
     return flag;
 }
 
-inline void handle_termination_signal(int) noexcept {
+#ifdef _WIN32
+void install_windows_termination_handlers() noexcept;
+#endif
+
+inline void handle_termination_signal(int sig) noexcept {
     termination_flag().store(true, std::memory_order_relaxed);
+#ifdef _WIN32
+    std::signal(sig, handle_termination_signal);
+#else
+    std::ignore = sig;
+#endif
 }
 } // namespace detail
 
 inline void install_termination_handlers() noexcept {
     std::ignore = detail::termination_flag().load(std::memory_order_relaxed);
 #ifdef _WIN32
-    std::signal(SIGINT, detail::handle_termination_signal);
-    std::signal(SIGTERM, detail::handle_termination_signal);
+    detail::install_windows_termination_handlers();
 #else
     struct sigaction action{};
     action.sa_handler = detail::handle_termination_signal;
