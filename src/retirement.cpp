@@ -53,13 +53,26 @@ struct RetirementQueue::Impl {
     std::set<std::uint64_t> finished;
     std::uint64_t submitted = 0, completed = 0;
     std::size_t active = 0;
+    std::size_t live_workers = 0;
     bool workers_stopped = false;
     std::vector<std::jthread> workers;
 
     Impl(std::size_t limit, std::size_t count) : state(std::make_shared<State>(limit)) {
         if (!limit || !count || count > 16) throw std::runtime_error("invalid retirement capacity");
         try {
-            for (std::size_t i = 0; i < count; ++i) workers.emplace_back([this] { run(); });
+            for (std::size_t i = 0; i < count; ++i) {
+                {
+                    std::scoped_lock lock(state->mutex);
+                    ++live_workers;
+                }
+                try {
+                    workers.emplace_back([this] { run(); });
+                } catch (...) {
+                    std::scoped_lock lock(state->mutex);
+                    --live_workers;
+                    throw;
+                }
+            }
         } catch (...) {
             shutdown();
             throw;
@@ -70,7 +83,11 @@ struct RetirementQueue::Impl {
         std::unique_lock lock(state->mutex);
         for (;;) {
             state->changed.wait(lock, [this] { return state->stopping || !pending.empty(); });
-            if (pending.empty()) return;
+            if (pending.empty()) {
+                --live_workers;
+                state->changed.notify_all();
+                return;
+            }
             auto task = std::move(pending.front());
             pending.pop_front();
             ++active;
@@ -136,7 +153,7 @@ std::shared_ptr<void> RetirementQueue::reserve() {
 
 void RetirementQueue::retire(std::function<void()> cleanup, std::shared_ptr<std::promise<void>> completion) {
     std::unique_lock lock(impl_->state->mutex);
-    if (!impl_->workers_stopped) {
+    if (!impl_->state->stopping && impl_->live_workers > 0) {
         impl_->pending.push_back({++impl_->submitted, std::move(cleanup), std::move(completion)});
         impl_->state->changed.notify_all();
         return;
@@ -194,7 +211,8 @@ void RetirementQueue::drain() {
     std::unique_lock lock(impl_->state->mutex);
     const auto target = impl_->submitted;
     impl_->state->changed.wait(lock, [&] {
-        return impl_->completed >= target || (impl_->workers_stopped && impl_->active == 0 && impl_->pending.empty());
+        return impl_->completed >= target ||
+            (impl_->live_workers == 0 && impl_->active == 0 && impl_->pending.empty());
     });
 }
 
