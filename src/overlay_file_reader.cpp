@@ -56,14 +56,10 @@ struct OverlayFileReader::Impl {
                         auto target = request.path;
                         if (request.follow_symlinks) {
                             std::error_code ec;
-                            const auto sym = std::filesystem::symlink_status(target, ec);
+                            auto canonical = std::filesystem::canonical(target, ec);
                             if (ec) throw std::runtime_error("overlay file cannot be opened");
-                            if (sym.type() == std::filesystem::file_type::symlink) {
-                                auto canonical = std::filesystem::canonical(target, ec);
-                                if (ec) throw std::runtime_error("overlay file cannot be opened");
-                                target = std::move(canonical);
-                                request.result.resolved_path = target;
-                            }
+                            target = std::move(canonical);
+                            request.result.resolved_path = target;
                         }
                         request.result.content = read_overlay_text(target, request.tail, false);
                     }
