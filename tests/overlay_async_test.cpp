@@ -91,6 +91,25 @@ void reader_capacity() {
     auto follow_res = reader.take_completed();
     require(follow_res.size() == 1 && !follow_res[0].error.empty() && follow_res[0].content.empty(),
             "symlink swap on follow must fail cleanly");
+
+    const auto logs_dir = temporary.path / "logs";
+    const auto secret_dir = temporary.path / "secret_dir";
+    std::filesystem::create_directory(logs_dir);
+    std::filesystem::create_directory(secret_dir);
+    write(logs_dir / "app.log", "app-v1\n");
+    write(secret_dir / "app.log", "SECRET_DIR\n");
+    require(bool(reader.submit("dir-open", 9, logs_dir / "app.log", {}, true)), "initial parent dir open");
+    eventually([&] { return reader.status().at("completed") == 1; }, "initial parent dir read finished");
+    auto dir_res = reader.take_completed();
+    require(dir_res.size() == 1 && dir_res[0].content == "app-v1\n" && !dir_res[0].resolved_path.empty(),
+            "initial read resolves canonical path");
+    std::filesystem::remove_all(logs_dir);
+    std::filesystem::create_symlink(secret_dir, logs_dir);
+    require(bool(reader.submit("dir-follow", 10, logs_dir / "app.log", {}, false)), "parent symlink swap follow submit");
+    eventually([&] { return reader.status().at("completed") == 1; }, "parent symlink swap follow finished");
+    auto dir_follow = reader.take_completed();
+    require(dir_follow.size() == 1 && !dir_follow[0].error.empty() && dir_follow[0].content.empty(),
+            "parent directory symlink swap on follow must fail cleanly");
 #endif
     reader.shutdown(); reader.shutdown();
     require(!reader.submit("stopped", 7, path, {}), "shutdown rejects admission");

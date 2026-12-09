@@ -110,6 +110,13 @@ void file_tests(const std::filesystem::path& directory, const std::filesystem::p
     std::filesystem::create_symlink(path, link);
     require(shellstead::read_overlay_text(link, std::nullopt, true) == "returned\n", "initial symlink follow should succeed");
     rejects([&] { std::ignore = shellstead::read_overlay_text(link, std::nullopt, false); }, "cannot be opened");
+    const auto real_dir = directory / "real_dir";
+    std::filesystem::create_directory(real_dir);
+    write(real_dir / "inner.log", "nested\n");
+    const auto dir_link = directory / "dir_link";
+    std::filesystem::create_symlink(real_dir, dir_link);
+    require(shellstead::read_overlay_text(dir_link / "inner.log", std::nullopt, true) == "nested\n", "initial parent symlink follow should succeed");
+    rejects([&] { std::ignore = shellstead::read_overlay_text(dir_link / "inner.log", std::nullopt, false); }, "cannot be opened");
 #endif
     const auto nul_path = shellstead::fs_path(shellstead::fs_string(path) + std::string("\0ignored", 8));
     rejects([&] { std::ignore = shellstead::read_overlay_text(nul_path); }, "NUL bytes");

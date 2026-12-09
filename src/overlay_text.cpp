@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
+#include <limits>
 #include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 #ifdef _WIN32
 #include "windows_util.hpp"
+#include <cwchar>
 #else
 #include "posix_util.hpp"
 #include <fcntl.h>
@@ -19,6 +22,44 @@
 namespace shellstead {
 namespace {
 struct FileTail { std::string bytes; std::size_t retained_offset = 0; };
+
+#ifdef _WIN32
+std::wstring strip_win_device_prefix(std::wstring_view raw) {
+    if (raw.starts_with(L"\\\\?\\UNC\\")) return L"\\\\" + std::wstring(raw.substr(8));
+    if (raw.starts_with(L"\\\\?\\")) return std::wstring(raw.substr(4));
+    return std::wstring(raw);
+}
+#else
+UniqueFd open_readonly_no_symlinks(const std::filesystem::path& path) {
+    if (path.empty()) return {};
+#if defined(__linux__) && defined(SYS_openat2) && __has_include(<linux/openat2.h>)
+    for (;;) {
+        const int direct = posix::openat2_no_symlinks(
+            path.c_str(), static_cast<std::uint64_t>(O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+        if (direct >= 0) return UniqueFd(direct);
+        if (errno == EINTR) continue;
+        if (errno != ENOSYS) return {};
+        break;
+    }
+#endif
+    const bool is_abs = path.is_absolute();
+    std::vector<std::string> parts;
+    for (const auto& comp : path) {
+        if (comp.empty() || comp == "/" || comp == ".") continue;
+        if (comp == "..") return {};
+        parts.push_back(comp.string());
+    }
+    if (parts.empty()) return {};
+    UniqueFd dir(posix::open_readonly(is_abs ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (!dir) return {};
+    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
+        UniqueFd next(posix::openat_fd(dir.get(), parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (!next) return {};
+        dir = std::move(next);
+    }
+    return UniqueFd(posix::openat_fd(dir.get(), parts.back().c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
+}
+#endif
 
 // Size and contents come from the same open file, avoiding a path-stat race
 // during rotation. O_NONBLOCK also prevents an accidentally selected FIFO from
@@ -34,9 +75,42 @@ FileTail read_tail(const std::filesystem::path& path, std::size_t limit = overla
     if (!file) throw std::runtime_error("overlay file cannot be opened");
     BY_HANDLE_FILE_INFORMATION info{};
     if (GetFileType(file.get()) != FILE_TYPE_DISK || !GetFileInformationByHandle(file.get(), &info) ||
-        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-        (!follow_symlinks && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))) {
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
         throw std::runtime_error("overlay source must be a regular file");
+    }
+    if (!follow_symlinks) {
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            FILE_ATTRIBUTE_TAG_INFO tag_info{};
+            if (!GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &tag_info, sizeof(tag_info)) ||
+                IsReparseTagNameSurrogate(tag_info.ReparseTag)) {
+                throw std::runtime_error("overlay source must be a regular file");
+            }
+            // Non-surrogate reparse point (e.g., OneDrive/cloud/dedup filter); re-open normally and pin file ID.
+            win::Handle hydrated(CreateFileW(path.c_str(), GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL, nullptr));
+            BY_HANDLE_FILE_INFORMATION info2{};
+            if (!hydrated || GetFileType(hydrated.get()) != FILE_TYPE_DISK ||
+                !GetFileInformationByHandle(hydrated.get(), &info2) ||
+                (info2.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                info2.dwVolumeSerialNumber != info.dwVolumeSerialNumber ||
+                info2.nFileIndexHigh != info.nFileIndexHigh ||
+                info2.nFileIndexLow != info.nFileIndexLow) {
+                throw std::runtime_error("overlay source must be a regular file");
+            }
+            file = std::move(hydrated);
+        }
+        const DWORD needed = GetFinalPathNameByHandleW(file.get(), nullptr, 0, FILE_NAME_NORMALIZED);
+        if (needed == 0) throw std::runtime_error("overlay file cannot be opened");
+        std::wstring final_buf(needed, L'\0');
+        const DWORD copied = GetFinalPathNameByHandleW(file.get(), final_buf.data(), needed, FILE_NAME_NORMALIZED);
+        if (copied == 0 || copied >= needed) throw std::runtime_error("overlay file cannot be opened");
+        final_buf.resize(copied);
+        const std::wstring actual_norm = strip_win_device_prefix(final_buf);
+        const std::wstring expected_norm = strip_win_device_prefix(std::filesystem::absolute(path).lexically_normal().wstring());
+        if (_wcsicmp(actual_norm.c_str(), expected_norm.c_str()) != 0) {
+            throw std::runtime_error("overlay file cannot be opened");
+        }
     }
     LARGE_INTEGER length{};
     if (!GetFileSizeEx(file.get(), &length) || length.QuadPart < 0) {
@@ -44,8 +118,9 @@ FileTail read_tail(const std::filesystem::path& path, std::size_t limit = overla
     }
     const auto size = static_cast<std::uintmax_t>(length.QuadPart);
 #else
-    const int flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC | (follow_symlinks ? 0 : O_NOFOLLOW);
-    const UniqueFd file(posix::open_readonly(path.c_str(), flags));
+    const UniqueFd file = follow_symlinks
+        ? UniqueFd(posix::open_readonly(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC))
+        : open_readonly_no_symlinks(path);
     if (!file) throw std::runtime_error("overlay file cannot be opened");
     struct stat info{};
     if (::fstat(file.get(), &info)) throw std::runtime_error("overlay file size unavailable");
@@ -72,7 +147,8 @@ FileTail read_tail(const std::filesystem::path& path, std::size_t limit = overla
             const auto remaining = std::span(ptr, cap).subspan(used);
 #ifdef _WIN32
             DWORD count = 0;
-            if (!ReadFile(file.get(), remaining.data(), static_cast<DWORD>(remaining.size()), &count, nullptr)) {
+            const auto chunk_bytes = static_cast<DWORD>(std::min<std::size_t>(remaining.size(), 64UZ * 1024UZ * 1024UZ));
+            if (!ReadFile(file.get(), remaining.data(), chunk_bytes, &count, nullptr)) {
                 read_failed = true;
                 return 0UZ;
             }
