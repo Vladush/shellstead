@@ -409,6 +409,48 @@ void spawn_validation_and_failed_queue_reset() {
     try { std::ignore = key_session.key_input({{"key", "A"}, {"codepoint", -1}}); }
     catch (const std::exception&) { bad_cp = true; }
     require(bad_cp, "negative codepoint must be rejected");
+    for (const auto& bad_key : {
+             shellstead::Json{{"action", 4294967297LL}},
+             shellstead::Json{{"action", shellstead::Json::parse("9223372036854775808")}},
+             shellstead::Json{{"mods", 4294967296LL}},
+             shellstead::Json{{"codepoint", shellstead::Json::parse("18446744073709551615")}}}) {
+        bool rejected = false;
+        try { std::ignore = key_session.key_input(bad_key); } catch (const std::exception&) { rejected = true; }
+        require(rejected, "64-bit integer narrowing in key_input must be rejected");
+    }
+
+    // Dynamic OSC 11 default color change and spawn() resize before output must refresh frame.
+    class DynamicColorMockPty final : public IPtyProcess {
+    public:
+        void spawn(const SpawnOptions&, Output out, Exit) override { out_ = std::move(out); }
+        shellstead::PtyWriteResult write(std::string_view bytes) override { return {shellstead::PtyWriteStatus::Ok, bytes.size()}; }
+        void resize(std::uint16_t, std::uint16_t) override {}
+        void cancel_io() noexcept override {}
+        void stop() noexcept override {}
+        void push(std::string_view bytes) const { if (out_) out_(bytes); }
+    private:
+        Output out_;
+    };
+    auto color_mock = std::make_unique<DynamicColorMockPty>();
+    auto* raw_color = color_mock.get();
+    PtySession frame_session(std::move(color_mock));
+    frame_session.set_theme(false);
+    const auto pre_frame = frame_session.frame(0, PtySession::FrameFormat::Runs);
+    require(pre_frame.at("rows") == 24 && pre_frame.at("lines").size() == 24, "initial frame baseline");
+    SpawnOptions resized_opts;
+    resized_opts.cols = 100;
+    resized_opts.rows = 30;
+    frame_session.spawn(resized_opts);
+    const auto post_spawn_frame = frame_session.frame(pre_frame.at("revision").get<std::uint64_t>(), PtySession::FrameFormat::Runs);
+    require(post_spawn_frame.at("cols") == 100 && post_spawn_frame.at("rows") == 30 && post_spawn_frame.at("lines").size() == 30,
+            "spawn resize must bump revision and refresh all rows");
+    require(frame_session.write_input(""), "empty write_input should be a no-op returning true");
+    const auto base_rev = post_spawn_frame.at("revision").get<std::uint64_t>();
+    raw_color->push("\x1b]11;#002244\x07");
+    const auto osc_frame = frame_session.frame(base_rev, PtySession::FrameFormat::Runs);
+    require(osc_frame.at("defaultBg") == 0x002244U && osc_frame.at("lines").size() == 30,
+            "OSC 11 default background change must invalidate and resend rows");
+    frame_session.stop();
 }
 }
 

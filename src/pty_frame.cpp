@@ -119,18 +119,23 @@ Json PtySession::frame(std::uint64_t since, FrameFormat format) {
         checked(ghostty_render_state_update(render_.get(), vt_.get()));
         GhosttyRenderStateDirty dirty{};
         checked(ghostty_render_state_get(render_.get(), GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty));
-        const bool full = render_rows_.size() != rows_ || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL;
-        render_rows_.resize(rows_);
-        row_revisions_.resize(rows_);
         GhosttyRenderStateColors colors{};
         colors.size = sizeof(colors);
         checked(ghostty_render_state_get(render_.get(), GHOSTTY_RENDER_STATE_DATA_COLORS, &colors));
         const auto new_fg = rgb(colors.foreground);
         const auto new_bg = rgb(colors.background);
-        if (new_fg != default_fg_ || new_bg != default_bg_) {
+        const bool colors_changed = new_fg != default_fg_ || new_bg != default_bg_;
+        const bool full = render_rows_.size() != rows_ || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL || colors_changed;
+        render_rows_.resize(rows_);
+        row_revisions_.resize(rows_);
+        if (colors_changed) {
             default_fg_ = new_fg;
             default_bg_ = new_bg;
-            for (auto& row : render_rows_) row.runs_valid = false;
+            resized_ = revision_;
+            for (auto& row : render_rows_) {
+                row.legacy_valid = false;
+                row.runs_valid = false;
+            }
         }
         GhosttyRenderStateCursor cursor{};
         cursor.size = sizeof(cursor);
