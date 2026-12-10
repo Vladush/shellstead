@@ -112,6 +112,22 @@ def run(opts):
             assert [m['id'] for m in popped2['messages']]==[message3['id']] and popped2['acknowledged']==1
             empty_ack=call('msg.read',{'paneID':right,'ack':True},sid)
             assert empty_ack['messages']==[] and empty_ack['acknowledged']==0
+            # Blocking msg.wait + replyTo correlation + immediate hit + timeout.
+            correlated_id = message['id']
+            wait_msg = host.connect('msg.wait',{'paneID':right,'replyTo':correlated_id,'ack':True,'timeoutMs':3000},sid)
+            noise = call('msg.send',{'text':'unrelated','paneID':right,'fromSession':sid,'fromPane':pane_id},sid)
+            corr = call('msg.send',{'text':'correlated-reply','paneID':right,'fromSession':sid,'fromPane':pane_id,'replyTo':correlated_id},sid)
+            wres = complete(wait_msg); covered.add('msg.wait')
+            assert [m['id'] for m in wres['messages']]==[corr['id']] and wres['acknowledged']==1 and not wres['timedOut']
+            leftover = call('msg.read',{'paneID':right,'ack':True},sid)
+            assert [m['id'] for m in leftover['messages']]==[noise['id']]
+            timed = call('msg.wait',{'paneID':right,'timeoutMs':25},sid)
+            assert timed['timedOut'] is True and timed['messages']==[]
+            compact_tree = call('tree',{'compact':True})['tree']
+            assert 'windows' not in compact_tree and compact_tree['workspaces'][0]['sessions'][0]['panes']
+            first_txt = call('session.text',{'lines':20},sid)
+            delta_txt = call('session.text',{'lines':20,'afterRevision':first_txt['revision']},sid)
+            assert delta_txt['unchanged'] is True and delta_txt['text']=='' and delta_txt['revision']==first_txt['revision']
             ws=call('workspace.new',{'name':'work'})['id']
             call('workspace.rename',{'name':'renamed-space'},ws)
             call('workspace.select',{},ws)

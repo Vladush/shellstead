@@ -382,449 +382,590 @@ Mutates state: false.
     "window": {
       "type": "string",
       "description": "Target window ID or 'active'"
+    },
+    "compact": {
+      "type": "boolean",
+      "default": false,
+      "description": "Return minimal window, workspace, session, and pane IDs without UI metadata or duplicated windows"
     }
   },
   "result": {
     "type": "object",
     "properties": {
       "tree": {
-        "type": "object",
-        "properties": {
-          "window": {
-            "type": "string"
-          },
-          "workspaces": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                },
-                "active": {
-                  "type": "boolean"
-                },
-                "sessions": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string"
-                      },
-                      "name": {
-                        "type": "string"
-                      },
-                      "cwd": {
-                        "type": "string"
-                      },
-                      "status": {
-                        "type": "string"
-                      },
-                      "surfaces": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "paneID": {
-                              "type": "string"
-                            },
-                            "role": {
-                              "type": "string"
-                            },
-                            "kind": {
-                              "type": "string"
-                            },
-                            "status": {
-                              "type": "string"
-                            },
-                            "visible": {
-                              "type": "boolean"
-                            },
-                            "active": {
-                              "type": "boolean"
-                            },
-                            "exited": {
-                              "type": "boolean"
-                            },
-                            "exitCode": {
-                              "type": "integer"
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "paneID",
-                            "role",
-                            "kind",
-                            "status",
-                            "visible",
-                            "active",
-                            "exited",
-                            "exitCode"
-                          ]
-                        }
-                      },
-                      "hud": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "window": {
+                "type": "string"
+              },
+              "workspaces": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "sessions": {
+                      "type": "array",
+                      "items": {
                         "type": "object",
                         "properties": {
-                          "open": {
-                            "type": "boolean"
-                          },
-                          "text": {
+                          "id": {
                             "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "cwd": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "surfaces": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "paneID": {
+                                  "type": "string"
+                                },
+                                "role": {
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string"
+                                },
+                                "visible": {
+                                  "type": "boolean"
+                                },
+                                "active": {
+                                  "type": "boolean"
+                                },
+                                "exited": {
+                                  "type": "boolean"
+                                },
+                                "exitCode": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "paneID",
+                                "role",
+                                "kind",
+                                "status",
+                                "visible",
+                                "active",
+                                "exited",
+                                "exitCode"
+                              ]
+                            }
+                          },
+                          "hud": {
+                            "type": "object",
+                            "properties": {
+                              "open": {
+                                "type": "boolean"
+                              },
+                              "text": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "open",
+                              "text"
+                            ]
+                          },
+                          "companions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "cwd": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string"
+                                },
+                                "surfaces": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string"
+                                      },
+                                      "paneID": {
+                                        "type": "string"
+                                      },
+                                      "role": {
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "type": "string"
+                                      },
+                                      "status": {
+                                        "type": "string"
+                                      },
+                                      "visible": {
+                                        "type": "boolean"
+                                      },
+                                      "active": {
+                                        "type": "boolean"
+                                      },
+                                      "exited": {
+                                        "type": "boolean"
+                                      },
+                                      "exitCode": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "paneID",
+                                      "role",
+                                      "kind",
+                                      "status",
+                                      "visible",
+                                      "active",
+                                      "exited",
+                                      "exitCode"
+                                    ]
+                                  }
+                                },
+                                "hud": {
+                                  "type": "object",
+                                  "properties": {
+                                    "open": {
+                                      "type": "boolean"
+                                    },
+                                    "text": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "open",
+                                    "text"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name",
+                                "cwd",
+                                "status",
+                                "surfaces",
+                                "hud"
+                              ]
+                            }
                           }
                         },
                         "required": [
-                          "open",
-                          "text"
+                          "id",
+                          "name",
+                          "cwd",
+                          "status",
+                          "surfaces",
+                          "hud",
+                          "companions"
                         ]
-                      },
-                      "companions": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "name": {
-                              "type": "string"
-                            },
-                            "cwd": {
-                              "type": "string"
-                            },
-                            "status": {
-                              "type": "string"
-                            },
-                            "surfaces": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "id": {
-                                    "type": "string"
-                                  },
-                                  "paneID": {
-                                    "type": "string"
-                                  },
-                                  "role": {
-                                    "type": "string"
-                                  },
-                                  "kind": {
-                                    "type": "string"
-                                  },
-                                  "status": {
-                                    "type": "string"
-                                  },
-                                  "visible": {
-                                    "type": "boolean"
-                                  },
-                                  "active": {
-                                    "type": "boolean"
-                                  },
-                                  "exited": {
-                                    "type": "boolean"
-                                  },
-                                  "exitCode": {
-                                    "type": "integer"
-                                  }
-                                },
-                                "required": [
-                                  "id",
-                                  "paneID",
-                                  "role",
-                                  "kind",
-                                  "status",
-                                  "visible",
-                                  "active",
-                                  "exited",
-                                  "exitCode"
-                                ]
-                              }
-                            },
-                            "hud": {
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "active",
+                    "sessions"
+                  ]
+                }
+              },
+              "windows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "workspaces": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "active": {
+                            "type": "boolean"
+                          },
+                          "sessions": {
+                            "type": "array",
+                            "items": {
                               "type": "object",
                               "properties": {
-                                "open": {
-                                  "type": "boolean"
+                                "id": {
+                                  "type": "string"
                                 },
-                                "text": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "cwd": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string"
+                                },
+                                "surfaces": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string"
+                                      },
+                                      "paneID": {
+                                        "type": "string"
+                                      },
+                                      "role": {
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "type": "string"
+                                      },
+                                      "status": {
+                                        "type": "string"
+                                      },
+                                      "visible": {
+                                        "type": "boolean"
+                                      },
+                                      "active": {
+                                        "type": "boolean"
+                                      },
+                                      "exited": {
+                                        "type": "boolean"
+                                      },
+                                      "exitCode": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "paneID",
+                                      "role",
+                                      "kind",
+                                      "status",
+                                      "visible",
+                                      "active",
+                                      "exited",
+                                      "exitCode"
+                                    ]
+                                  }
+                                },
+                                "hud": {
+                                  "type": "object",
+                                  "properties": {
+                                    "open": {
+                                      "type": "boolean"
+                                    },
+                                    "text": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "open",
+                                    "text"
+                                  ]
+                                },
+                                "companions": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string"
+                                      },
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "cwd": {
+                                        "type": "string"
+                                      },
+                                      "status": {
+                                        "type": "string"
+                                      },
+                                      "surfaces": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "id": {
+                                              "type": "string"
+                                            },
+                                            "paneID": {
+                                              "type": "string"
+                                            },
+                                            "role": {
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "type": "string"
+                                            },
+                                            "status": {
+                                              "type": "string"
+                                            },
+                                            "visible": {
+                                              "type": "boolean"
+                                            },
+                                            "active": {
+                                              "type": "boolean"
+                                            },
+                                            "exited": {
+                                              "type": "boolean"
+                                            },
+                                            "exitCode": {
+                                              "type": "integer"
+                                            }
+                                          },
+                                          "required": [
+                                            "id",
+                                            "paneID",
+                                            "role",
+                                            "kind",
+                                            "status",
+                                            "visible",
+                                            "active",
+                                            "exited",
+                                            "exitCode"
+                                          ]
+                                        }
+                                      },
+                                      "hud": {
+                                        "type": "object",
+                                        "properties": {
+                                          "open": {
+                                            "type": "boolean"
+                                          },
+                                          "text": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "open",
+                                          "text"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "name",
+                                      "cwd",
+                                      "status",
+                                      "surfaces",
+                                      "hud"
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name",
+                                "cwd",
+                                "status",
+                                "surfaces",
+                                "hud",
+                                "companions"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "active",
+                          "sessions"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "active",
+                    "workspaces"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "window",
+              "workspaces",
+              "windows"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "window": {
+                "type": "string"
+              },
+              "workspaces": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "sessions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "active": {
+                            "type": "boolean"
+                          },
+                          "parentID": {
+                            "type": "string"
+                          },
+                          "panes": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "role": {
                                   "type": "string"
                                 }
                               },
                               "required": [
-                                "open",
-                                "text"
+                                "id",
+                                "role"
                               ]
                             }
                           },
-                          "required": [
-                            "id",
-                            "name",
-                            "cwd",
-                            "status",
-                            "surfaces",
-                            "hud"
-                          ]
-                        }
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "name",
-                      "cwd",
-                      "status",
-                      "surfaces",
-                      "hud",
-                      "companions"
-                    ]
-                  }
-                }
-              },
-              "required": [
-                "id",
-                "name",
-                "active",
-                "sessions"
-              ]
-            }
-          },
-          "windows": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                },
-                "active": {
-                  "type": "boolean"
-                },
-                "workspaces": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string"
-                      },
-                      "name": {
-                        "type": "string"
-                      },
-                      "active": {
-                        "type": "boolean"
-                      },
-                      "sessions": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "name": {
-                              "type": "string"
-                            },
-                            "cwd": {
-                              "type": "string"
-                            },
-                            "status": {
-                              "type": "string"
-                            },
-                            "surfaces": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "id": {
-                                    "type": "string"
-                                  },
-                                  "paneID": {
-                                    "type": "string"
-                                  },
-                                  "role": {
-                                    "type": "string"
-                                  },
-                                  "kind": {
-                                    "type": "string"
-                                  },
-                                  "status": {
-                                    "type": "string"
-                                  },
-                                  "visible": {
-                                    "type": "boolean"
-                                  },
-                                  "active": {
-                                    "type": "boolean"
-                                  },
-                                  "exited": {
-                                    "type": "boolean"
-                                  },
-                                  "exitCode": {
-                                    "type": "integer"
-                                  }
-                                },
-                                "required": [
-                                  "id",
-                                  "paneID",
-                                  "role",
-                                  "kind",
-                                  "status",
-                                  "visible",
-                                  "active",
-                                  "exited",
-                                  "exitCode"
-                                ]
-                              }
-                            },
-                            "hud": {
+                          "companions": {
+                            "type": "array",
+                            "items": {
                               "type": "object",
                               "properties": {
-                                "open": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string"
+                                },
+                                "active": {
                                   "type": "boolean"
                                 },
-                                "text": {
+                                "parentID": {
                                   "type": "string"
-                                }
-                              },
-                              "required": [
-                                "open",
-                                "text"
-                              ]
-                            },
-                            "companions": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "id": {
-                                    "type": "string"
-                                  },
-                                  "name": {
-                                    "type": "string"
-                                  },
-                                  "cwd": {
-                                    "type": "string"
-                                  },
-                                  "status": {
-                                    "type": "string"
-                                  },
-                                  "surfaces": {
-                                    "type": "array",
-                                    "items": {
-                                      "type": "object",
-                                      "properties": {
-                                        "id": {
-                                          "type": "string"
-                                        },
-                                        "paneID": {
-                                          "type": "string"
-                                        },
-                                        "role": {
-                                          "type": "string"
-                                        },
-                                        "kind": {
-                                          "type": "string"
-                                        },
-                                        "status": {
-                                          "type": "string"
-                                        },
-                                        "visible": {
-                                          "type": "boolean"
-                                        },
-                                        "active": {
-                                          "type": "boolean"
-                                        },
-                                        "exited": {
-                                          "type": "boolean"
-                                        },
-                                        "exitCode": {
-                                          "type": "integer"
-                                        }
-                                      },
-                                      "required": [
-                                        "id",
-                                        "paneID",
-                                        "role",
-                                        "kind",
-                                        "status",
-                                        "visible",
-                                        "active",
-                                        "exited",
-                                        "exitCode"
-                                      ]
-                                    }
-                                  },
-                                  "hud": {
+                                },
+                                "panes": {
+                                  "type": "array",
+                                  "items": {
                                     "type": "object",
                                     "properties": {
-                                      "open": {
-                                        "type": "boolean"
+                                      "id": {
+                                        "type": "string"
                                       },
-                                      "text": {
+                                      "role": {
                                         "type": "string"
                                       }
                                     },
                                     "required": [
-                                      "open",
-                                      "text"
+                                      "id",
+                                      "role"
                                     ]
                                   }
-                                },
-                                "required": [
-                                  "id",
-                                  "name",
-                                  "cwd",
-                                  "status",
-                                  "surfaces",
-                                  "hud"
-                                ]
-                              }
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name",
+                                "status",
+                                "active",
+                                "panes"
+                              ]
                             }
-                          },
-                          "required": [
-                            "id",
-                            "name",
-                            "cwd",
-                            "status",
-                            "surfaces",
-                            "hud",
-                            "companions"
-                          ]
-                        }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "status",
+                          "active",
+                          "panes"
+                        ]
                       }
-                    },
-                    "required": [
-                      "id",
-                      "name",
-                      "active",
-                      "sessions"
-                    ]
-                  }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "active",
+                    "sessions"
+                  ]
                 }
-              },
-              "required": [
-                "id",
-                "name",
-                "active",
-                "workspaces"
-              ]
-            }
+              }
+            },
+            "required": [
+              "window",
+              "workspaces"
+            ]
           }
-        },
-        "required": [
-          "window",
-          "workspaces",
-          "windows"
         ]
       }
     },
@@ -2127,6 +2268,11 @@ Mutates state: false.
       "description": "Retrieve the last N lines",
       "maximum": 2147483647
     },
+    "afterRevision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Return unchanged:true with empty text when pane terminal revision matches"
+    },
     "window": {
       "type": "string",
       "description": "Target window ID or 'active'"
@@ -2146,6 +2292,12 @@ Mutates state: false.
       },
       "paneID": {
         "type": "string"
+      },
+      "revision": {
+        "type": "integer"
+      },
+      "unchanged": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -3662,6 +3814,12 @@ Mutates state: true.
     "fromPane": {
       "type": "string",
       "maxLength": 256
+    },
+    "replyTo": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Optional message ID this message replies to"
     }
   },
   "result": {
@@ -3683,6 +3841,9 @@ Mutates state: true.
         "type": "string"
       },
       "fromPane": {
+        "type": "string"
+      },
+      "replyTo": {
         "type": "string"
       }
     },
@@ -3777,6 +3938,9 @@ Mutates state: false.
             },
             "fromPane": {
               "type": "string"
+            },
+            "replyTo": {
+              "type": "string"
             }
           },
           "required": [
@@ -3792,6 +3956,123 @@ Mutates state: false.
     },
     "required": [
       "paneID",
+      "messages"
+    ]
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "domain": "ok=false with an explicit operation failure"
+  },
+  "exclusive": [
+    [
+      "pane",
+      "paneID"
+    ]
+  ]
+}
+```
+
+## `msg.wait`
+
+Wait until a matching message is available in a pane inbox
+
+Target: session (required).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "pane": {
+      "type": "string",
+      "enum": [
+        "left",
+        "right",
+        "scratch"
+      ]
+    },
+    "paneID": {
+      "type": "string",
+      "minLength": 1
+    },
+    "window": {
+      "type": "string"
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "ack": {
+      "type": "boolean"
+    },
+    "replyTo": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Filter for messages replying to a specific message ID"
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400000
+    }
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "paneID": {
+        "type": "string"
+      },
+      "acknowledged": {
+        "type": "integer"
+      },
+      "timedOut": {
+        "type": "boolean"
+      },
+      "messages": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            },
+            "paneID": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "fromSession": {
+              "type": "string"
+            },
+            "fromPane": {
+              "type": "string"
+            },
+            "replyTo": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "session",
+            "paneID",
+            "text",
+            "fromSession",
+            "fromPane"
+          ]
+        }
+      }
+    },
+    "required": [
+      "paneID",
+      "acknowledged",
+      "timedOut",
       "messages"
     ]
   },
