@@ -83,6 +83,7 @@ public:
     [[nodiscard]] bool key_input(const Json&);
     [[nodiscard]] bool paste_input(std::string_view);
     [[nodiscard]] std::string dump_text(bool all = false) const;
+    [[nodiscard]] std::uint64_t revision() const noexcept;
     [[nodiscard]] Json frame(std::uint64_t since = 0, FrameFormat format = FrameFormat::Cells);
     void scroll(int rows);
     void set_theme(bool light);

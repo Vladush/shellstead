@@ -105,7 +105,8 @@ std::optional<int> generated_command_cli(int argc, char** argv) {
         if (socket.empty()) socket = shellstead::default_socket();
         if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
         if (!token_file.empty()) request["token"] = shellstead::read_token(token_file);
-        const bool blocking = arguments.value("block", false) || command == "session.wait" || command == "shellstead.wait";
+        const bool blocking = arguments.value("block", false) || command == "session.wait" ||
+            command == "shellstead.wait" || command == "msg.wait";
         const auto response = shellstead::parse_json_bounded(shellstead::rpc(socket, request, blocking ? 0 : 5));
         std::cout << response.dump(json ? -1 : 2) << '\n';
         return response.value("ok", false) ? 0 : 1;
@@ -120,7 +121,7 @@ std::optional<int> registry_cli(int argc, char** argv) {
     if (argc < 2) return {};
     const auto initial_args = std::span<char*>(argv, static_cast<std::size_t>(argc));
     const std::string_view domain = initial_args[1];
-    if (domain != "rpc" && domain != "version" && domain != "agent" && domain != "commands") {
+    if (domain != "rpc" && domain != "version" && domain != "agent" && domain != "commands" && domain != "batch") {
         return generated_command_cli(argc, argv);
     }
     CLI::App app{"Shellstead registry control and agent integration"};
@@ -142,6 +143,8 @@ std::optional<int> registry_cli(int argc, char** argv) {
     version->callback([&] { command = "version"; });
     auto* commands = app.add_subcommand("commands", "List generated command help and schemas");
     commands->add_flag("--json", json);
+    auto* batch = app.add_subcommand("batch", "Execute newline-delimited JSON RPC requests from stdin");
+    options(batch);
 #ifdef _WIN32
     std::string agent = "all", root, python = "python", cli;
 #else
@@ -252,6 +255,39 @@ std::optional<int> registry_cli(int argc, char** argv) {
             throw std::runtime_error("could not execute Python installer");
 #endif
         }
+        if (batch->parsed()) {
+            if (socket.empty()) socket = shellstead::default_socket();
+            if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+            const std::string token = token_file.empty() ? std::string{} : shellstead::read_token(token_file);
+            std::string line;
+            while (std::getline(std::cin, line)) {
+                if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+                try {
+                    if (line.size() > shellstead::request_limit) throw std::runtime_error("request too large");
+                    auto req = shellstead::parse_json_bounded(line);
+                    const auto valid = shellstead::validate_request(req);
+                    if (!valid) {
+                        auto err = shellstead::failure(valid.error().message);
+                        err["code"] = valid.error().code;
+                        std::cout << err.dump() << '\n' << std::flush;
+                        continue;
+                    }
+                    if (!token.empty()) req["token"] = token;
+                    const auto& req_cmd = *valid;
+                    const auto& req_args = shellstead::detail::object_or_empty(req, "args");
+                    const bool req_blocking = req_args.value("block", false) || req_cmd == "session.wait" ||
+                        req_cmd == "shellstead.wait" || req_cmd == "msg.wait";
+                    const bool req_fenced = req_cmd == "session.close" || req_cmd == "session.close.batch" ||
+                        req_cmd == "workspace.close" || req_cmd == "window.close" || req_cmd == "restore.capture";
+                    const auto resp = shellstead::parse_json_bounded(
+                        shellstead::rpc(socket, req, req_blocking ? 0 : (req_fenced ? 15 : 5)));
+                    std::cout << resp.dump() << '\n' << std::flush;
+                } catch (const std::exception& error) {
+                    std::cout << shellstead::failure(error.what()).dump() << '\n' << std::flush;
+                }
+            }
+            return 0;
+        }
         shellstead::Json request = {{"cmd", command}, {"args", shellstead::parse_json_bounded(data)}};
         if (!target.empty()) request["target"] = target;
         const auto validation = shellstead::validate_request(request);
@@ -259,7 +295,8 @@ std::optional<int> registry_cli(int argc, char** argv) {
         if (socket.empty()) socket = shellstead::default_socket();
         if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
         if (!token_file.empty()) request["token"] = shellstead::read_token(token_file);
-        const bool blocking = request.at("args").value("block", false) || command == "session.wait" || command == "shellstead.wait";
+        const bool blocking = request.at("args").value("block", false) || command == "session.wait" ||
+            command == "shellstead.wait" || command == "msg.wait";
         const bool fenced = command == "session.close" || command == "session.close.batch" ||
             command == "workspace.close" || command == "window.close" || command == "restore.capture";
         const auto response = shellstead::parse_json_bounded(shellstead::rpc(socket, request, blocking ? 0 : (fenced ? 15 : 5)));

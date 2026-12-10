@@ -113,6 +113,11 @@ bool PtySession::write_input(std::string_view bytes) {
     return true;
 }
 
+std::uint64_t PtySession::revision() const noexcept {
+    std::scoped_lock lock(vt_mutex_);
+    return revision_;
+}
+
 std::string PtySession::dump_text(bool all) const {
     std::scoped_lock lock(vt_mutex_);
     GhosttySelection selection{};

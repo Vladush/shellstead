@@ -132,6 +132,13 @@ int main(int argc, char** argv) {
             }
             if (cmd == "tree") {
                 std::scoped_lock lock(state_mutex);
+                if (args.value("compact", false)) {
+                    Json node = {{"id", sid}, {"name", name}, {"status", status}, {"active", true},
+                        {"panes", Json::array({{{"id", pane}, {"role", "left"}}})}};
+                    return shellstead::success({{"tree", {{"window", wid},
+                        {"workspaces", Json::array({{{"id", workspace}, {"name", "default"},
+                            {"active", true}, {"sessions", Json::array({std::move(node)})}}})}}}});
+                }
                 Json node = {{"id", sid}, {"name", name}, {"cwd", cwd}, {"active", true}, {"split", false},
                     {"overlay", false}, {"scratch", false}, {"flagged", false}, {"status", status},
                     {"surfaces", Json::array({{{"id", sid + ":left"}, {"kind", "primary"}, {"active", true}, {"visible", true}, {"paneID", pane}}})}};
@@ -173,6 +180,11 @@ int main(int argc, char** argv) {
                 if (args.contains("lines") && (lines <= 0 || lines > std::numeric_limits<int>::max())) {
                     return shellstead::failure("--lines must be greater than 0");
                 }
+                const auto rev = session.revision();
+                if (args.contains("afterRevision") && args.at("afterRevision").get<std::uint64_t>() == rev) {
+                    return shellstead::success({{"id", sid}, {"pane", "left"}, {"paneID", pane},
+                        {"revision", rev}, {"unchanged", true}, {"text", ""}});
+                }
                 auto text = session.dump_text(all || lines > 0);
                 if (lines > 0) {
                     if (!text.empty() && text.back() == '\n') text.pop_back();
@@ -187,7 +199,8 @@ int main(int argc, char** argv) {
                     }
                     if (cut) text.erase(0, cut);
                 }
-                return shellstead::success({{"id", sid}, {"pane", "left"}, {"text", std::move(text)}});
+                return shellstead::success({{"id", sid}, {"pane", "left"}, {"paneID", pane},
+                    {"revision", rev}, {"unchanged", false}, {"text", std::move(text)}});
             }
             if (cmd == "session.status") {
                 const auto& value = args.at("status").get_ref<const std::string&>();
