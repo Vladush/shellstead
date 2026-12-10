@@ -54,8 +54,23 @@ async def sdk(opts,host):
             response=await client.call_tool('shellstead_message',{'operation':'msg.read','target':sid,'pane':'right','ack':True})
             assert not response.is_error and [m['id'] for m in response.structured_content['result']['messages']]==[sent_id]
             assert response.structured_content['result']['acknowledged']==1
+            if version=='2026-07-28':
+                assert response.content and response.content[0].text.startswith('ok: 1 message')
             response=await client.call_tool('shellstead_message',{'operation':'msg.read','target':sid,'pane':'right','ack':True})
             assert not response.is_error and response.structured_content['result']['messages']==[] and response.structured_content['result']['acknowledged']==0
+            ctree=await client.call_tool('shellstead_inspect',{'operation':'tree','compact':True})
+            assert not ctree.is_error and 'windows' not in ctree.structured_content['result']['tree']
+            tx1=await client.call_tool('shellstead_inspect',{'operation':'session.text','target':sid,'lines':20})
+            tx2=await client.call_tool('shellstead_inspect',{'operation':'session.text','target':sid,'lines':20,'afterRevision':tx1.structured_content['result']['revision']})
+            assert tx2.structured_content['result']['unchanged'] is True
+            # Verify --profile compact schema catalog as well once inside 2026-07-28 mode.
+            if version=='2026-07-28':
+                cparams=StdioServerParameters(command=opts.cli,args=['mcp','--profile','compact','--compact-replies','--socket',host.endpoint,'--token-file',str(host.token_path)])
+                async with Client(cparams,mode='auto') as cclient:
+                    ctools=await cclient.list_tools()
+                    assert len(ctools.tools)==5
+                    for t in ctools.tools: Draft202012Validator.check_schema(t.input_schema)
+                    assert len(json.dumps([t.model_dump(by_alias=True,exclude_none=True) for t in ctools.tools])) < 10000
             response=await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'status':'completed'})
             assert not response.is_error
             response=await client.call_tool('raw_rpc',{'cmd':'session.close','target':sid})
@@ -102,6 +117,16 @@ def run(opts):
             assert request('ping',id=101)['id']==101
             send({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':100}})
             assert request('ping',id=102)['id']==102
+            # Blocking msg.wait + replyTo wakeup over MCP.
+            send({'jsonrpc':'2.0','id':104,'method':'tools/call','params':{'_meta':META,'name':'shellstead_message','arguments':{'operation':'msg.wait','target':sid,'pane':'left','replyTo':'corr-1','ack':True,'timeoutMs':5000}}})
+            assert request('ping',id=105)['id']==105
+            send({'jsonrpc':'2.0','id':106,'method':'tools/call','params':{'_meta':META,'name':'shellstead_message','arguments':{'operation':'msg.send','target':sid,'pane':'left','fromSession':sid,'fromPane':'left','text':'wake','replyTo':'corr-1'}}})
+            replies={}
+            for _ in range(2):
+                msg=response()
+                replies[msg['id']]=msg
+            assert not replies[106]['result']['isError']
+            assert replies[104]['result']['structuredContent']['result']['messages'][0]['replyTo']=='corr-1'
             # EOF cancels a blocked RPC, and therefore its owned overlay, promptly.
             sleep_cmd=f'"{sys.executable}" -c "import time; time.sleep(30)"' if os.name=='nt' else 'sleep 30'
             send({'jsonrpc':'2.0','id':103,'method':'tools/call','params':{'_meta':META,'name':'shellstead_overlay','arguments':{'operation':'session.overlay.open','target':sid,'block':True,'command':sleep_cmd}}})
