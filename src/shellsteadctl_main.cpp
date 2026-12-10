@@ -166,13 +166,18 @@ int main(int argc, char** argv) {
     events_read->add_option("--kind", kinds);
     events_read->add_option("--limit", limit)->check(CLI::Range(1, 1000));
     events_read->callback([&] { command = "events.read"; one_read = true; });
+    std::string mcp_profile = shellstead::environment_value("SHELLSTEAD_MCP_PROFILE");
+    if (mcp_profile.empty()) mcp_profile = "full";
+    bool mcp_compact_replies = shellstead::environment_value("SHELLSTEAD_MCP_COMPACT_REPLIES") == "1";
     auto* mcp = app.add_subcommand("mcp", "Run Model Context Protocol stdio server");
     options.add(mcp);
+    mcp->add_option("--profile", mcp_profile, "Tool catalog profile (full or compact)")->check(CLI::IsMember({"full", "compact"}));
+    mcp->add_flag("--compact-replies", mcp_compact_replies, "Avoid duplicating structuredContent JSON in content.text");
     mcp->callback([&] { command = "mcp"; });
     CLI11_PARSE(app, argc, argv);
     try {
         if (command == "mcp") {
-            const shellstead::McpOptions mcp_opts{options.socket, options.token_file};
+            const shellstead::McpOptions mcp_opts{options.socket, options.token_file, mcp_profile, mcp_compact_replies};
             return shellstead::run_mcp_server(mcp_opts);
         }
         auto args = options.args();
