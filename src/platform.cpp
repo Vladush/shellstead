@@ -188,6 +188,16 @@ void private_directory(std::string_view path) {
     std::vector<unsigned char> tok_buf(tok_size);
     if (!GetTokenInformation(proc_token.get(), TokenUser, tok_buf.data(), tok_size, &tok_size)) throw win::error("GetTokenInformation");
     PSID self_sid = reinterpret_cast<TOKEN_USER*>(tok_buf.data())->User.Sid; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    std::vector<unsigned char> token_owner_buf;
+    PSID token_owner_sid = nullptr;
+    DWORD owner_tok_size = 0;
+    GetTokenInformation(proc_token.get(), TokenOwner, nullptr, 0, &owner_tok_size);
+    if (owner_tok_size > 0) {
+        token_owner_buf.resize(owner_tok_size);
+        if (GetTokenInformation(proc_token.get(), TokenOwner, token_owner_buf.data(), owner_tok_size, &owner_tok_size)) {
+            token_owner_sid = reinterpret_cast<TOKEN_OWNER*>(token_owner_buf.data())->Owner; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        }
+    }
     PSID owner_sid = nullptr;
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR raw_sd = nullptr;
@@ -196,7 +206,9 @@ void private_directory(std::string_view path) {
         throw win::error("GetSecurityInfo(state directory)");
     }
     UniqueCHandle<PSECURITY_DESCRIPTOR, LocalFree> sd_guard(raw_sd);
-    if (!owner_sid || !EqualSid(owner_sid, self_sid)) {
+    const bool owner_ok = owner_sid &&
+        (EqualSid(owner_sid, self_sid) || (token_owner_sid && EqualSid(owner_sid, token_owner_sid)));
+    if (!owner_ok) {
         throw std::runtime_error("state directory must be owned by this user");
     }
     if (!dacl_is_restricted(dacl, self_sid)) {

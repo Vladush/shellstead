@@ -69,12 +69,19 @@ def main():
 
     def run(name, command):
         began = time.monotonic()
-        with (output / (name + '.log')).open('w', encoding='utf8') as log:
+        log_path = output / (name + '.log')
+        with log_path.open('w', encoding='utf8') as log:
             result = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
         report['checks'].append({'name': name, 'command': command, 'exit_code': result.returncode,
                                  'elapsed_seconds': time.monotonic() - began, 'log': name + '.log'})
         save()
         print(f'{name}: exit {result.returncode}', flush=True)
+        if result.returncode != 0:
+            lines = log_path.read_text(encoding='utf8', errors='replace').splitlines()
+            if lines:
+                print(f'--- {name} tail ---', file=sys.stderr, flush=True)
+                for line in lines[-40:]:
+                    print(line, file=sys.stderr, flush=True)
 
     save()
     run('ctest', ['ctest', '--test-dir', str(build), '-C', args.configuration,

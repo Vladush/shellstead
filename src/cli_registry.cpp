@@ -198,7 +198,8 @@ std::optional<int> registry_cli(int argc, char** argv) {
             executable = std::filesystem::absolute(executable, ec).lexically_normal();
             if (ec) throw std::runtime_error("cannot resolve shellsteadctl executable path: " + ec.message());
             std::filesystem::path script;
-            const std::array<std::filesystem::path, 4> candidates{
+            const std::array<std::filesystem::path, 5> candidates{
+                executable.parent_path().parent_path() / "Resources/share/shellstead/scripts/install_hooks.py",
                 executable.parent_path().parent_path() / "share/shellstead/scripts/install_hooks.py",
                 executable.parent_path().parent_path().parent_path().parent_path() / "share/shellstead/scripts/install_hooks.py",
                 executable.parent_path().parent_path() / "scripts/install_hooks.py",

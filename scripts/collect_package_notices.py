@@ -75,7 +75,7 @@ def collect_source_notices(source_arg, target_dir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--platform", choices=("linux", "windows"), default="linux")
+    parser.add_argument("--platform", choices=("linux", "windows", "macos"), default="linux")
     parser.add_argument("--qt-version", default="6.8.3")
     parser.add_argument("--icu-version", default="73.2")
     for name in ("ghostty", "json", "cli11", "uucode", "output"):
