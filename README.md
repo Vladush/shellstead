@@ -62,6 +62,7 @@ Runtime options:
 - `--no-webengine` / `--webengine off|auto|PATH` — control optional `shellstead-webengine` plugin loading.
 - `--graphics auto|vulkan|opengl|metal|d3d11|d3d12` — choose QRhi backend (Qt software scenegraph is unsupported).
 - `--tcp-only` — explicit authenticated `127.0.0.1` loopback TCP transport when `AF_UNIX` is unavailable.
+- Windows GUI defaults to authenticated loopback TCP because AF_UNIX peer-process checks vary by Windows build; pass `--unix-socket` to opt into AF_UNIX.
 
 ## Packages & Releases
 

@@ -83,9 +83,16 @@ int main(int argc, char** argv) {
     CLI::App cli{"shellstead native terminal"}; argv = cli.ensure_utf8(argv);
     cli.set_version_flag("--version", SHELLSTEAD_VERSION);
     std::string endpoint, token_file, window, screenshot, graphics = "auto", webengine_override;
-    bool no_start = false, tcp_only = false, no_webengine = false; int quit_after = 0;
+    bool no_start = false, tcp_only = false, unix_socket = false, no_webengine = false; int quit_after = 0;
     cli.add_option("--socket", endpoint); cli.add_option("--token-file", token_file); cli.add_option("--window", window);
-    cli.add_flag("--no-start", no_start); cli.add_flag("--tcp-only", tcp_only);
+    cli.add_flag("--no-start", no_start);
+    auto* tcp_only_flag = cli.add_flag("--tcp-only", tcp_only);
+#ifdef Q_OS_WIN
+    auto* unix_socket_flag = cli.add_flag("--unix-socket", unix_socket,
+        "Use AF_UNIX instead of the default authenticated loopback TCP transport");
+    tcp_only_flag->excludes(unix_socket_flag);
+    unix_socket_flag->excludes(tcp_only_flag);
+#endif
     auto* no_webengine_flag = cli.add_flag("--no-webengine", no_webengine, "Disable loading the optional Qt WebEngine plugin");
     cli.add_option("--webengine", webengine_override, "Override WebEngine plugin loading (auto, off, or plugin path)")
         ->excludes(no_webengine_flag);
@@ -93,6 +100,11 @@ int main(int argc, char** argv) {
     cli.add_option("--screenshot", screenshot);
     cli.add_option("--graphics", graphics)->check(CLI::IsMember({"auto", "vulkan", "opengl", "d3d11", "d3d12", "metal"}));
     CLI11_PARSE(cli, argc, argv);
+#ifdef Q_OS_WIN
+    // Windows AF_UNIX peer-credential support varies by OS build. Use the
+    // already-supported authenticated loopback transport unless explicitly opted out.
+    if (!unix_socket) tcp_only = true;
+#endif
     // CLI11 has consumed our options; Qt should not reinterpret them.
     const std::span<char*> cli_args(argv, argc > 0 ? static_cast<std::size_t>(argc) : 0U);
     std::string fallback_program = "shellstead";
@@ -141,11 +153,15 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        if (tcp_only && !endpoint.starts_with("tcp://") && no_start) {
+            throw std::runtime_error("no authenticated TCP daemon is available; omit --no-start to launch one, or use --unix-socket");
+        }
         auto available = [&] {
             try { shellstead::Json request = {{"cmd", "tree"}}; if (!token.empty()) request.emplace("token", token);
                 return shellstead::parse_json_bounded(shellstead::rpc(endpoint, request, 1)).value("ok", false); } catch (...) { return false; }
         };
-        if (!available() && !no_start && !socket_path.starts_with("tcp://")) {
+        const bool needs_tcp_endpoint = tcp_only && !endpoint.starts_with("tcp://");
+        if ((needs_tcp_endpoint || !available()) && !no_start && !socket_path.starts_with("tcp://")) {
             auto executable = QCoreApplication::applicationDirPath() + "/shellstead-muxd";
 #ifdef Q_OS_WIN
             executable += ".exe";
@@ -171,9 +187,12 @@ int main(int argc, char** argv) {
                         read_token();
                     } catch (...) {}
                 }
-                if (available()) break;
+                if (endpoint.starts_with("tcp://") && available()) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
+        }
+        if (tcp_only && !endpoint.starts_with("tcp://")) {
+            throw std::runtime_error("could not start authenticated TCP daemon; see " + socket_path + ".log");
         }
         const QString guiLayoutPath = shellstead::default_gui_layout_path(socket_path, token_file);
         Bridge bridge(endpoint, token, window, webenginePlugin.available, webenginePlugin.overlayUrl,
@@ -187,6 +206,9 @@ int main(int argc, char** argv) {
             if (id.isEmpty()) return;
             QStringList arguments{"--socket", QString::fromStdString(endpoint), "--window", id, "--no-start"};
             if (!token_file.empty()) arguments << "--token-file" << QString::fromStdString(token_file);
+#ifdef Q_OS_WIN
+            if (unix_socket) arguments << "--unix-socket";
+#endif
             if (graphics != "auto") arguments << "--graphics" << QString::fromStdString(graphics);
             if (no_webengine) arguments << "--no-webengine";
             else if (!webengine_override.empty()) arguments << "--webengine" << QString::fromStdString(webengine_override);
