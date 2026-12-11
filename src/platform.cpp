@@ -165,7 +165,7 @@ void verify_dacl_restricted(PACL dacl, PSID self_sid, const char* message) {
 void private_directory(std::string_view path) {
     if (path.empty()) throw std::runtime_error("endpoint must have an absolute parent directory");
 #ifdef _WIN32
-    win::PrivateSecurity security;
+    win::PrivateSecurity security(true);
     const auto wide = win::wide(path);
     if (!CreateDirectoryW(wide.c_str(), security.get()) && GetLastError() != ERROR_ALREADY_EXISTS) {
         throw win::error("CreateDirectory");

@@ -188,7 +188,9 @@ await new Promise(resolve=>setTimeout(resolve,500));dispose();
             installer.install(argparse.Namespace(root=sym_root, cli=opts.cli, python=sys.executable, agent='claude', dry_run=False))
             assert sym_cfg.is_symlink(), 'symlinked config was replaced instead of preserved'
             backups = list(real_cfg.parent.glob('real_claude.json.shellstead-backup-*'))
-            assert len(backups) == 1 and stat.S_IMODE(backups[0].stat().st_mode) == 0o600
+            assert len(backups) == 1
+            if os.name != 'nt':
+                assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
             # --force strips nested [mcp_servers.shellstead.*] TOML subtables.
             subtable_toml = '[mcp_servers.shellstead]\ncommand = "old"\n[mcp_servers.shellstead.env]\nFOO = "1"\n'
             cleaned = installer.managed_toml(subtable_toml, common / 'emit.py', Path(sys.executable), Path(opts.cli), install_mcp=True, force=True)

@@ -107,7 +107,16 @@ FileTail read_tail(const std::filesystem::path& path, std::size_t limit = overla
         if (copied == 0 || copied >= needed) throw std::runtime_error("overlay file cannot be opened");
         final_buf.resize(copied);
         const std::wstring actual_norm = strip_win_device_prefix(final_buf);
-        const std::wstring expected_norm = strip_win_device_prefix(std::filesystem::absolute(path).lexically_normal().wstring());
+        const std::wstring expected_raw = strip_win_device_prefix(std::filesystem::absolute(path).lexically_normal().wstring());
+        std::wstring expected_norm = expected_raw;
+        if (const DWORD long_needed = GetLongPathNameW(expected_raw.c_str(), nullptr, 0); long_needed > 0) {
+            std::wstring long_buf(long_needed, L'\0');
+            const DWORD long_copied = GetLongPathNameW(expected_raw.c_str(), long_buf.data(), long_needed);
+            if (long_copied > 0 && long_copied < long_needed) {
+                long_buf.resize(long_copied);
+                expected_norm = std::move(long_buf);
+            }
+        }
         if (_wcsicmp(actual_norm.c_str(), expected_norm.c_str()) != 0) {
             throw std::runtime_error("overlay file cannot be opened");
         }

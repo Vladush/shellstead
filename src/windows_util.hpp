@@ -67,7 +67,7 @@ private:
 // Protected DACL: current logon user only. Used for tokens, ownership locks, and named pipes.
 class PrivateSecurity {
 public:
-    PrivateSecurity() {
+    explicit PrivateSecurity(bool inheritable = false) {
         HANDLE raw = nullptr;
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw)) throw error("OpenProcessToken");
         Handle token(raw);
@@ -78,7 +78,8 @@ public:
         UniqueCHandle<LPWSTR, LocalFree> sid;
         if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, out_ptr(sid))) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
             throw error("ConvertSidToStringSid");
-        std::wstring sddl = L"D:P(A;;GA;;;" + std::wstring(sid.get()) + L")";
+        const std::wstring sddl = std::wstring(inheritable ? L"D:P(A;OICI;GA;;;" : L"D:P(A;;GA;;;") +
+            std::wstring(sid.get()) + L")";
         if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, out_ptr(descriptor_), nullptr))
             throw error("security descriptor");
         attributes_ = {sizeof(SECURITY_ATTRIBUTES), descriptor_.get(), FALSE};

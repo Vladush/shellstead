@@ -250,6 +250,7 @@ def run(opts):
                 eventually(lambda:(Path(d)/'starts.txt').exists())
             host.command('daemon','stop');host.process.wait(timeout=8)
             assert host.process.returncode==0
+            host.stop()
             # Daemon restart restores the saved tree with fresh shell IDs (Mode 1).
             restored=Host(opts.daemon,opts.cli,d,opts.tcp_only)
             try:

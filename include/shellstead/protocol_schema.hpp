@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <variant>
 #include <mutex>
 #include <ranges>
 #include <regex>
@@ -19,7 +20,36 @@ struct ValidationError {
     int code = -32602;
 };
 
+#if defined(__cpp_lib_expected) && __cpp_lib_expected >= 202202L
 using ValidationResult = std::expected<std::string, ValidationError>;
+
+namespace detail {
+[[nodiscard]] inline ValidationResult validation_error(std::string message, int code) {
+    return std::unexpected(ValidationError{std::move(message), code});
+}
+} // namespace detail
+#else
+class ValidationResult {
+public:
+    explicit ValidationResult(std::string value) : data_(std::move(value)) {}
+    explicit ValidationResult(ValidationError error) : data_(std::move(error)) {}
+
+    [[nodiscard]] bool has_value() const noexcept { return std::holds_alternative<std::string>(data_); }
+    [[nodiscard]] explicit operator bool() const noexcept { return has_value(); }
+    [[nodiscard]] const std::string& operator*() const { return std::get<std::string>(data_); }
+    [[nodiscard]] const std::string& value() const { return std::get<std::string>(data_); }
+    [[nodiscard]] const ValidationError& error() const { return std::get<ValidationError>(data_); }
+
+private:
+    std::variant<std::string, ValidationError> data_;
+};
+
+namespace detail {
+[[nodiscard]] inline ValidationResult validation_error(std::string message, int code) {
+    return ValidationResult(ValidationError{std::move(message), code});
+}
+} // namespace detail
+#endif
 
 namespace detail {
 inline const Json& empty_json_object() {
@@ -287,15 +317,15 @@ inline bool schema_matches_impl(const Json& value, const Json& schema, int depth
 
 [[nodiscard]] inline ValidationResult validate_request(const Json& request) {
     if (!request.is_object()) {
-        return std::unexpected(ValidationError{"invalid request: expected object with string cmd", -32600});
+        return detail::validation_error("invalid request: expected object with string cmd", -32600);
     }
     const auto cmd_it = request.find("cmd");
     if (cmd_it == request.end() || !cmd_it->is_string()) {
-        return std::unexpected(ValidationError{"invalid request: expected object with string cmd", -32600});
+        return detail::validation_error("invalid request: expected object with string cmd", -32600);
     }
     for (auto it = request.begin(); it != request.end(); ++it) {
         if (it.key() != "cmd" && it.key() != "target" && it.key() != "args" && it.key() != "token") {
-            return std::unexpected(ValidationError{"invalid argument: " + it.key(), -32602});
+            return detail::validation_error("invalid argument: " + it.key(), -32602);
         }
     }
     const std::string& raw = cmd_it->get_ref<const std::string&>();
@@ -315,10 +345,10 @@ inline bool schema_matches_impl(const Json& value, const Json& schema, int depth
         }
     }
     if (canonical.empty()) {
-        return std::unexpected(ValidationError{"unsupported command: " + raw, -32601});
+        return detail::validation_error("unsupported command: " + raw, -32601);
     }
     auto invalid = [](std::string_view key) -> ValidationResult {
-        return std::unexpected(ValidationError{"invalid argument: " + std::string(key), -32602});
+        return detail::validation_error("invalid argument: " + std::string(key), -32602);
     };
     const auto& spec = commands.at(canonical);
     const auto target_it = request.find("target");
@@ -371,7 +401,7 @@ inline bool schema_matches_impl(const Json& value, const Json& schema, int depth
             }
         }
     }
-    return canonical;
+    return ValidationResult(std::move(canonical));
 }
 
 [[nodiscard]] inline Json command_input_schema(const Json& spec) {
