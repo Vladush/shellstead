@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/Qt
-          key: qt-6.8.3-${{ matrix.os }}-${{ matrix.qt_arch }}-v2-webengine
+          key: qt-6.8.3-${{ matrix.os }}-${{ matrix.qt_arch }}-v3-webengine-deps
       - name: Install matching Qt SDK
         if: steps.cache-qt.outputs.cache-hit != 'true'
         shell: bash
@@ -82,7 +82,7 @@ jobs:
           AVAILABLE_MODS=$(python -m aqt list-qt "${{ matrix.qt_host }}" desktop --modules 6.8.3 "${{ matrix.qt_arch }}")
           QT_MODS=(qtshadertools)
           if [ "${{ matrix.native_platform }}" = "Windows" ]; then
-            QT_MODS+=(qtwebengine)
+            QT_MODS+=(qtwebengine qtwebchannel qtpositioning)
           fi
           for mod in qtwaylandcompositor qtwayland qtsvg; do
             if printf '%s\n' "$AVAILABLE_MODS" | grep -qw "$mod"; then
