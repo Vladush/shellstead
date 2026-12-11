@@ -493,7 +493,11 @@ void test_webengine_status_and_overrides() {
         QTemporaryDir pdir;
         require(pdir.isValid(), "create temp dir for WebEngine permission test");
         const auto base = std::filesystem::path(pdir.path().toStdString());
+#ifdef __APPLE__
+        const auto dummy_so = base / "shellstead-webengine.dylib";
+#else
         const auto dummy_so = base / "shellstead-webengine.so";
+#endif
         const auto dummy_qml = base / "WebOverlay.qml";
         { std::ofstream out(dummy_so); out << "not an elf"; }
         { std::ofstream out(dummy_qml); out << "import QtQuick\nItem {}\n"; }

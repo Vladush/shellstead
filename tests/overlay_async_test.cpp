@@ -117,7 +117,8 @@ void reader_capacity() {
 }
 void model_responsiveness() {
     TemporaryDirectory temporary;
-    const auto path = temporary.path / "follow.txt"; write(path, "initial\n");
+    const auto base = std::filesystem::canonical(temporary.path);
+    const auto path = base / "follow.txt"; write(path, "initial\n");
     auto gate = std::make_shared<Gate>();
     MuxOptions options;
     options.cwd = fs_string(temporary.path); options.socket = fs_string(temporary.path / "unused.sock");

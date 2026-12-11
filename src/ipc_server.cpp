@@ -459,7 +459,7 @@ struct ControlServer::Impl {
 #else
             if (::chmod(options.socket_path.c_str(), 0600)) throw std::runtime_error("cannot protect socket");
 #endif
-            if (::listen(unix_listener.get(), 64)) throw std::runtime_error("AF_UNIX listen failed");
+            if (::listen(unix_listener.get(), 128)) throw std::runtime_error("AF_UNIX listen failed");
             nonblocking(unix_listener.get());
         }
         if (options.tcp_port) {
@@ -477,7 +477,7 @@ struct ControlServer::Impl {
             addr.sin_family = AF_INET;
             addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             addr.sin_port = htons(*options.tcp_port);
-            if (!tcp_listener || ::bind(tcp_listener.get(), as_sockaddr(addr), sizeof(addr)) || ::listen(tcp_listener.get(), 64)) {
+            if (!tcp_listener || ::bind(tcp_listener.get(), as_sockaddr(addr), sizeof(addr)) || ::listen(tcp_listener.get(), 128)) {
                 throw std::runtime_error("loopback TCP bind/listen failed");
             }
 #ifdef _WIN32
@@ -491,7 +491,8 @@ struct ControlServer::Impl {
         }
         completion_monitor = std::jthread([this] { monitor(); });
         for (int i = 0; i < 8; ++i) workers.emplace_back([this] { worker(); });
-        acceptor = std::jthread([this] {
+        const std::size_t pending_cap = std::min<std::size_t>(256UZ, std::max<std::size_t>(64UZ, options.max_deferred_requests + 16UZ));
+        acceptor = std::jthread([this, pending_cap] {
             while (!stopping) {
                 std::array<PollFd, 2> fds{};
                 std::array<bool, 2> is_tcp{};
@@ -522,11 +523,11 @@ struct ControlServer::Impl {
                     std::scoped_lock guard(mutex);
                     if (!stopping) {
                         if (is_tcp.at(i)) {
-                            if (tcp_pending.size() < 32) {
+                            if (tcp_pending.size() < pending_cap) {
                                 tcp_pending.emplace_back(std::move(client));
                                 cv.notify_one();
                             }
-                        } else if (unix_pending.size() < 64) {
+                        } else if (unix_pending.size() < pending_cap) {
                             unix_pending.emplace_back(std::move(client));
                             cv.notify_one();
                         }
@@ -537,13 +538,14 @@ struct ControlServer::Impl {
     }
 
     void worker() {
+        const std::size_t max_tcp_workers = options.unix_enabled ? 4UZ : 8UZ;
         for (;;) {
             UniqueSocket client;
             bool tcp = false;
             {
                 std::unique_lock guard(mutex);
-                cv.wait(guard, [this] {
-                    return stopping || !unix_pending.empty() || (!tcp_pending.empty() && active_tcp_workers < 4);
+                cv.wait(guard, [this, max_tcp_workers] {
+                    return stopping || !unix_pending.empty() || (!tcp_pending.empty() && active_tcp_workers < max_tcp_workers);
                 });
                 if (stopping) return;
                 if (!unix_pending.empty()) {

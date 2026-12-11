@@ -121,11 +121,11 @@ void install_windows_termination_handlers() noexcept {
 } // namespace detail
 
 namespace {
-void verify_dacl_restricted(PACL dacl, PSID self_sid, const char* message) {
-    if (dacl == nullptr) throw std::runtime_error(message);
+[[nodiscard]] bool dacl_is_restricted(PACL dacl, PSID self_sid) {
+    if (dacl == nullptr) return false;
     ACL_SIZE_INFORMATION acl_info{};
     if (!GetAclInformation(dacl, &acl_info, sizeof(acl_info), AclSizeInformation)) {
-        throw win::error("GetAclInformation");
+        return false;
     }
     SID_IDENTIFIER_AUTHORITY nt_auth = SECURITY_NT_AUTHORITY;
     PSID system_sid = nullptr;
@@ -138,7 +138,7 @@ void verify_dacl_restricted(PACL dacl, PSID self_sid, const char* message) {
     });
     for (DWORD idx = 0; idx < acl_info.AceCount; ++idx) {
         void* ace_ptr = nullptr;
-        if (!GetAce(dacl, idx, &ace_ptr)) throw std::runtime_error(message);
+        if (!GetAce(dacl, idx, &ace_ptr)) return false;
         auto* header = static_cast<PACE_HEADER>(ace_ptr);
         if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
             auto* allowed = static_cast<PACCESS_ALLOWED_ACE>(ace_ptr);
@@ -146,13 +146,18 @@ void verify_dacl_restricted(PACL dacl, PSID self_sid, const char* message) {
             const bool trusted = EqualSid(ace_sid, self_sid) ||
                 (system_sid && EqualSid(ace_sid, system_sid)) ||
                 (admins_sid && EqualSid(ace_sid, admins_sid));
-            if (!trusted) throw std::runtime_error(message);
+            if (!trusted) return false;
         } else if (header->AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE ||
                    header->AceType == ACCESS_ALLOWED_CALLBACK_ACE_TYPE ||
                    header->AceType == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE) {
-            throw std::runtime_error(message);
+            return false;
         }
     }
+    return true;
+}
+
+void verify_dacl_restricted(PACL dacl, PSID self_sid, const char* message) {
+    if (!dacl_is_restricted(dacl, self_sid)) throw std::runtime_error(message);
 }
 } // namespace
 #endif
@@ -165,8 +170,14 @@ void private_directory(std::string_view path) {
     if (!CreateDirectoryW(wide.c_str(), security.get()) && GetLastError() != ERROR_ALREADY_EXISTS) {
         throw win::error("CreateDirectory");
     }
-    const auto attrs = GetFileAttributesW(wide.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    const win::Handle dir_handle(CreateFileW(wide.c_str(), READ_CONTROL | WRITE_DAC,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!dir_handle) throw win::error("CreateFile(state directory)");
+    BY_HANDLE_FILE_INFORMATION dir_info{};
+    if (!GetFileInformationByHandle(dir_handle.get(), &dir_info) ||
+        !(dir_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (dir_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
         throw std::runtime_error("state directory must be a real directory");
     }
     HANDLE raw_proc_token = nullptr;
@@ -180,13 +191,36 @@ void private_directory(std::string_view path) {
     PSID owner_sid = nullptr;
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR raw_sd = nullptr;
-    if (GetNamedSecurityInfoW(wide.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                              &owner_sid, nullptr, &dacl, nullptr, &raw_sd) != ERROR_SUCCESS) {
-        throw win::error("GetNamedSecurityInfo(state directory)");
+    if (GetSecurityInfo(dir_handle.get(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        &owner_sid, nullptr, &dacl, nullptr, &raw_sd) != ERROR_SUCCESS) {
+        throw win::error("GetSecurityInfo(state directory)");
     }
     UniqueCHandle<PSECURITY_DESCRIPTOR, LocalFree> sd_guard(raw_sd);
     if (!owner_sid || !EqualSid(owner_sid, self_sid)) {
         throw std::runtime_error("state directory must be owned by this user");
+    }
+    if (!dacl_is_restricted(dacl, self_sid)) {
+        BOOL dacl_present = FALSE;
+        BOOL dacl_defaulted = FALSE;
+        PACL desired_dacl = nullptr;
+        if (!GetSecurityDescriptorDacl(security.get()->lpSecurityDescriptor, &dacl_present, &desired_dacl, &dacl_defaulted) ||
+            !dacl_present || desired_dacl == nullptr) {
+            throw win::error("GetSecurityDescriptorDacl");
+        }
+        if (SetSecurityInfo(dir_handle.get(), SE_FILE_OBJECT,
+                            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                            nullptr, nullptr, desired_dacl, nullptr) != ERROR_SUCCESS) {
+            throw win::error("SetSecurityInfo(state directory)");
+        }
+        sd_guard.reset();
+        owner_sid = nullptr;
+        dacl = nullptr;
+        raw_sd = nullptr;
+        if (GetSecurityInfo(dir_handle.get(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                            &owner_sid, nullptr, &dacl, nullptr, &raw_sd) != ERROR_SUCCESS) {
+            throw win::error("GetSecurityInfo(state directory)");
+        }
+        sd_guard.reset(raw_sd);
     }
     verify_dacl_restricted(dacl, self_sid, "state directory ACL must be explicit and not grant access to other users");
 #else
