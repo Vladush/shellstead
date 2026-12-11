@@ -20,14 +20,21 @@ ISS_TEMPLATE = REPO / "packaging/windows/shellstead.iss"
 
 
 def run(*args, **kwargs):
-    return subprocess.run(
-        [str(x) for x in args],
-        check=True,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        **kwargs,
-    ).stdout.strip()
+    try:
+        return subprocess.run(
+            [str(x) for x in args],
+            check=True,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            **kwargs,
+        ).stdout.strip()
+    except subprocess.CalledProcessError as err:
+        if err.stdout:
+            sys.stderr.write(err.stdout if err.stdout.endswith("\n") else err.stdout + "\n")
+        if err.stderr:
+            sys.stderr.write(err.stderr if err.stderr.endswith("\n") else err.stderr + "\n")
+        raise
 
 
 def copy_file(source, target):

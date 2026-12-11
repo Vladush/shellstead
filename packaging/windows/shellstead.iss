@@ -28,7 +28,7 @@ DisableProgramGroupPage=yes
 LicenseFile={#MyLicenseFile}
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-#if VER >= EncodeVersion(6,3,0)
+#if VER >= EncodeVer(6,3,0,0)
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #else
@@ -57,14 +57,14 @@ Name: "{autodesktop}\Shellstead"; Filename: "{app}\bin\shellstead.exe"; Tasks: d
 Filename: "{app}\bin\shellstead.exe"; Description: "{cm:LaunchProgram,Shellstead}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-procedure StopRunningDaemon();
+procedure StopRunningDaemon(ForInstall: Boolean);
 var
   CtlPath: string;
   ResultCode: Integer;
 begin
   CtlPath := ExpandConstant('{app}\bin\shellsteadctl.exe');
   if FileExists(CtlPath) then begin
-    if IsAdminInstallMode() then
+    if ForInstall and IsAdminInstallMode() then
       ExecAsOriginalUser(CtlPath, 'daemon stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
     else
       Exec(CtlPath, 'daemon stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -150,7 +150,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  StopRunningDaemon();
+  StopRunningDaemon(True);
   Result := '';
 end;
 
@@ -163,7 +163,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
-    StopRunningDaemon()
+    StopRunningDaemon(False)
   else if CurUninstallStep = usPostUninstall then
     RemoveDirFromPath(ExpandConstant('{app}\bin'));
 end;
