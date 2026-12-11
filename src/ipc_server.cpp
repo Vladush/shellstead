@@ -285,8 +285,14 @@ bool verify_unix_peer(Socket client) noexcept {
     try {
         ULONG peer_pid = 0;
         DWORD returned = 0;
-        if (WSAIoctl(client, SIO_AF_UNIX_GETPEERPID, nullptr, 0, &peer_pid, sizeof(peer_pid), &returned, nullptr, nullptr) != 0 ||
-            returned != sizeof(peer_pid)) {
+        if (WSAIoctl(client, SIO_AF_UNIX_GETPEERPID, nullptr, 0, &peer_pid, sizeof(peer_pid), &returned, nullptr, nullptr) != 0) {
+            // Some Windows versions support AF_UNIX sockets but do not implement
+            // this peer-PID ioctl. The socket endpoint has a protected DACL for
+            // the current logon user; rely on that ACL only when the OS explicitly
+            // reports the ioctl as unsupported.
+            return WSAGetLastError() == WSAEOPNOTSUPP;
+        }
+        if (returned != sizeof(peer_pid)) {
             return false;
         }
         const win::Handle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peer_pid));
