@@ -38,23 +38,30 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '24'
+          cache: 'pip'
+          cache-dependency-path: tests/requirements.txt
       - name: Check generated schema, architecture docs, and branding
+        if: runner.os == 'Linux'
         run: |
           python scripts/generate_schema.py --check
           python scripts/build_architecture_docs.py --check
           python tests/clean_branding_test.py
-      - name: Install build tools
-        run: python -m pip install cmake==4.4.4 ninja==1.13.2 ziglang==0.17.1 aqtinstall==3.3.0
+      - name: Install build tools and test dependencies
+        run: python -m pip install cmake==4.4.4 ninja==1.13.2 ziglang==0.17.1 aqtinstall==3.3.0 -r tests/requirements.txt
       - name: Install Linux build and packaging dependencies
         if: runner.os == 'Linux'
         run: |
           RUNTIME_DEPS=$(python3 -c 'import json; m=json.load(open("packaging/linux/system-libraries.json")); print(" ".join(sorted({v.split()[0] for v in m.values()})))')
           sudo apt-get update
           sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libx11-dev xvfb mesa-vulkan-drivers clang-tidy dbus patchelf desktop-file-utils x11-utils $RUNTIME_DEPS
+      - name: Cache Qt SDK
+        id: cache-qt
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-6.8.3-${{ matrix.os }}-${{ matrix.qt_arch }}-v1
       - name: Install matching Qt SDK
+        if: steps.cache-qt.outputs.cache-hit != 'true'
         shell: bash
         run: |
           AVAILABLE_MODS=$(python -m aqt list-qt "${{ matrix.qt_host }}" desktop --modules 6.8.3 "${{ matrix.qt_arch }}")
@@ -70,12 +77,15 @@ jobs:
         shell: bash
         run: |
           echo "$(cygpath -w "$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}/bin")" >> "$GITHUB_PATH"
-      - name: Install protocol test dependencies
-        run: python -m pip install -r tests/requirements.txt
       - name: Locate Zig
         shell: bash
         run: |
           python -c 'import os, pathlib, ziglang; p=pathlib.Path(ziglang.__file__).parent / ("zig.exe" if os.name == "nt" else "zig"); cache=pathlib.Path(os.environ["RUNNER_TEMP"]) / "zig-cache"; open(os.environ["GITHUB_ENV"], "a").write(f"SHELLSTEAD_ZIG={p}\nZIG_GLOBAL_CACHE_DIR={cache}\n")'
+      - name: Cache Zig package cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/zig-cache
+          key: zig-0.17.1-${{ matrix.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/prefetch_ghostty.py') }}
       - name: Prefetch pinned dependencies
         shell: bash
         run: python scripts/prefetch_ghostty.py --zig "$SHELLSTEAD_ZIG"
@@ -88,7 +98,7 @@ jobs:
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" "${EXTRA_ARGS[@]}"
       - name: Build
-        run: cmake --build build --config Release --parallel 2
+        run: cmake --build build --config Release --parallel
       - name: Test native AF_UNIX, TCP, PTYs and retain an evidence receipt
         shell: bash
         run: |
@@ -111,7 +121,7 @@ jobs:
         shell: bash
         run: |
           cmake -S . -B build-tidy -G Ninja -DCMAKE_BUILD_TYPE=Debug -DSHELLSTEAD_BUILD_GUI=ON -DSHELLSTEAD_CLANG_TIDY=ON -DBUILD_TESTING=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" -DFETCHCONTENT_SOURCE_DIR_JSON="$PWD/build/_deps/json-src" -DFETCHCONTENT_SOURCE_DIR_CLI11="$PWD/build/_deps/cli11-src" -DFETCHCONTENT_SOURCE_DIR_GHOSTTY="$PWD/build/_deps/ghostty-src"
-          cmake --build build-tidy --parallel 2
+          cmake --build build-tidy --parallel
       - name: Build and smoke-test Linux .deb package
         if: runner.os == 'Linux'
         env:
@@ -126,6 +136,13 @@ jobs:
           dpkg-deb --extract build/packages/shellstead_*_amd64.deb "$RUNNER_TEMP/deb-extract"
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" python tests/package_smoke.py --root "$RUNNER_TEMP/deb-extract" --output build/package-results
           python -c 'import hashlib, pathlib; d=pathlib.Path("build/packages"); lines=[f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in sorted(d.glob("*.deb"))]; (d/"SHA256SUMS-linux-amd64.txt").write_text("\n".join(lines)+"\n", encoding="utf8")'
+      - name: Build and smoke-test macOS .dmg and .zip packages
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python scripts/collect_package_notices.py --platform macos --qt-version 6.8.3 --ghostty build/_deps/ghostty-src --json build/_deps/json-src --cli11 build/_deps/cli11-src --uucode "$ZIG_GLOBAL_CACHE_DIR/p/uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg" --zlib "$ZIG_GLOBAL_CACHE_DIR/p/N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o" --output build/package-notices
+          python scripts/package_macos.py --build build --qt "$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" --notices build/package-notices --output-dir build/packages
+          python -c 'import hashlib, pathlib; d=pathlib.Path("build/packages"); lines=[f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in sorted(list(d.glob("*.dmg"))+list(d.glob("*.zip")))]; (d/"SHA256SUMS-macos.txt").write_text("\n".join(lines)+"\n", encoding="utf8")'
       - name: Build and smoke-test Windows .exe installer and portable .zip
         if: runner.os == 'Windows'
         shell: bash
@@ -143,6 +160,13 @@ jobs:
           name: packages-linux-amd64
           path: build/packages/*
           if-no-files-found: error
+      - name: Upload macOS .dmg and .zip packages
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages-macos-arm64
+          path: build/packages/*
+          if-no-files-found: error
       - name: Upload Windows .exe and .zip packages
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -158,6 +182,7 @@ jobs:
           path: |
             build/gui-results
             build/package-results
+          if-no-files-found: ignore
       - name: Upload native validation receipt and logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

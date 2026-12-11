@@ -67,6 +67,7 @@ Runtime options:
 
 GitHub Actions ([CI](.github/workflows/ci.yml) and [tag releases](.github/workflows/release.yml)) build and smoke-test:
 - Linux amd64: `shellstead_<ver>-<rev>_amd64.deb`
+- macOS arm64: `shellstead-<ver>-<rev>-macos-arm64.dmg` and `shellstead-<ver>-<rev>-macos-arm64.zip`
 - Windows x64: `shellstead-<ver>-<rev>-windows-x64-setup.exe` and `shellstead-<ver>-<rev>-windows-x64-portable.zip`
 
 Local Linux split amd64 `.deb` packages (`shellstead_0.5.0-19_amd64.deb` + optional `shellstead-webengine_0.5.0-19_amd64.deb` without Chromium in the base package) are generated with `scripts/package_linux.py`:
