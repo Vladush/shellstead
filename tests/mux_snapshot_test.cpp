@@ -192,7 +192,8 @@ void frame_runs_contract() {
         payload << "\x1b[2J\x1b[H"
                    "PLAIN_ASCII_SPAN            \x1b[1;31mBOLDRED\x1b[0m\r\n"
                    "\x1b[44m            \x1b[0m  styled spaces and tabs\r\n"
-                   "utf8: caf\xc3\xa9 \xe2\x94\x80 \xe4\xb8\xad\xe6\x96\x87 \xf0\x9f\x9a\x80\r\n";
+                   "utf8: caf\xc3\xa9 \xe2\x94\x80 \xe4\xb8\xad\xe6\x96\x87 \xf0\x9f\x9a\x80\r\n"
+                   "FRAME_RUNS_END\r\n";
     }
     f.call("shellstead.input", {{"text", "chcp 65001 >nul && type frame.txt\r\n"}}, f.pane);
 #else
@@ -200,18 +201,31 @@ void frame_runs_contract() {
         "printf '\\033[2J\\033[H"
         "PLAIN_ASCII_SPAN            \\033[1;31mBOLDRED\\033[0m\\n"
         "\\033[44m            \\033[0m  styled spaces and tabs\\n"
-        "utf8: caf\\303\\251 \\342\\224\\200 \\344\\270\\255\\346\\226\\207 \\360\\237\\232\\200\\n'\r"}}, f.pane);
+        "utf8: caf\\303\\251 \\342\\224\\200 \\344\\270\\255\\346\\226\\207 \\360\\237\\232\\200\\n"
+        "FRAME_RUNS_END\\n'\r"}}, f.pane);
 #endif
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     for (;;) {
         const auto text = f.call("session.text", {}, f.session).at("text").get<std::string>();
-        if (text.find("utf8:") != std::string::npos && text.find("PLAIN_ASCII_SPAN") != std::string::npos) break;
+        if (text.find("utf8:") != std::string::npos &&
+            text.find("PLAIN_ASCII_SPAN") != std::string::npos &&
+            text.find("FRAME_RUNS_END") != std::string::npos) {
+            break;
+        }
         require(std::chrono::steady_clock::now() < deadline, "frame_runs fixture output");
         std::this_thread::sleep_for(5ms);
     }
 
-    const auto cells_snap = f.snapshot(0, Json::array({{{"id", f.pane}, {"since", 0}}}), {}, "cells");
-    const auto runs_snap = f.snapshot(0, Json::array({{{"id", f.pane}, {"since", 0}}}), {}, "runs");
+    Json cells_snap;
+    Json runs_snap;
+    const auto sync_deadline = std::chrono::steady_clock::now() + 5s;
+    for (;;) {
+        cells_snap = f.snapshot(0, Json::array({{{"id", f.pane}, {"since", 0}}}), {}, "cells");
+        runs_snap = f.snapshot(0, Json::array({{{"id", f.pane}, {"since", 0}}}), {}, "runs");
+        if (cells_snap.at("frames").at(0).at("revision") == runs_snap.at("frames").at(0).at("revision")) break;
+        require(std::chrono::steady_clock::now() < sync_deadline, "matching frame revisions between cells and runs snapshots");
+        std::this_thread::sleep_for(2ms);
+    }
     const auto& cells_frame = cells_snap.at("frames").at(0);
     const auto& runs_frame = runs_snap.at("frames").at(0);
     require(runs_frame.at("frameFormat") == "runs", "runs frameFormat returned");
