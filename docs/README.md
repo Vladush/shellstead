@@ -18,7 +18,6 @@ superseded where later entries record implementation or test evidence.
 | [Protocol reference](protocol.md) | Generated command, argument, result, error and event schemas |
 | [Agent hooks](hooks.md) | Installer behavior, adapters and version boundaries |
 | [Dependencies](dependencies.md) | Immutable source pins and dependency notices |
-| [Local repository](local-repository.md) | Git baseline, bundle import and local paths |
 
 The source-of-truth diagrams are Mermaid files in architecture/diagrams. Rendered SVGs,
 chapter Markdown and an embedded-image HTML atlas are committed beside them.

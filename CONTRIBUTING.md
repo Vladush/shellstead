@@ -53,3 +53,15 @@ If modifying Mermaid diagrams under `docs/architecture/diagrams/`, re-render SVG
 - Follow C++23 and Qt 6 best practices; changes must compile cleanly under `.clang-tidy` (`WarningsAsErrors: '*'`).
 - Avoid unchecked `operator[]` indexing on containers in C++ code; prefer `.at()`, `.value()`, `.emplace()`, or `std::span::subspan()`.
 - Keep pull requests focused and include regression tests for bug fixes.
+
+## Offline & Air-Gapped Export
+
+To package the clean source tree and a verified Git bundle for transfer to an offline machine:
+
+```sh
+python3 scripts/export_repository.py /path/to/shellstead-repository.zip
+```
+
+On the destination machine, unpack the archive into a temporary directory and run `bash install.sh` (or `bash install.sh /custom/destination`; default `$HOME/Projects/shellstead`, implemented in [import_bundle.sh](scripts/import_bundle.sh)). The exporter requires a clean working tree and checks generated documentation before creating the bundle.
+
+For offline builds without network access, pass `-DFETCHCONTENT_SOURCE_DIR_GHOSTTY=...`, `-DFETCHCONTENT_SOURCE_DIR_JSON=...`, and `-DFETCHCONTENT_SOURCE_DIR_CLI11=...` to CMake, alongside `python3 scripts/prefetch_ghostty.py --zig /path/to/zig`.

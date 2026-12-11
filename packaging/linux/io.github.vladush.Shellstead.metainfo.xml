@@ -22,7 +22,7 @@
   <categories><category>System</category><category>TerminalEmulator</category></categories>
   <keywords><keyword>terminal</keyword><keyword>shell</keyword><keyword>workspace</keyword></keywords>
   <releases>
-    <release version="0.5.0" date="2026-11-08">
+    <release version="0.5.0" date="2026-12-11">
       <description><p>Shellstead release 0.5.0 with native desktop packaging, GPU terminal interface, and persistent multiplexing daemon.</p></description>
     </release>
   </releases>

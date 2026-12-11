@@ -1,6 +1,10 @@
 # Shellstead
 
-C++23 terminal multiplexer and native Qt 6.8+ QRhi GUI built around a detached PTY daemon (`shellstead-muxd`), Ghostty VT rendering, POSIX `forkpty` / Windows ConPTY, a generated 93-command control CLI (`shellsteadctl`), and an integrated MCP server.
+[![CI](https://github.com/Vladush/shellstead/actions/workflows/ci.yml/badge.svg)](https://github.com/Vladush/shellstead/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Vladush/shellstead?include_prereleases)](https://github.com/Vladush/shellstead/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+C++23 terminal multiplexer and native Qt 6.8+ QRhi GUI built around a detached PTY daemon (`shellstead-muxd`), Ghostty VT rendering, POSIX `forkpty` / Windows ConPTY, a generated 94-command control CLI (`shellsteadctl`), and an integrated MCP server.
 
 Closing GUI windows leaves `shellstead-muxd` and its running shells alive; reopening the GUI reattaches cleanly to live processes, while closing/restarting restores workspaces, splits, themes, fonts, window geometry, and swarm panel layouts.
 
@@ -13,7 +17,7 @@ Closing GUI windows leaves `shellstead-muxd` and its running shells alive; reope
 - **Detached Daemon & Live Reconnect:** `shellstead-muxd` owns all PTYs and Ghostty VT grids independently of GUI windows (`AF_UNIX` by default, or authenticated loopback TCP with 256-bit token).
 - **Qt Quick / QRhi Terminal Surface:** GPU-accelerated rendering via LRU `GlyphAtlas` and compact frame runs, plus workspace/session/companion sidebar, 4-state agent indicators (`idle`, `active`, `blocked`, `completed`), splits, scratch panes, and floating Quick Terminal.
 - **Swarm & Interactive Dashboard:** Promote companions to lead, switch between Solo / Main + Stack / Grid / Columns / Rows layouts, resize tiles independently, or inspect up to 16 live panes in Dashboard view.
-- **Control CLI & MCP Server:** 93-command schema-validated CLI (`shellsteadctl`), blocking `pick` / `ask` dialogs, native text/markdown/image/process overlays, optional runtime-loaded Qt WebEngine HTML/URL overlays, and stdio MCP (`shellsteadctl mcp`).
+- **Control CLI & MCP Server:** 94-command schema-validated CLI (`shellsteadctl`, including `batch` NDJSON streaming), blocking `pick` / `ask` / `msg.wait` primitives, compact `tree` and `session.text` revision-delta polling, native text/markdown/image/process overlays, optional runtime-loaded Qt WebEngine HTML/URL overlays, and stdio MCP (`shellsteadctl mcp --profile compact --compact-replies`).
 - **Coding Agent Integrations:** Fail-open hooks and MCP setup (`shellsteadctl agent install`) for Antigravity, Claude Code, Codex, Pi, and OpenCode.
 
 ## Build from Source
@@ -65,12 +69,12 @@ GitHub Actions ([CI](.github/workflows/ci.yml) and [tag releases](.github/workfl
 - Linux amd64: `shellstead_<ver>-<rev>_amd64.deb`
 - Windows x64: `shellstead-<ver>-<rev>-windows-x64-setup.exe` and `shellstead-<ver>-<rev>-windows-x64-portable.zip`
 
-Local Linux split amd64 `.deb` packages (`shellstead_0.5.0-11_amd64.deb` + optional `shellstead-webengine_0.5.0-11_amd64.deb` without Chromium in the base package) are generated with `scripts/package_linux.py`:
+Local Linux split amd64 `.deb` packages (`shellstead_0.5.0-19_amd64.deb` + optional `shellstead-webengine_0.5.0-19_amd64.deb` without Chromium in the base package) are generated with `scripts/package_linux.py`:
 
 ```sh
-sudo apt install ./shellstead_0.5.0-11_amd64.deb
+sudo apt install ./shellstead_0.5.0-19_amd64.deb
 # Optional HTML/URL overlay support:
-sudo apt install ./shellstead_0.5.0-11_amd64.deb ./shellstead-webengine_0.5.0-11_amd64.deb
+sudo apt install ./shellstead_0.5.0-19_amd64.deb ./shellstead-webengine_0.5.0-19_amd64.deb
 ```
 
 On Windows (MSVC + Qt 6.8+ + Inno Setup 6), `scripts/package_windows.py` produces both the portable ZIP and `shellstead-<ver>-<rev>-windows-x64-setup.exe` after running `scripts/collect_package_notices.py --platform windows`.
@@ -95,6 +99,8 @@ printf 'alpha\nbeta\n' | shellsteadctl pick --prompt 'Choose a project'
 shellsteadctl ask 'Continue?' --input line --button yes=Continue --button cancel=Cancel --json
 shellsteadctl session status blocked --target "$SHELLSTEAD_SESSION_ID"
 shellsteadctl events read --json
+shellsteadctl msg wait --target "$SHELLSTEAD_SESSION_ID" --pane left --ack --timeout-ms 5000
+printf '{"cmd":"version"}\n{"cmd":"tree","args":{"compact":true}}\n' | shellsteadctl batch
 ```
 
 Install agent hooks, skills, and MCP server entries (use `--dry-run` to preview):
@@ -116,7 +122,7 @@ See [hook details](docs/hooks.md) and [protocol specification](docs/protocol.md)
 - [Architecture overview](docs/architecture.md) & [Decisions (ADRs)](docs/decisions.md)
 - [32-Diagram Architecture Atlas](docs/architecture/README.md) ([interactive offline HTML atlas](docs/architecture/atlas.html))
 - [Validation record](docs/validation.md) & [Open release gates](docs/remaining-work.md)
-- [Contributing](CONTRIBUTING.md) & [Security policy](SECURITY.md)
+- [Contributing](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md), and [Security policy](SECURITY.md)
 
 ## License
 

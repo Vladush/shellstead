@@ -2,10 +2,10 @@
 
 The local amd64 packages are:
 
-- `shellstead_0.5.0-11_amd64.deb`: base terminal GUI, daemon, CLI, desktop integration
+- `shellstead_0.5.0-19_amd64.deb`: base terminal GUI, daemon, CLI, desktop integration
   and Wayland/X11 platform support, with **no Chromium or Qt WebEngine dependency**
-  (`Suggests: shellstead-webengine (= 0.5.0-11)`).
-- `shellstead-webengine_0.5.0-11_amd64.deb`: optional add-on package providing the
+  (`Suggests: shellstead-webengine (= 0.5.0-19)`).
+- `shellstead-webengine_0.5.0-19_amd64.deb`: optional add-on package providing the
   startup-loaded `shellstead-webengine.so` plugin and `WebOverlay.qml` for HTML and
   HTTP/HTTPS overlays, depending on Kubuntu's distribution Qt WebEngine runtime packages.
 
@@ -16,20 +16,20 @@ and keeps Kubuntu's system Qt and graphics drivers distribution-managed.
 
 ## Install and launch
 
-Download the `.deb` file(s). In Dolphin, open `shellstead_0.5.0-11_amd64.deb` with
+Download the `.deb` file(s). In Dolphin, open `shellstead_0.5.0-19_amd64.deb` with
 Discover and select **Install**. If your file association opens another application, use
 **Open With → Discover**, or run this command in the directory containing the
 downloaded file(s):
 
 ```sh
-sudo apt install ./shellstead_0.5.0-11_amd64.deb
+sudo apt install ./shellstead_0.5.0-19_amd64.deb
 ```
 
 To enable optional HTML and HTTP/HTTPS overlays (`html-overlay`), install the add-on
 package alongside the base package:
 
 ```sh
-sudo apt install ./shellstead_0.5.0-11_amd64.deb ./shellstead-webengine_0.5.0-11_amd64.deb
+sudo apt install ./shellstead_0.5.0-19_amd64.deb ./shellstead-webengine_0.5.0-19_amd64.deb
 ```
 
 Search the application menu for **Shellstead**, or find it in **System**. You can
@@ -152,7 +152,7 @@ python3 scripts/collect_package_notices.py \
   --uucode /path/to/uucode --output build-release/package-notices
 python3 scripts/package_linux.py --build build-release \
   --qt /usr --notices build-release/package-notices \
-  --output build-release/shellstead_0.5.0-11_amd64.deb
+  --output build-release/shellstead_0.5.0-19_amd64.deb
 ```
 
 The first command downloads dependency/Qt source archives when collecting notices (omit
@@ -161,11 +161,11 @@ itself does not download or install anything. Both packages can be inspected wit
 installing:
 
 ```sh
-dpkg-deb --info build-release/shellstead_0.5.0-11_amd64.deb
-dpkg-deb --contents build-release/shellstead_0.5.0-11_amd64.deb
-dpkg-deb --info build-release/shellstead-webengine_0.5.0-11_amd64.deb
-dpkg-deb --contents build-release/shellstead-webengine_0.5.0-11_amd64.deb
-dpkg-deb --extract build-release/shellstead_0.5.0-11_amd64.deb /tmp/shellstead-package
+dpkg-deb --info build-release/shellstead_0.5.0-19_amd64.deb
+dpkg-deb --contents build-release/shellstead_0.5.0-19_amd64.deb
+dpkg-deb --info build-release/shellstead-webengine_0.5.0-19_amd64.deb
+dpkg-deb --contents build-release/shellstead-webengine_0.5.0-19_amd64.deb
+dpkg-deb --extract build-release/shellstead_0.5.0-19_amd64.deb /tmp/shellstead-package
 /tmp/shellstead-package/usr/bin/shellstead --version
 ```
 

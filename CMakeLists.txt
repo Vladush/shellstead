@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 project(shellstead VERSION 0.5.0 LANGUAGES C CXX)
-set(SHELLSTEAD_PACKAGE_REVISION "11" CACHE STRING "Package revision suffix shown in the GUI About dialog")
+set(SHELLSTEAD_PACKAGE_REVISION "19" CACHE STRING "Package revision suffix shown in the GUI About dialog")
 if(SHELLSTEAD_PACKAGE_REVISION)
     set(SHELLSTEAD_FULL_VERSION "${PROJECT_VERSION}-${SHELLSTEAD_PACKAGE_REVISION}")
 else()

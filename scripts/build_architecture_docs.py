@@ -170,8 +170,7 @@ def atlas(catalog, receipts):
        'execution, terminal interaction, real-agent validation, extended performance checks and package '
        'install/upgrade validation remain open.</p>',
        '<p><a href="../remaining-work.md">Remaining work and acceptance gates</a> · '
-       '<a href="../decisions.md">Architecture decisions</a> · <a href="../validation.md">Validation record</a> · '
-       '<a href="../local-repository.md">Local Git setup</a></p>',
+       '<a href="../decisions.md">Architecture decisions</a> · <a href="../validation.md">Validation record</a></p>',
        '<p>Solid relationships describe implemented behavior. Dashed links are reference, conditional or planned '
        'relationships as labelled. Deployment views show code targets, not proof that native runtime tests passed. '
        'Click a diagram to inspect its standalone SVG; original Mermaid text is included below each view.</p>']

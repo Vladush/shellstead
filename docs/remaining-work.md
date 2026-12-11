@@ -1,7 +1,7 @@
 # What remains
 
 Reviewed **2026-11-16** against 0.5.0 source at `a06ad8c`. The control implementation
-now has a generated 93-command registry, strict validation, grouped C++ MCP tools,
+now has a generated 94-command registry, strict validation, grouped C++ MCP tools,
 agent provisioning and native overlay/UI controls. The release gates below remain
 separate from those implemented features; native Windows/macOS and real agent runs
 still need evidence.
@@ -58,7 +58,7 @@ percentages or time estimates.
 
 | ID | Priority | Work and concrete acceptance condition | Main source / current evidence |
 |---|---|---|---|
-| R01 | P0 | IMPLEMENTED: generated command registry, argument/result schemas, CLI help, MCP schemas, error handling and lifecycle/event conformance tests. Maintain this gate when changing the protocol. | [CLI](../src/shellsteadctl_main.cpp); [extended CLI](../src/cli_extended.cpp); 93 command lifecycle/capability paths and argument validation; official SDK exercises both MCP revisions |
+| R01 | P0 | IMPLEMENTED: generated command registry, argument/result schemas, CLI help, MCP schemas, error handling and lifecycle/event conformance tests. Maintain this gate when changing the protocol. | [CLI](../src/shellsteadctl_main.cpp); [extended CLI](../src/cli_extended.cpp); 94 command lifecycle/capability paths and argument validation; official SDK exercises both MCP revisions |
 | R02 | P0 | Build and execute on native Windows 11 with MSVC and the matching Qt SDK. Test continuous ConPTY output during resize/close, Unicode argv/environment, descendant cleanup, AF_UNIX ownership/ACLs, Direct3D and global shortcut focus. Repeatable logs and no deadlocks or orphan processes are required. | [Windows PTY](../src/pty_windows.cpp); cross-compilation/linking passed, native runtime not run |
 | R03 | P0 | Build and execute on macOS with a matching Qt SDK. Exercise forkpty, Metal, Carbon shortcut registration/collision, keyboard modifiers, IME and multi-monitor scale changes. Record actual architecture/OS/toolchain and test results. | [POSIX PTY](../src/pty_posix.cpp); [hotkeys](../src/gui/hotkey.cpp); native macOS not run |
 | R04 | P0 | Execute Linux AF_UNIX tests and real-desktop input/render checks on Debian/Ubuntu; retain reproducible source builds as an equally supported delivery path. Verify standalone X11 and Wayland behavior separately. | Native AF_UNIX plus authenticated TCP suites passed; Release hardware KDE Wayland and XWayland (`120 Hz` AMD Radeon `radeonsi`) smoke/cadence passed; standalone non-XWayland X11 session validation remains |
@@ -68,7 +68,7 @@ percentages or time estimates.
 | R08 | P1 | Validate the implemented Wayland portal against live compositor permission dialogs, and verify focus restoration/collision behavior for Win32/Carbon/standalone X11. Exercise single-owner takeover on those desktops. | [`PortalShortcut`](../src/gui/portal_shortcut.cpp) + [`GlobalHotkey`](../src/gui/hotkey.cpp) (`QLockFile` single-owner arbitration + cross-process takeover tested in [`portal_shortcut_test.cpp`](../tests/portal_shortcut_test.cpp)); live KDE/GNOME compositor permission dialog and native Win32/Carbon/standalone X11 validation remain open |
 | R09 | P1 | Exercise failure/lifecycle recovery: daemon crash, stale readiness/token, concurrent launch, malformed/truncated layout, lost viewer, child exit and shutdown under blocked I/O. Add layout schema migration and define startup/service behavior. Acceptance must distinguish daemon survival from fresh-shell recovery. | [Mux](../src/mux.cpp); [launcher](../src/gui/main.cpp); modes 1–3 tested on the covered Linux path |
 | R10 | P1 | Define terminal settings/font/color behavior and complete GUI usability: selection gestures, clipboard behavior, clear error recovery, window focus and complete human-readable CLI output/help. | Basic UI works; one split and one companion level are intentional current limits |
-| R11 | P1 | Produce deployable Windows, macOS and Linux packages with Qt/plugin deployment, dependency notices, reproducible build instructions and upgrade/uninstall tests. Add signing/notarization where appropriate. | Split Linux amd64 `.deb` packages (`shellstead` Chromium-free base + optional `shellstead-webengine` add-on, `0.5.0-11`) include desktop/icon/AppStream metadata, distro/private Qt wiring and MIT/third-party notices; extracted-package base and WebEngine smoke checks passed. Actual `apt`/Discover install, upgrade and remove plus Windows/macOS bundles remain open. See [installation](installation-linux.md) |
+| R11 | P1 | Produce deployable Windows, macOS and Linux packages with Qt/plugin deployment, dependency notices, reproducible build instructions and upgrade/uninstall tests. Add signing/notarization where appropriate. | Split Linux amd64 `.deb` packages (`shellstead` Chromium-free base + optional `shellstead-webengine` add-on, `0.5.0-19`) include desktop/icon/AppStream metadata, distro/private Qt wiring and MIT/third-party notices; extracted-package base and WebEngine smoke checks passed. Actual `apt`/Discover install, upgrade and remove plus Windows/macOS bundles remain open. See [installation](installation-linux.md) |
 | R12 | P1 | Extend bounded churn/concurrency coverage to multi-hour workloads with sanitizers and resource tracking; check threads, processes, descriptors/handles, memory, job retention, slow clients and frame-size limits. | Recorded ASan+UBSan/LSan CTest `33/33`; TSan `32/32` excluding the external Qt/D-Bus race in `portal-shortcut`. Live Wayland `gui_smoke.py` passed ASan+UBSan/LSan; 1,000-round sequential Release TCP/AF_UNIX soaks recovered all tracked FDs/threads/children. Rendered GUI TSan and launcher leak checks retain the external-library limitations described above; native and extended soaks remain open |
 
 ## Protocol work in more detail
@@ -77,7 +77,7 @@ The wire model uses {cmd,target?,args?} and response shape {ok,result?,error?}.
 
 - Keep the request shape {cmd,target?,args?} and response shape {ok,result?,error?}.
   Event cursors pair a run UUID with the last scanned sequence.
-- Maintain the generated 93-command catalog, strict argument validation and
+- Maintain the generated 94-command catalog, strict argument validation and
   lifecycle/capability fixtures. Align accepted persisted strings with layout
   validation and add save/restore round-trip coverage.
 - HTML/HUD overlays and single-connection blocking prompts are implemented. Continue native platform and failure-recovery validation.

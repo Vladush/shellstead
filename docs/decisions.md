@@ -295,7 +295,7 @@ This Git repository/bundle is the source handoff; the separate .deb is installed
 with the target system's package manager.
 
 Sources: [dependencies](dependencies.md), [CI](../.github/workflows/ci.yml),
-[repository handoff](local-repository.md), [Linux package](installation-linux.md).
+[offline export](../CONTRIBUTING.md#offline--air-gapped-export), [Linux package](installation-linux.md).
 
 ## Overlay file execution boundary — 2026-11-11
 
