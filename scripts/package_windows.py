@@ -56,6 +56,20 @@ def locate_executable(build, configuration, name):
     raise FileNotFoundError(f"Missing built binary {name} in {build}")
 
 
+def locate_webengine_plugin(build, configuration):
+    name = "shellstead-webengine.dll"
+    candidates = (
+        build / configuration / "webengine" / name,
+        build / "webengine" / name,
+        build / configuration / name,
+        build / name,
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(f"Missing built WebEngine plugin {name} in {build}")
+
+
 def resolve_qt_paths(qt_arg):
     qt = Path(qt_arg).resolve()
     qmake = None
@@ -283,6 +297,7 @@ def main():
     muxd_bin = locate_executable(build, a.configuration, "shellstead-muxd.exe")
     ctl_bin = locate_executable(build, a.configuration, "shellsteadctl.exe")
     headless_bin = locate_executable(build, a.configuration, "shellstead-headless.exe")
+    webengine_plugin = locate_webengine_plugin(build, a.configuration)
 
     version = run(shellstead_bin, "--version")
     cmake_rev_match = re.search(r"^SHELLSTEAD_PACKAGE_REVISION:STRING=(.*)$", cache, re.M)
@@ -310,6 +325,11 @@ def main():
         qml_scan.mkdir()
         copy_file(REPO / "src/gui/qml/Main.qml", qml_scan / "Main.qml")
         copy_file(REPO / "src/gui/qml/SessionView.qml", qml_scan / "SessionView.qml")
+        copy_file(REPO / "src/gui/qml/WebOverlay.qml", qml_scan / "WebOverlay.qml")
+
+        webengine_dir = bin_dir / "webengine"
+        copy_file(webengine_plugin, webengine_dir / webengine_plugin.name)
+        copy_file(REPO / "src/gui/qml/WebOverlay.qml", webengine_dir / "WebOverlay.qml")
 
         deploy_env = os.environ.copy()
         deploy_env["PATH"] = str(qt_info["prefix"] / "bin") + os.pathsep + deploy_env.get("PATH", "")
@@ -317,7 +337,6 @@ def main():
             qt_info["windeployqt"],
             "--release",
             "--force",
-            "--no-translations",
             "--no-compiler-runtime",
             "--no-opengl-sw",
             "--no-system-d3d-compiler",
@@ -337,6 +356,20 @@ def main():
             "platforms/qwindows.dll",
             "imageformats/qsvg.dll",
             "iconengines/qsvgicon.dll",
+            "webengine/shellstead-webengine.dll",
+            "webengine/WebOverlay.qml",
+            "QtWebEngineProcess.exe",
+            "Qt6WebEngineCore.dll",
+            "Qt6WebEngineQuick.dll",
+            "qml/QtWebEngine/qmldir",
+            "qml/QtWebEngine/qtwebenginequickplugin.dll",
+            "qml/QtWebEngine/ControlsDelegates/qmldir",
+            "resources/qtwebengine_resources.pak",
+            "resources/qtwebengine_resources_100p.pak",
+            "resources/qtwebengine_resources_200p.pak",
+            "resources/icudtl.dat",
+            "resources/v8_context_snapshot.bin",
+            "translations/qtwebengine_locales/en-US.pak",
         )
         missing_qt = [rel for rel in required_rel if not (bin_dir / rel).is_file()]
         if missing_qt:
