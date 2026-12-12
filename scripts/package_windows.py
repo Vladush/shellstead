@@ -48,6 +48,27 @@ def copy_tree_filtered(source_dir, target_dir):
             copy_file(item, target_dir / item.relative_to(source_dir))
 
 
+def copy_qt_runtime_file(qt_prefix, bin_dir, relative):
+    """Copy a runtime file that windeployqt may omit from its Qt SDK source.
+
+    windeployqt is not exhaustive for optional QML plugins (notably
+    QtPositioningQuick and QtWebEngine ControlsDelegates). Prefer the SDK copy
+    over failing a release for a file that is present but not auto-deployed.
+    """
+    target = bin_dir / relative
+    if target.is_file():
+        return True
+    if relative.startswith(("qml/", "resources/", "translations/")):
+        candidates = [qt_prefix / relative]
+    else:
+        candidates = [qt_prefix / "bin" / relative, qt_prefix / relative]
+    for source in candidates:
+        if source.is_file():
+            copy_file(source, target)
+            return True
+    return False
+
+
 def locate_executable(build, configuration, name):
     for folder in (build / configuration, build):
         candidate = folder / name
@@ -381,9 +402,20 @@ def main():
                 "resources/v8_context_snapshot.bin",
                 "translations/qtwebengine_locales/en-US.pak",
             ]
+        # windeployqt does not always recurse into optional QML plugin
+        # directories or deploy quick-module DLLs even when the SDK contains
+        # them. Fill those gaps from the same Qt prefix before verifying.
+        for relative in required_rel:
+            copy_qt_runtime_file(qt_info["prefix"], bin_dir, relative)
+        if webengine_plugin is not None:
+            for relative_dir in ("qml/QtWebEngine", "qml/QtPositioning", "qml/QtWebChannel"):
+                source = qt_info["prefix"] / relative_dir
+                if source.is_dir():
+                    copy_tree_filtered(source, bin_dir / relative_dir)
+
         missing_qt = [rel for rel in required_rel if not (bin_dir / rel).is_file()]
         if missing_qt:
-            raise RuntimeError(f"windeployqt missed required Qt runtime files: {missing_qt}")
+            raise RuntimeError(f"Qt SDK and windeployqt lack required runtime files: {missing_qt}")
 
         crt_dlls = find_msvc_crt_dlls(cache)
         if not crt_dlls:
