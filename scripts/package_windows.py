@@ -297,7 +297,8 @@ def main():
     muxd_bin = locate_executable(build, a.configuration, "shellstead-muxd.exe")
     ctl_bin = locate_executable(build, a.configuration, "shellsteadctl.exe")
     headless_bin = locate_executable(build, a.configuration, "shellstead-headless.exe")
-    webengine_plugin = locate_webengine_plugin(build, a.configuration)
+    webengine_enabled = re.search(r"^SHELLSTEAD_WEBENGINE:BOOL=ON$", cache, re.M) is not None
+    webengine_plugin = locate_webengine_plugin(build, a.configuration) if webengine_enabled else None
 
     version = run(shellstead_bin, "--version")
     cmake_rev_match = re.search(r"^SHELLSTEAD_PACKAGE_REVISION:STRING=(.*)$", cache, re.M)
@@ -325,11 +326,13 @@ def main():
         qml_scan.mkdir()
         copy_file(REPO / "src/gui/qml/Main.qml", qml_scan / "Main.qml")
         copy_file(REPO / "src/gui/qml/SessionView.qml", qml_scan / "SessionView.qml")
-        copy_file(REPO / "src/gui/qml/WebOverlay.qml", qml_scan / "WebOverlay.qml")
+        if webengine_plugin is not None:
+            copy_file(REPO / "src/gui/qml/WebOverlay.qml", qml_scan / "WebOverlay.qml")
 
-        webengine_dir = bin_dir / "webengine"
-        copy_file(webengine_plugin, webengine_dir / webengine_plugin.name)
-        copy_file(REPO / "src/gui/qml/WebOverlay.qml", webengine_dir / "WebOverlay.qml")
+        if webengine_plugin is not None:
+            webengine_dir = bin_dir / "webengine"
+            copy_file(webengine_plugin, webengine_dir / webengine_plugin.name)
+            copy_file(REPO / "src/gui/qml/WebOverlay.qml", webengine_dir / "WebOverlay.qml")
 
         deploy_env = os.environ.copy()
         deploy_env["PATH"] = str(qt_info["prefix"] / "bin") + os.pathsep + deploy_env.get("PATH", "")
@@ -347,7 +350,7 @@ def main():
             env=deploy_env,
         )
 
-        required_rel = (
+        required_rel = [
             "Qt6Core.dll",
             "Qt6Gui.dll",
             "Qt6Quick.dll",
@@ -356,25 +359,28 @@ def main():
             "platforms/qwindows.dll",
             "imageformats/qsvg.dll",
             "iconengines/qsvgicon.dll",
-            "webengine/shellstead-webengine.dll",
-            "webengine/WebOverlay.qml",
-            "QtWebEngineProcess.exe",
-            "Qt6WebEngineCore.dll",
-            "Qt6WebEngineQuick.dll",
-            "Qt6WebChannel.dll",
-            "Qt6WebChannelQuick.dll",
-            "Qt6Positioning.dll",
-            "Qt6PositioningQuick.dll",
-            "qml/QtWebEngine/qmldir",
-            "qml/QtWebEngine/qtwebenginequickplugin.dll",
-            "qml/QtWebEngine/ControlsDelegates/qmldir",
-            "resources/qtwebengine_resources.pak",
-            "resources/qtwebengine_resources_100p.pak",
-            "resources/qtwebengine_resources_200p.pak",
-            "resources/icudtl.dat",
-            "resources/v8_context_snapshot.bin",
-            "translations/qtwebengine_locales/en-US.pak",
-        )
+        ]
+        if webengine_plugin is not None:
+            required_rel += [
+                "webengine/shellstead-webengine.dll",
+                "webengine/WebOverlay.qml",
+                "QtWebEngineProcess.exe",
+                "Qt6WebEngineCore.dll",
+                "Qt6WebEngineQuick.dll",
+                "Qt6WebChannel.dll",
+                "Qt6WebChannelQuick.dll",
+                "Qt6Positioning.dll",
+                "Qt6PositioningQuick.dll",
+                "qml/QtWebEngine/qmldir",
+                "qml/QtWebEngine/qtwebenginequickplugin.dll",
+                "qml/QtWebEngine/ControlsDelegates/qmldir",
+                "resources/qtwebengine_resources.pak",
+                "resources/qtwebengine_resources_100p.pak",
+                "resources/qtwebengine_resources_200p.pak",
+                "resources/icudtl.dat",
+                "resources/v8_context_snapshot.bin",
+                "translations/qtwebengine_locales/en-US.pak",
+            ]
         missing_qt = [rel for rel in required_rel if not (bin_dir / rel).is_file()]
         if missing_qt:
             raise RuntimeError(f"windeployqt missed required Qt runtime files: {missing_qt}")

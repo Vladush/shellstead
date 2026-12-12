@@ -50,11 +50,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Source: "{#MyStageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Shellstead"; Filename: "{app}\bin\shellstead.exe"
-Name: "{autodesktop}\Shellstead"; Filename: "{app}\bin\shellstead.exe"; Tasks: desktopicon
+Name: "{group}\Shellstead"; Filename: "{app}\bin\shellstead.exe"; WorkingDir: "{userprofile}"
+Name: "{autodesktop}\Shellstead"; Filename: "{app}\bin\shellstead.exe"; Tasks: desktopicon; WorkingDir: "{userprofile}"
 
 [Run]
-Filename: "{app}\bin\shellstead.exe"; Description: "{cm:LaunchProgram,Shellstead}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\bin\shellstead.exe"; Description: "{cm:LaunchProgram,Shellstead}"; WorkingDir: "{userprofile}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 procedure StopRunningDaemon(ForInstall: Boolean);

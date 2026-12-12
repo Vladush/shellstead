@@ -102,6 +102,14 @@ std::string random_hex(std::size_t bytes);
 std::string uuid();
 std::string environment_value(const char* key);
 std::string default_socket();
+// Client-side discovery: prefer an explicit SHELLSTEAD_SOCKET, then an existing
+// AF_UNIX endpoint, then the daemon's private <socket>.ready.json TCP metadata.
+// The result is never used to bind a server.
+[[nodiscard]] std::string default_client_endpoint();
+// Token file paired with default_client_endpoint(): SHELLSTEAD_TOKEN_FILE wins,
+// otherwise the private shellstead.token beside the default state endpoint.
+// Returns an empty string when no deterministic token file exists.
+[[nodiscard]] std::string default_token_path();
 void private_directory(std::string_view path);
 void write_private_file(std::string_view path, std::string_view contents);
 [[nodiscard]] bool is_loopback_tcp_endpoint(std::string_view endpoint) noexcept;

@@ -135,6 +135,26 @@ with tempfile.TemporaryDirectory(prefix='shellstead-') as directory:
         env = dict(os.environ, SHELLSTEAD_SOCKET=cli_endpoint, SHELLSTEAD_TOKEN_FILE=str(token_file))
         implicit = subprocess.run([cli, 'tree', '--json'], env=env, capture_output=True, text=True, timeout=5)
         assert implicit.returncode == 0
+        if opts.tcp_only:
+            # A TCP-only GUI/daemon publishes readiness metadata. Clients must
+            # discover it when no endpoint is configured, as on Windows where the
+            # GUI defaults to authenticated loopback TCP.
+            ready_file = root / 'shellstead.sock.ready.json'
+            ready_file.write_text(
+                json.dumps({'ready': True, 'socket': cli_endpoint, 'protocol': 1}) + '\n',
+                encoding='utf8',
+            )
+            discovered_env = dict(
+                os.environ,
+                SHELLSTEAD_STATE_DIR=str(root),
+                SHELLSTEAD_SOCKET='',
+                SHELLSTEAD_TOKEN_FILE='',
+            )
+            discovered = subprocess.run(
+                [cli, 'tree', '--json'], env=discovered_env, capture_output=True, text=True, timeout=5,
+            )
+            assert discovered.returncode == 0, discovered.stderr
+            assert json.loads(discovered.stdout)['ok']
         second = subprocess.run([host, *mode, '--tcp-port', '0', '--socket', str(endpoint), '--', *program], capture_output=True, timeout=10)
         assert second.returncode != 0
         assert run_cli('tree')['ok'], 'second host must not unlink live endpoint'

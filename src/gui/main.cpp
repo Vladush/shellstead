@@ -72,9 +72,14 @@ struct ScopedQtMessageFilter {
 
 int main(int argc, char** argv) {
 #ifdef Q_OS_WIN
-    const bool needOut = GetStdHandle(STD_OUTPUT_HANDLE) == nullptr;
-    const bool needErr = GetStdHandle(STD_ERROR_HANDLE) == nullptr;
+    const auto missing_std_handle = [](DWORD which) {
+        const HANDLE handle = GetStdHandle(which);
+        return handle == nullptr || handle == INVALID_HANDLE_VALUE;
+    };
+    const bool needOut = missing_std_handle(STD_OUTPUT_HANDLE);
+    const bool needErr = missing_std_handle(STD_ERROR_HANDLE);
     if ((needOut || needErr) && AttachConsole(ATTACH_PARENT_PROCESS) != 0) {
+        SetConsoleOutputCP(CP_UTF8);
         FILE* stream = nullptr;
         if (needOut) std::ignore = freopen_s(&stream, "CONOUT$", "w", stdout);
         if (needErr) std::ignore = freopen_s(&stream, "CONOUT$", "w", stderr);
@@ -83,10 +88,14 @@ int main(int argc, char** argv) {
     CLI::App cli{"shellstead native terminal"}; argv = cli.ensure_utf8(argv);
     cli.set_version_flag("--version", SHELLSTEAD_VERSION);
     std::string endpoint, token_file, window, screenshot, graphics = "auto", webengine_override;
-    bool no_start = false, tcp_only = false, unix_socket = false, no_webengine = false; int quit_after = 0;
+    bool no_start = false, tcp_only = false, no_webengine = false;
+#ifdef Q_OS_WIN
+    bool unix_socket = false;
+#endif
+    int quit_after = 0;
     cli.add_option("--socket", endpoint); cli.add_option("--token-file", token_file); cli.add_option("--window", window);
     cli.add_flag("--no-start", no_start);
-    auto* tcp_only_flag = cli.add_flag("--tcp-only", tcp_only);
+    [[maybe_unused]] auto* tcp_only_flag = cli.add_flag("--tcp-only", tcp_only);
 #ifdef Q_OS_WIN
     auto* unix_socket_flag = cli.add_flag("--unix-socket", unix_socket,
         "Use AF_UNIX instead of the default authenticated loopback TCP transport");

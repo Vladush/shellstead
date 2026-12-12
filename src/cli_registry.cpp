@@ -102,8 +102,8 @@ std::optional<int> generated_command_cli(int argc, char** argv) {
         if (spec.at("target").at("kind") != "none") request["target"] = target;
         const auto valid = shellstead::validate_request(request);
         if (!valid) throw std::runtime_error(valid.error().message);
-        if (socket.empty()) socket = shellstead::default_socket();
-        if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+        if (socket.empty()) socket = shellstead::default_client_endpoint();
+        if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::default_token_path();
         if (!token_file.empty()) request["token"] = shellstead::read_token(token_file);
         const bool blocking = arguments.value("block", false) || command == "session.wait" ||
             command == "shellstead.wait" || command == "msg.wait";
@@ -257,8 +257,8 @@ std::optional<int> registry_cli(int argc, char** argv) {
 #endif
         }
         if (batch->parsed()) {
-            if (socket.empty()) socket = shellstead::default_socket();
-            if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+            if (socket.empty()) socket = shellstead::default_client_endpoint();
+            if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::default_token_path();
             const std::string token = token_file.empty() ? std::string{} : shellstead::read_token(token_file);
             std::string line;
             while (std::getline(std::cin, line)) {
@@ -293,8 +293,8 @@ std::optional<int> registry_cli(int argc, char** argv) {
         if (!target.empty()) request["target"] = target;
         const auto validation = shellstead::validate_request(request);
         if (!validation) throw std::runtime_error(validation.error().message);
-        if (socket.empty()) socket = shellstead::default_socket();
-        if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+        if (socket.empty()) socket = shellstead::default_client_endpoint();
+        if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::default_token_path();
         if (!token_file.empty()) request["token"] = shellstead::read_token(token_file);
         const bool blocking = request.at("args").value("block", false) || command == "session.wait" ||
             command == "shellstead.wait" || command == "msg.wait";

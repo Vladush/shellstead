@@ -100,6 +100,42 @@ std::string default_socket() {
 #endif
 }
 
+namespace {
+[[nodiscard]] bool path_exists(std::string_view path) noexcept {
+    std::error_code ec;
+    return std::filesystem::exists(fs_path(path), ec);
+}
+} // namespace
+
+std::string default_client_endpoint() {
+    const auto configured = default_socket();
+    if (configured.starts_with("tcp://")) return configured;
+    // A live AF_UNIX listener keeps clients on the zero-configuration path.
+    // Only consult readiness metadata when that endpoint is absent; this avoids
+    // letting a stale ready file redirect an explicitly configured AF_UNIX daemon.
+    if (path_exists(configured)) return configured;
+    const auto ready = configured + ".ready.json";
+    if (path_exists(ready)) {
+        try {
+            return read_ready_endpoint(ready, true);
+        } catch (const std::exception&) {
+            // Fall through to the configured path and let the caller report a
+            // transport error with the user's original endpoint.
+        }
+    }
+    return configured;
+}
+
+std::string default_token_path() {
+    if (auto value = raw_environment_value("SHELLSTEAD_TOKEN_FILE"); !value.empty()) return value;
+    const auto configured = default_socket();
+    if (configured.starts_with("tcp://")) return {};
+    const auto parent = fs_path(configured).parent_path();
+    if (parent.empty()) return {};
+    auto candidate = fs_string(parent / "shellstead.token");
+    return path_exists(candidate) ? candidate : std::string{};
+}
+
 #ifdef _WIN32
 namespace detail {
 BOOL WINAPI windows_ctrl_handler(DWORD event) noexcept {

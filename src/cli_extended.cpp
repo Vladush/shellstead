@@ -218,8 +218,8 @@ std::optional<int> extended_cli(int argc, char** argv) {
                 }
             }
         }
-        if (socket.empty()) socket = shellstead::default_socket();
-        if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+        if (socket.empty()) socket = shellstead::default_client_endpoint();
+        if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::default_token_path();
         const std::string token = token_file.empty() ? std::string{} : shellstead::read_token(token_file);
         auto send = [&](shellstead::Json request, int timeout = 5) {
             if (!token.empty()) request["token"] = token;

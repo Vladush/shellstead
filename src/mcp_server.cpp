@@ -226,9 +226,9 @@ ReadLineStatus read_bounded_line(std::istream& in, std::string& line, std::size_
 
 int run_mcp_server(const McpOptions& options) {
     const auto mcp_tools = make_tools(options.profile);
-    const auto endpoint = options.socket.empty() ? default_socket() : options.socket;
+    const auto endpoint = options.socket.empty() ? default_client_endpoint() : options.socket;
     auto token_path = options.token_file;
-    if (token_path.empty() && endpoint.starts_with("tcp://")) token_path = environment_value("SHELLSTEAD_TOKEN_FILE");
+    if (token_path.empty() && endpoint.starts_with("tcp://")) token_path = default_token_path();
     std::mutex output_mutex;
     std::atomic<std::size_t> inflight_reply_bytes{0};
 

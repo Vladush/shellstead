@@ -63,6 +63,7 @@ Runtime options:
 - `--graphics auto|vulkan|opengl|metal|d3d11|d3d12` — choose QRhi backend (Qt software scenegraph is unsupported).
 - `--tcp-only` — explicit authenticated `127.0.0.1` loopback TCP transport when `AF_UNIX` is unavailable.
 - Windows GUI defaults to authenticated loopback TCP because AF_UNIX peer-process checks vary by Windows build; pass `--unix-socket` to opt into AF_UNIX.
+- Without `--socket`, `shellsteadctl` and the MCP server discover a TCP-only GUI daemon from the private `<socket>.ready.json` metadata and its paired `shellstead.token`; an existing AF_UNIX endpoint still takes precedence.
 
 ## Packages & Releases
 

@@ -8,6 +8,9 @@
 #include <optional>
 #include <stop_token>
 #include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 std::optional<int> registry_cli(int argc, char** argv);
 std::optional<int> extended_cli(int argc, char** argv);
@@ -37,10 +40,10 @@ struct Options {
     [[nodiscard]] std::pair<shellstead::Json, std::string> send(const shellstead::Json& request,
                                                                 int timeout_seconds = 5,
                                                                 std::stop_token cancel = {}) const {
-        auto endpoint = socket.empty() ? shellstead::default_socket() : socket;
+        auto endpoint = socket.empty() ? shellstead::default_client_endpoint() : socket;
         auto token_path = token_file;
         if (token_path.empty() && endpoint.starts_with("tcp://")) {
-            token_path = shellstead::environment_value("SHELLSTEAD_TOKEN_FILE");
+            token_path = shellstead::default_token_path();
         }
         const shellstead::Json* wire = &request;
         shellstead::Json with_token;
@@ -114,7 +117,12 @@ int print_response(const Options& options, const shellstead::Json& response, con
 } // namespace
 
 int main(int argc, char** argv) {
-#ifndef _WIN32
+#ifdef _WIN32
+    // ConPTY transports UTF-8, but a Win32 console defaults to the OEM code
+    // page. Without this, multi-byte names and paths are emitted as mojibake.
+    SetConsoleCP(CP_UTF8);
+    SetConsoleOutputCP(CP_UTF8);
+#else
     std::signal(SIGPIPE, SIG_IGN);
 #endif
     if (auto result = registry_cli(argc, argv)) return *result;
