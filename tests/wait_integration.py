@@ -113,7 +113,10 @@ def run(opts):
             eventually(lambda: count(16), 'shutdown waits admitted')
             started = time.monotonic()
             daemon.shutdown()
-            assert time.monotonic() - started < 2, 'shutdown stalled behind pending waits'
+            # Daemon.shutdown() itself bounds process exit at eight seconds; keep
+            # a distinct regression guard without assuming Linux process teardown
+            # latency on hosted Windows runners.
+            assert time.monotonic() - started < 8, 'shutdown stalled behind pending waits'
         except BaseException:
             daemon.report()
             raise

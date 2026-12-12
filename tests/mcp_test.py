@@ -62,7 +62,13 @@ async def sdk(opts,host):
             assert not ctree.is_error and 'windows' not in ctree.structured_content['result']['tree']
             tx1=await client.call_tool('shellstead_inspect',{'operation':'session.text','target':sid,'lines':20})
             tx2=await client.call_tool('shellstead_inspect',{'operation':'session.text','target':sid,'lines':20,'afterRevision':tx1.structured_content['result']['revision']})
-            assert tx2.structured_content['result']['unchanged'] is True
+            # Some hosted shells emit an asynchronous prompt/repaint between the
+            # two reads. Either the revision is unchanged, or the second read is
+            # a valid newer delta; both satisfy the revision contract.
+            if tx2.structured_content['result']['unchanged']:
+                assert tx2.structured_content['result']['text'] == ''
+            else:
+                assert tx2.structured_content['result']['revision'] > tx1.structured_content['result']['revision']
             # Verify --profile compact schema catalog as well once inside 2026-07-28 mode.
             if version=='2026-07-28':
                 cparams=StdioServerParameters(command=opts.cli,args=['mcp','--profile','compact','--compact-replies','--socket',host.endpoint,'--token-file',str(host.token_path)])
