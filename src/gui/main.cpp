@@ -20,10 +20,13 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <span>
 #include <string>
+#include <tuple>
+#include <utility>
 #ifdef Q_OS_WIN
 #include <cstdio>
 #include <windows.h>
