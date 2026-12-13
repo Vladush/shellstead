@@ -217,10 +217,17 @@ def build_bundled_webengine(*, work: Path, output: Path, plugin_so: Path, overla
             path = soname_paths.get(needed)
             if path is None:
                 raise RuntimeError(f"Cannot map WebEngine dependency: {needed}")
-            try:
-                package = run("dpkg", "-S", path).splitlines()[0].split(":", 1)[0].strip()
-            except subprocess.CalledProcessError as error:
-                raise RuntimeError(f"Cannot find Debian package for WebEngine dependency: {needed}") from error
+            package = None
+            # Merged-/usr systems expose loader paths under /lib while dpkg
+            # records the real /usr/lib file. Follow symlinks before querying.
+            for candidate in dict.fromkeys((path, os.path.realpath(path))):
+                try:
+                    package = run("dpkg", "-S", candidate).splitlines()[0].split(":", 1)[0].strip()
+                    break
+                except subprocess.CalledProcessError:
+                    continue
+            if package is None:
+                raise RuntimeError(f"Cannot find Debian package for WebEngine dependency: {needed}")
         name = package.split(" ", 1)[0]
         previous = deps_by_name.get(name)
         if previous is None or ("(" in package and "(" not in previous):
