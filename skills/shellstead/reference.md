@@ -1887,7 +1887,8 @@ Mutates state: true.
         "primary",
         "split",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ]
     },
     "paneID": {
@@ -2090,7 +2091,8 @@ Mutates state: true.
         "right",
         "scratch",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ],
       "default": "other",
       "description": "Target pane by role or visual position (left/right/top/bottom)"
@@ -2204,7 +2206,8 @@ Mutates state: true.
         "left",
         "right",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ],
       "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
@@ -2277,7 +2280,8 @@ Mutates state: false.
         "left",
         "right",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ],
       "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
@@ -2382,6 +2386,11 @@ Mutates state: true.
     "window": {
       "type": "string",
       "description": "Target window ID or 'active'"
+    },
+    "activationToken": {
+      "type": "string",
+      "maxLength": 512,
+      "description": "Wayland activation token used to focus the Quick Terminal on show"
     }
   },
   "result": {
@@ -2430,8 +2439,6 @@ Mutates state: true.
 }
 ```
 
-Events: tree.changed.
-
 ## `quick.text`
 
 Retrieve text from the Quick Terminal
@@ -2471,6 +2478,171 @@ Mutates state: false.
   }
 }
 ```
+
+## `quick.close`
+
+Close the Quick Terminal and cancel any in-flight spawn
+
+Target: none (optional).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "window": {
+      "type": "string",
+      "description": "Target window ID or 'active'"
+    }
+  },
+  "result": {
+    "type": "object"
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "domain": "ok=false with an explicit operation failure"
+  }
+}
+```
+
+Events: tree.changed.
+
+## `quick.prefs`
+
+Read or partially update daemon-wide Quick Terminal preferences
+
+Target: none (optional).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "widthPercent": {
+      "type": "integer",
+      "minimum": 40,
+      "maximum": 100,
+      "description": "Visor width percentage of the target screen"
+    },
+    "heightPercent": {
+      "type": "integer",
+      "minimum": 20,
+      "maximum": 90,
+      "description": "Visor height percentage of the target screen"
+    },
+    "align": {
+      "type": "string",
+      "enum": [
+        "center",
+        "left",
+        "right"
+      ],
+      "description": "Horizontal visor alignment"
+    },
+    "pinned": {
+      "type": "boolean",
+      "description": "Keep the visor open when it loses focus"
+    },
+    "autoHideOnBlur": {
+      "type": "boolean",
+      "description": "Hide the visor when focus moves elsewhere"
+    },
+    "followCursorScreen": {
+      "type": "boolean",
+      "description": "Open on the screen under the pointer"
+    },
+    "closeToTray": {
+      "type": "boolean",
+      "description": "Hide the main window instead of quitting"
+    },
+    "hotkey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Preferred global shortcut"
+    }
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "quick": {
+        "type": "object"
+      }
+    },
+    "required": [
+      "quick"
+    ]
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "domain": "ok=false with an explicit operation failure"
+  }
+}
+```
+
+Events: tree.changed.
+
+## `quick.promote`
+
+Promote the Quick Terminal pane into a new session in a workspace
+
+Target: none (optional).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "window": {
+      "type": "string",
+      "description": "Target window ID or 'active'"
+    },
+    "workspace": {
+      "type": "string",
+      "default": "active",
+      "description": "Destination workspace ID, name, or 'active'"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Name for the promoted session"
+    },
+    "noSelect": {
+      "type": "boolean",
+      "default": false,
+      "description": "Do not select the promoted session"
+    }
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "paneID": {
+        "type": "string"
+      },
+      "workspace": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "paneID",
+      "workspace"
+    ]
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "domain": "ok=false with an explicit operation failure"
+  }
+}
+```
+
+Events: session.created, tree.changed.
 
 ## `session.overlay.open`
 
@@ -3489,7 +3661,8 @@ Mutates state: false.
         "right",
         "scratch",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ],
       "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
@@ -3566,7 +3739,8 @@ Mutates state: false.
         "right",
         "scratch",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ],
       "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
@@ -3691,7 +3865,8 @@ Mutates state: true.
         "right",
         "scratch",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ],
       "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
@@ -3838,7 +4013,8 @@ Mutates state: true.
         "right",
         "scratch",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ],
       "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
@@ -3938,7 +4114,8 @@ Mutates state: false.
         "right",
         "scratch",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ],
       "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
@@ -4042,7 +4219,8 @@ Mutates state: true.
         "right",
         "scratch",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ],
       "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
@@ -4162,7 +4340,8 @@ Mutates state: true.
         "right",
         "scratch",
         "top",
-        "bottom"
+        "bottom",
+        "quick"
       ],
       "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
