@@ -36,7 +36,7 @@ std::string family(std::string_view cmd, const Json& spec) {
     if (cmd.starts_with("shellstead.")) return "shellstead_daemon";
     if (cmd == "session.status" || cmd.starts_with("session.hud.")) return "shellstead_status";
     if (cmd.starts_with("msg.")) return "shellstead_message";
-    if (cmd == "session.type" || cmd.starts_with("quick.")) return "shellstead_input";
+    if (cmd == "session.type" || cmd == "quick.type") return "shellstead_input";
     if (cmd == "session.split" || cmd == "session.split.close" || cmd == "session.scratch" ||
         cmd == "session.focus" || cmd == "session.resize") {
         return "shellstead_surface";

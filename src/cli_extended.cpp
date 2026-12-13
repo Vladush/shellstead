@@ -123,6 +123,15 @@ std::optional<int> extended_cli(int argc, char** argv) {
     common(quick_text);
     quick_text->add_flag("--all", all);
     quick_text->callback([&] { command = "quick.text"; });
+    auto* quick_close = quick->add_subcommand("close");
+    common(quick_close);
+    quick_close->callback([&] { command = "quick.close"; });
+    auto* quick_promote = quick->add_subcommand("promote");
+    common(quick_promote);
+    quick_promote->add_option("--name", name);
+    quick_promote->add_option("--workspace", workspace);
+    quick_promote->add_flag("--no-select", no_select);
+    quick_promote->callback([&] { command = "quick.promote"; });
     auto modal_options = [&](CLI::App* cmd, bool pick) {
         common(cmd);
         cmd->add_flag("--no-block", no_block);
@@ -185,6 +194,11 @@ std::optional<int> extended_cli(int argc, char** argv) {
         }
         if (command == "quick.type") args["text"] = text;
         if (command == "quick.text" && all) args["all"] = true;
+        if (command == "quick.promote") {
+            if (!name.empty()) args["name"] = name;
+            if (!workspace.empty()) args["workspace"] = workspace;
+            if (no_select) args["noSelect"] = true;
+        }
         if (command == "pick.open") {
             const std::string data = shellstead::read_bounded_stream(std::cin, shellstead::request_limit);
             const auto first = data.find_first_not_of(" \t\n\r");
