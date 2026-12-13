@@ -25,10 +25,10 @@
 #include <mutex>
 #include <span>
 #include <string>
-#include <tuple>
 #include <utility>
 #ifdef Q_OS_WIN
 #include <cstdio>
+#include <tuple>
 #include <windows.h>
 #endif
 
