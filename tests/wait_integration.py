@@ -72,9 +72,12 @@ def run(opts):
             overlay = pending('session.overlay.open', {'command': command, 'block': True}, sid)
             eventually(lambda: count(19), 'all mixed waits admitted')
             responsive()
+            def visible_overlay_id():
+                overlays = view()['tree']['workspaces'][0]['sessions'][0].get('overlays', [])
+                return overlays[0]['id'] if overlays else None
+            overlay_id = eventually(visible_overlay_id, 'overlay did not become visible')
             snapshot = view()
             ask = next(item['id'] for item in snapshot['dialogs'] if item['kind'] == 'ask')
-            overlay_id = snapshot['tree']['workspaces'][0]['sessions'][0]['overlays'][0]['id']
             daemon.rpc('session.status', {'status': 'completed'}, sid)
             for wait in waits:
                 assert wait.read()['result']['status'] == 'completed'
