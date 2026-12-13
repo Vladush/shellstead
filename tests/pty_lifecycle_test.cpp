@@ -327,7 +327,10 @@ void concurrent_spawns_do_not_leak_fds(const std::string& executable) {
                     record_error("failing execve spawn unexpectedly succeeded");
                     break;
                 }
-                if (std::chrono::steady_clock::now() - started > 500ms) {
+                // A genuinely leaked pipe blocks until a sibling child execs or
+                // exits; that is effectively unbounded. A loaded hosted macOS
+                // runner can otherwise spend >500 ms scheduling the siblings.
+                if (std::chrono::steady_clock::now() - started > 5s) {
                     record_error("failing spawn waited on a leaked error pipe held by a sibling child");
                     break;
                 }
