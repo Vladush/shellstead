@@ -108,6 +108,50 @@ bool toggle(const Json& args, bool current) {
     throw std::runtime_error("mode must be on/show, off/hide or toggle");
 }
 
+Json default_quick_prefs() {
+    return {{"widthPercent", 90}, {"heightPercent", 48}, {"align", "center"}, {"pinned", false},
+        {"autoHideOnBlur", true}, {"followCursorScreen", true}, {"closeToTray", false}, {"hotkey", "Ctrl+`"}};
+}
+
+// Partial update: every supplied field is validated before it replaces the
+// current value; unknown or malformed fields abort the whole update.
+Json sanitize_quick_prefs(const Json& update, Json prefs) {
+    for (auto it = update.begin(); it != update.end(); ++it) {
+        const auto& key = it.key();
+        const auto& value = it.value();
+        if (key == "widthPercent" || key == "heightPercent") {
+            if (!value.is_number_integer()) throw std::runtime_error(key + " must be an integer");
+            const auto number = value.get<int>();
+            const int low = key == "widthPercent" ? 40 : 20;
+            const int high = key == "widthPercent" ? 100 : 90;
+            if (number < low || number > high) {
+                throw std::runtime_error(key + " must be between " + std::to_string(low) + " and " + std::to_string(high));
+            }
+            prefs[key] = number;
+        } else if (key == "align") {
+            if (!value.is_string()) throw std::runtime_error("align must be a string");
+            const auto& text = value.get_ref<const std::string&>();
+            if (text != "center" && text != "left" && text != "right") {
+                throw std::runtime_error("align must be center, left or right");
+            }
+            prefs[key] = text;
+        } else if (key == "pinned" || key == "autoHideOnBlur" || key == "followCursorScreen" || key == "closeToTray") {
+            if (!value.is_boolean()) throw std::runtime_error(key + " must be a boolean");
+            prefs[key] = value;
+        } else if (key == "hotkey") {
+            if (!value.is_string()) throw std::runtime_error("hotkey must be a string");
+            const auto& text = value.get_ref<const std::string&>();
+            if (text.empty() || text.size() > 64 || contains_control_chars(text)) {
+                throw std::runtime_error("hotkey must be 1..64 printable characters");
+            }
+            prefs[key] = text;
+        } else {
+            throw std::runtime_error("unsupported quick preference: " + key);
+        }
+    }
+    return prefs;
+}
+
 std::uint64_t parse_sequence(std::string_view s) {
     std::uint64_t result = 0;
     if (!parse_uint(s, result)) throw std::runtime_error("invalid sequence");
@@ -291,8 +335,12 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
     std::map<std::string, std::shared_ptr<Job>, std::less<>> jobs;
     std::deque<std::string> completed;
     std::map<std::string, Client, std::less<>> clients;
+    Json quick_prefs = default_quick_prefs();
     std::shared_ptr<Pane> quick;
     std::string quick_window;
+    std::string quick_activation_token;
+    std::uint64_t quick_activation_seq = 0;
+    Clock::time_point quick_activation_deadline = Clock::time_point::min();
     bool quick_visible = false, stopping = false, layout_dirty = false;
     std::uint64_t revision = 1, dispatch_count = 0, tick_count = 0, creation_commit_count = 0;
     double lock_wait_total_ms = 0, lock_wait_max_ms = 0, dispatch_hold_max_ms = 0, tick_hold_max_ms = 0, creation_commit_hold_max_ms = 0;
@@ -1447,7 +1495,8 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
     }
 
     Json layout_snapshot() const {
-        Json saved = {{"version", 1}, {"restoreMode", options.restore_mode}, {"windows", Json::array()}};
+        Json saved = {{"version", 1}, {"restoreMode", options.restore_mode}, {"windows", Json::array()},
+            {"quick", quick_prefs}};
         for (std::size_t wi = 0; wi < windows.size(); ++wi) {
             const auto& w = windows.at(wi);
             if (w.id == selected_window) saved.emplace("selectedWindow", wi);
@@ -1597,8 +1646,13 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 }
             }
         }
+        auto prefs = default_quick_prefs();
+        if (!saved.is_null() && saved.contains("quick")) {
+            prefs = sanitize_quick_prefs(saved.at("quick"), std::move(prefs));
+        }
         std::scoped_lock lock(mutex);
         windows = std::move(candidate);
+        quick_prefs = std::move(prefs);
         options.restore_mode = mode;
         selected_window = windows.at(selected_window_index).id;
         initialized = true;

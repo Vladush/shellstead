@@ -85,6 +85,38 @@ void validate_layout(const Json& layout) {
         const auto mode = string_field(layout, "restoreMode", root);
         if (mode != "layout" && mode != "commands") invalid("layout.restoreMode", "must be layout or commands");
     }
+    if (const auto quick_it = layout.find("quick"); quick_it != layout.end()) {
+        constexpr std::string_view quick_path = "layout.quick";
+        object(*quick_it, quick_path);
+        for (auto entry = quick_it->begin(); entry != quick_it->end(); ++entry) {
+            const auto& key = entry.key();
+            const auto path = std::string(quick_path) + "." + key;
+            if (key == "widthPercent" || key == "heightPercent") {
+                if (!entry.value().is_number_integer()) invalid(path, "must be an integer");
+                const auto number = entry.value().get<std::int64_t>();
+                const auto low = key == "widthPercent" ? 40 : 20;
+                const auto high = key == "widthPercent" ? 100 : 90;
+                if (number < low || number > high) invalid(path, "is out of range");
+            } else if (key == "align") {
+                if (!entry.value().is_string()) invalid(path, "must be a string");
+                const auto& align = entry.value().get_ref<const std::string&>();
+                if (align != "center" && align != "left" && align != "right") {
+                    invalid(path, "must be center, left or right");
+                }
+            } else if (key == "pinned" || key == "autoHideOnBlur" || key == "followCursorScreen" ||
+                       key == "closeToTray") {
+                if (!entry.value().is_boolean()) invalid(path, "must be a boolean");
+            } else if (key == "hotkey") {
+                if (!entry.value().is_string()) invalid(path, "must be a string");
+                const auto& hotkey = entry.value().get_ref<const std::string&>();
+                if (hotkey.empty() || hotkey.size() > 64 || contains_control_chars(hotkey)) {
+                    invalid(path, "must be 1..64 printable characters");
+                }
+            } else {
+                invalid(path, "is not a supported quick preference");
+            }
+        }
+    }
     const auto& windows = array_field(layout, "windows", root);
     if (windows.size() > 8) invalid("layout.windows", "exceeds the limit of 8 windows");
     if (const auto selected_window = layout.find("selectedWindow"); selected_window != layout.end()) {

@@ -95,6 +95,29 @@ void schema_tests(const std::filesystem::path& cwd) {
     bad([](auto& j) { sessions(j).at(1)["axis"] = "diagonal"; }, "axis must be vertical or horizontal");
     bad([](auto& j) { j["restoreMode"] = "live"; }, "restoreMode must be layout or commands");
     bad([](auto& j) { j["restoreMode"] = 1; }, "restoreMode must be a string");
+    auto with_quick = good;
+    with_quick["quick"] = {{"widthPercent", 40}, {"heightPercent", 20}, {"align", "left"},
+        {"pinned", true}, {"autoHideOnBlur", false}, {"followCursorScreen", false},
+        {"closeToTray", true}, {"hotkey", std::string(64, 'x')}};
+    shellstead::validate_layout(with_quick);
+    with_quick["quick"] = Json::object();
+    shellstead::validate_layout(with_quick);
+    with_quick.erase("quick");
+    bad([](auto& j) { j["quick"] = "visor"; }, "layout.quick must be an object");
+    bad([](auto& j) { j["quick"] = {{"widthPercent", 39}}; }, "layout.quick.widthPercent is out of range");
+    bad([](auto& j) { j["quick"] = {{"widthPercent", 101}}; }, "layout.quick.widthPercent is out of range");
+    bad([](auto& j) { j["quick"] = {{"heightPercent", 19}}; }, "layout.quick.heightPercent is out of range");
+    bad([](auto& j) { j["quick"] = {{"heightPercent", 91}}; }, "layout.quick.heightPercent is out of range");
+    bad([](auto& j) { j["quick"] = {{"widthPercent", "90"}}; }, "layout.quick.widthPercent must be an integer");
+    bad([](auto& j) { j["quick"] = {{"heightPercent", 48.5}}; }, "layout.quick.heightPercent must be an integer");
+    bad([](auto& j) { j["quick"] = {{"align", "diagonal"}}; }, "layout.quick.align must be center, left or right");
+    bad([](auto& j) { j["quick"] = {{"align", 1}}; }, "layout.quick.align must be a string");
+    for (const char* key : {"pinned", "autoHideOnBlur", "followCursorScreen", "closeToTray"})
+        bad([&](auto& j) { j["quick"] = {{key, 1}}; }, std::string("layout.quick.") + key + " must be a boolean");
+    bad([](auto& j) { j["quick"] = {{"hotkey", ""}}; }, "layout.quick.hotkey must be 1..64 printable characters");
+    bad([](auto& j) { j["quick"] = {{"hotkey", std::string(65, 'x')}}; }, "layout.quick.hotkey must be 1..64 printable characters");
+    bad([](auto& j) { j["quick"] = {{"hotkey", "Ctrl+\tX"}}; }, "layout.quick.hotkey must be 1..64 printable characters");
+    bad([](auto& j) { j["quick"] = {{"future", true}}; }, "layout.quick.future is not a supported quick preference");
     for (auto sw : {Json(-1), Json(1), Json("0"), Json(true), Json(0.5)})
         bad([&](auto& j) { j["selectedWindow"] = sw; }, "layout.selectedWindow");
     bad([](auto& j) { j.at("windows").at(0)["selected"] = 123; }, "windows[0].selected must be a string");
