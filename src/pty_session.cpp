@@ -56,6 +56,7 @@ void PtySession::spawn(const SpawnOptions& options, IPtyProcess::Exit on_exit) {
             check(ghostty_terminal_resize(vt_.get(), options.cols, options.rows, 0, 0), "VT resize");
             cols_ = options.cols;
             rows_ = options.rows;
+            bracketed_paste_ = options.bracketed_paste;
             resized_ = ++revision_;
         }
         process_->spawn(options, [this](std::string_view data) {

@@ -22,6 +22,9 @@ struct SpawnOptions {
     std::string cwd;
     std::map<std::string, std::string> environment;
     std::uint16_t cols = 80, rows = 24;
+    // ConPTY reports bracketed-paste mode even for cmd.exe, which does not
+    // consume the framing bytes. Platform adapters can opt out per shell.
+    bool bracketed_paste = true;
 };
 enum class PtyWriteStatus : std::uint8_t { Ok, TimedOut, Cancelled, Closed };
 struct PtyWriteResult {
@@ -109,6 +112,7 @@ private:
     std::deque<std::string> queue_;
     std::size_t queued_bytes_ = 0;
     std::atomic<bool> running_{false};
+    bool bracketed_paste_ = true;
     std::jthread writer_;
 };
 }

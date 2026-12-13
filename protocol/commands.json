@@ -454,6 +454,10 @@
                                     },
                                     "exitCode": {
                                       "type": "integer"
+                                    },
+                                    "position": {
+                                      "type": "string",
+                                      "description": "Current visual position (left/right/top/bottom)"
                                     }
                                   },
                                   "required": [
@@ -532,6 +536,10 @@
                                           },
                                           "exitCode": {
                                             "type": "integer"
+                                          },
+                                          "position": {
+                                            "type": "string",
+                                            "description": "Current visual position (left/right/top/bottom)"
                                           }
                                         },
                                         "required": [
@@ -670,6 +678,10 @@
                                           },
                                           "exitCode": {
                                             "type": "integer"
+                                          },
+                                          "position": {
+                                            "type": "string",
+                                            "description": "Current visual position (left/right/top/bottom)"
                                           }
                                         },
                                         "required": [
@@ -748,6 +760,10 @@
                                                 },
                                                 "exitCode": {
                                                   "type": "integer"
+                                                },
+                                                "position": {
+                                                  "type": "string",
+                                                  "description": "Current visual position (left/right/top/bottom)"
                                                 }
                                               },
                                               "required": [
@@ -1824,13 +1840,15 @@
         },
         "pane": {
           "type": "string",
-          "description": "Target pane role",
+          "description": "Target pane by role or visual position (left/right/top/bottom)",
           "enum": [
             "left",
             "right",
             "scratch",
             "primary",
-            "split"
+            "split",
+            "top",
+            "bottom"
           ]
         },
         "paneID": {
@@ -2032,10 +2050,12 @@
             "other",
             "left",
             "right",
-            "scratch"
+            "scratch",
+            "top",
+            "bottom"
           ],
           "default": "other",
-          "description": "Pane to focus"
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "paneID": {
           "type": "string",
@@ -2141,9 +2161,11 @@
             "split",
             "scratch",
             "left",
-            "right"
+            "right",
+            "top",
+            "bottom"
           ],
-          "description": "Target pane (default: focused or primary)"
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "paneID": {
           "type": "string",
@@ -2167,6 +2189,10 @@
           },
           "pane": {
             "type": "string"
+          },
+          "position": {
+            "type": "string",
+            "description": "Current visual position (left/right/top/bottom)"
           }
         },
         "required": [
@@ -2207,9 +2233,11 @@
             "split",
             "scratch",
             "left",
-            "right"
+            "right",
+            "top",
+            "bottom"
           ],
-          "description": "Target pane (default: focused or primary)"
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "paneID": {
           "type": "string",
@@ -2256,6 +2284,10 @@
           },
           "unchanged": {
             "type": "boolean"
+          },
+          "position": {
+            "type": "string",
+            "description": "Current visual position (left/right/top/bottom)"
           }
         },
         "required": [
@@ -2413,9 +2445,11 @@
           "type": "string",
           "enum": [
             "left",
-            "right"
+            "right",
+            "top",
+            "bottom"
           ],
-          "description": "Pane over which to display (left or right)"
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "sizePercent": {
           "type": "integer",
@@ -2542,9 +2576,11 @@
           "type": "string",
           "enum": [
             "left",
-            "right"
+            "right",
+            "top",
+            "bottom"
           ],
-          "description": "Pane whose overlay to close"
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "window": {
           "type": "string",
@@ -3359,8 +3395,11 @@
           "enum": [
             "left",
             "right",
-            "scratch"
-          ]
+            "scratch",
+            "top",
+            "bottom"
+          ],
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "paneID": {
           "type": "string",
@@ -3431,8 +3470,11 @@
           "enum": [
             "left",
             "right",
-            "scratch"
-          ]
+            "scratch",
+            "top",
+            "bottom"
+          ],
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "paneID": {
           "type": "string",
@@ -3549,8 +3591,11 @@
           "enum": [
             "left",
             "right",
-            "scratch"
-          ]
+            "scratch",
+            "top",
+            "bottom"
+          ],
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "paneID": {
           "type": "string",
@@ -3690,8 +3735,11 @@
           "enum": [
             "left",
             "right",
-            "scratch"
-          ]
+            "scratch",
+            "top",
+            "bottom"
+          ],
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "paneID": {
           "type": "string",
@@ -3785,8 +3833,11 @@
           "enum": [
             "left",
             "right",
-            "scratch"
-          ]
+            "scratch",
+            "top",
+            "bottom"
+          ],
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "paneID": {
           "type": "string",
@@ -3884,8 +3935,11 @@
           "enum": [
             "left",
             "right",
-            "scratch"
-          ]
+            "scratch",
+            "top",
+            "bottom"
+          ],
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "paneID": {
           "type": "string",
@@ -3999,8 +4053,11 @@
           "enum": [
             "left",
             "right",
-            "scratch"
-          ]
+            "scratch",
+            "top",
+            "bottom"
+          ],
+          "description": "Target pane by role or visual position (left/right/top/bottom)"
         },
         "paneID": {
           "type": "string",

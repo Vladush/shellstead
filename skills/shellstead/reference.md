@@ -462,6 +462,10 @@ Mutates state: false.
                                 },
                                 "exitCode": {
                                   "type": "integer"
+                                },
+                                "position": {
+                                  "type": "string",
+                                  "description": "Current visual position (left/right/top/bottom)"
                                 }
                               },
                               "required": [
@@ -540,6 +544,10 @@ Mutates state: false.
                                       },
                                       "exitCode": {
                                         "type": "integer"
+                                      },
+                                      "position": {
+                                        "type": "string",
+                                        "description": "Current visual position (left/right/top/bottom)"
                                       }
                                     },
                                     "required": [
@@ -678,6 +686,10 @@ Mutates state: false.
                                       },
                                       "exitCode": {
                                         "type": "integer"
+                                      },
+                                      "position": {
+                                        "type": "string",
+                                        "description": "Current visual position (left/right/top/bottom)"
                                       }
                                     },
                                     "required": [
@@ -756,6 +768,10 @@ Mutates state: false.
                                             },
                                             "exitCode": {
                                               "type": "integer"
+                                            },
+                                            "position": {
+                                              "type": "string",
+                                              "description": "Current visual position (left/right/top/bottom)"
                                             }
                                           },
                                           "required": [
@@ -1863,13 +1879,15 @@ Mutates state: true.
     },
     "pane": {
       "type": "string",
-      "description": "Target pane role",
+      "description": "Target pane by role or visual position (left/right/top/bottom)",
       "enum": [
         "left",
         "right",
         "scratch",
         "primary",
-        "split"
+        "split",
+        "top",
+        "bottom"
       ]
     },
     "paneID": {
@@ -2070,10 +2088,12 @@ Mutates state: true.
         "other",
         "left",
         "right",
-        "scratch"
+        "scratch",
+        "top",
+        "bottom"
       ],
       "default": "other",
-      "description": "Pane to focus"
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "paneID": {
       "type": "string",
@@ -2182,9 +2202,11 @@ Mutates state: true.
         "split",
         "scratch",
         "left",
-        "right"
+        "right",
+        "top",
+        "bottom"
       ],
-      "description": "Target pane (default: focused or primary)"
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "paneID": {
       "type": "string",
@@ -2208,6 +2230,10 @@ Mutates state: true.
       },
       "pane": {
         "type": "string"
+      },
+      "position": {
+        "type": "string",
+        "description": "Current visual position (left/right/top/bottom)"
       }
     },
     "required": [
@@ -2249,9 +2275,11 @@ Mutates state: false.
         "split",
         "scratch",
         "left",
-        "right"
+        "right",
+        "top",
+        "bottom"
       ],
-      "description": "Target pane (default: focused or primary)"
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "paneID": {
       "type": "string",
@@ -2298,6 +2326,10 @@ Mutates state: false.
       },
       "unchanged": {
         "type": "boolean"
+      },
+      "position": {
+        "type": "string",
+        "description": "Current visual position (left/right/top/bottom)"
       }
     },
     "required": [
@@ -2463,9 +2495,11 @@ Mutates state: true.
       "type": "string",
       "enum": [
         "left",
-        "right"
+        "right",
+        "top",
+        "bottom"
       ],
-      "description": "Pane over which to display (left or right)"
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "sizePercent": {
       "type": "integer",
@@ -2594,9 +2628,11 @@ Mutates state: true.
       "type": "string",
       "enum": [
         "left",
-        "right"
+        "right",
+        "top",
+        "bottom"
       ],
-      "description": "Pane whose overlay to close"
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "window": {
       "type": "string",
@@ -3451,8 +3487,11 @@ Mutates state: false.
       "enum": [
         "left",
         "right",
-        "scratch"
-      ]
+        "scratch",
+        "top",
+        "bottom"
+      ],
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "paneID": {
       "type": "string",
@@ -3525,8 +3564,11 @@ Mutates state: false.
       "enum": [
         "left",
         "right",
-        "scratch"
-      ]
+        "scratch",
+        "top",
+        "bottom"
+      ],
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "paneID": {
       "type": "string",
@@ -3647,8 +3689,11 @@ Mutates state: true.
       "enum": [
         "left",
         "right",
-        "scratch"
-      ]
+        "scratch",
+        "top",
+        "bottom"
+      ],
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "paneID": {
       "type": "string",
@@ -3791,8 +3836,11 @@ Mutates state: true.
       "enum": [
         "left",
         "right",
-        "scratch"
-      ]
+        "scratch",
+        "top",
+        "bottom"
+      ],
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "paneID": {
       "type": "string",
@@ -3888,8 +3936,11 @@ Mutates state: false.
       "enum": [
         "left",
         "right",
-        "scratch"
-      ]
+        "scratch",
+        "top",
+        "bottom"
+      ],
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "paneID": {
       "type": "string",
@@ -3989,8 +4040,11 @@ Mutates state: true.
       "enum": [
         "left",
         "right",
-        "scratch"
-      ]
+        "scratch",
+        "top",
+        "bottom"
+      ],
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "paneID": {
       "type": "string",
@@ -4106,8 +4160,11 @@ Mutates state: true.
       "enum": [
         "left",
         "right",
-        "scratch"
-      ]
+        "scratch",
+        "top",
+        "bottom"
+      ],
+      "description": "Target pane by role or visual position (left/right/top/bottom)"
     },
     "paneID": {
       "type": "string",

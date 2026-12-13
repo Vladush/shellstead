@@ -54,6 +54,15 @@ constexpr std::string_view axis_name(SplitAxis axis) noexcept {
     return axis == SplitAxis::horizontal ? "horizontal" : "vertical";
 }
 
+// Pane roles remain stable identifiers (left/right) so overlays, messages and
+// persisted selection keep addressing the same process. The visual position is
+// derived from the current split axis for clients and events.
+std::string pane_position(SplitAxis axis, std::string_view role) {
+    if (role == "left") return axis == SplitAxis::horizontal ? "top" : "left";
+    if (role == "right") return axis == SplitAxis::horizontal ? "bottom" : "right";
+    return std::string(role);
+}
+
 constexpr std::optional<SplitAxis> parse_axis(std::string_view value) noexcept {
     if (value == "vertical") return SplitAxis::vertical;
     if (value == "horizontal") return SplitAxis::horizontal;
@@ -722,6 +731,13 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             {"SHELLSTEAD_PANE_ID", pane->id}, {"SHELLSTEAD_PANE", role}, {"SHELLSTEAD_ENABLED", "1"},
             {"SHELLSTEAD_STATE_DIR", fs_string(fs_path(options.socket).parent_path())},
             {"TERM", "xterm-256color"}, {"COLORTERM", "truecolor"}}, 100, 30};
+#ifdef _WIN32
+        auto shell_name = fs_string(fs_path(opts.argv[0]).filename());
+        std::ranges::transform(shell_name, shell_name.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        if (shell_name == "cmd.exe" || shell_name == "cmd") opts.bracketed_paste = false;
+#endif
         if (!options.token_file.empty()) opts.environment["SHELLSTEAD_TOKEN_FILE"] = options.token_file;
         // The callback must never acquire the last Pane owner and destroy/join
         // its own PTY reader/waiter thread during concurrent session closure.
@@ -1072,7 +1088,8 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             const bool visible = p == s->scratch ? s->scratch_visible : !s->scratch_visible && (p == s->primary || s->split_visible);
             surfaces.push_back({{"id", s->id + ":" + p->role}, {"paneID", p->id},
                 {"kind", p->role == "left" ? "primary" : p->role},
-                {"role", p->role}, {"status", status_name(p->status)}, {"statusColor", p->color},
+                {"role", p->role}, {"position", pane_position(s->axis, p->role)},
+                {"status", status_name(p->status)}, {"statusColor", p->color},
                 {"active", visible && (p == s->scratch || (p == s->split) == s->split_focused)}, {"visible", visible},
                 // Publish exit metadata with tick's model revision, never directly
                 // from the process callback between two equal-revision snapshots.
@@ -1084,6 +1101,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             if (j->opening_file || j->opening_process) continue; // publish only complete initial content/processes
             if (!j->process && j->kind == JobKind::overlay && j->format == OverlayFormat::command) continue;
             overlays.push_back({{"id", jid}, {"pane", key}, {"paneID", j->process ? j->process->id : ""},
+                {"position", key.empty() ? "full" : pane_position(s->axis, key)},
                 {"sizePercent", j->percent}, {"format", overlay_format_name(j->format)}, {"content", j->content}});
         }
         Json node = {{"id", s->id}, {"name", s->name}, {"cwd", s->cwd}, {"active", s->id == w.selected},
@@ -2383,7 +2401,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 s->scratch_visible = p == s->scratch;
                 s->split_focused = p == s->split;
                 if (p == s->split) s->split_visible = true;
-                events.publish("pane.focused", s->id, {{"pane", p->role}, {"paneID", p->id}});
+                events.publish("pane.focused", s->id, {{"pane", p->role}, {"position", pane_position(s->axis, p->role)}, {"paneID", p->id}});
             }
             return success({{"id", s->id}});
         }
@@ -2414,7 +2432,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         }
         if (cmd == "session.search") {
             auto p = pane(s, args, target);
-            return operate({p}, "text", [p, sid = s->id, args] {
+            return operate({p}, "text", [p, sid = s->id, axis = s->axis, args] {
                 std::istringstream stream(p->terminal.dump_text(true));
                 auto query = args.at("query").get<std::string>();
                 const bool sensitive = args.value("caseSensitive", true);
@@ -2569,7 +2587,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             p->color = std::move(color);
             refresh_status(s, false);
             events.publish("status", s->id, {{"name", s->name}, {"status", status_name(*state)},
-                {"pane", p->role}, {"paneID", p->id}});
+                {"pane", p->role}, {"position", pane_position(s->axis, p->role)}, {"paneID", p->id}});
             check_waiters();
             changed();
             return success({{"id", s->id}});
@@ -2590,7 +2608,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 if (visible) s->scratch_visible = false;
                 events.publish("pane.split", s->id, {{"shown", visible}});
                 const auto focused = pane(s, Json::object());
-                events.publish("pane.focused", s->id, {{"pane", focused->role}, {"paneID", focused->id}});
+                events.publish("pane.focused", s->id, {{"pane", focused->role}, {"position", pane_position(s->axis, focused->role)}, {"paneID", focused->id}});
                 persisted_changed();
                 return success({{"id", s->id}});
             }
@@ -2617,7 +2635,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     dest_s->scratch_visible = false;
                     events.publish("pane.split", dest_s->id, {{"shown", true}});
                     const auto focused = pane(dest_s, Json::object());
-                    events.publish("pane.focused", dest_s->id, {{"pane", focused->role}, {"paneID", focused->id}});
+                    events.publish("pane.focused", dest_s->id, {{"pane", focused->role}, {"position", pane_position(dest_s->axis, focused->role)}, {"paneID", focused->id}});
                     persisted_changed();
                     return {success({{"id", dest_s->id}}), std::nullopt, nullptr};
                 });
@@ -2641,7 +2659,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             check_msg_waiters();
             events.publish("pane.split", s->id, {{"shown", false}});
             const auto focused = pane(s, Json::object());
-            events.publish("pane.focused", s->id, {{"pane", focused->role}, {"paneID", focused->id}});
+            events.publish("pane.focused", s->id, {{"pane", focused->role}, {"position", pane_position(s->axis, focused->role)}, {"paneID", focused->id}});
             persisted_changed();
             return success({{"id", s->id}});
         }
@@ -2656,7 +2674,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 s->scratch_visible = visible;
                 events.publish("pane.scratch", s->id, {{"shown", visible}});
                 const auto focused = pane(s, Json::object());
-                events.publish("pane.focused", s->id, {{"pane", focused->role}, {"paneID", focused->id}});
+                events.publish("pane.focused", s->id, {{"pane", focused->role}, {"position", pane_position(s->axis, focused->role)}, {"paneID", focused->id}});
                 changed();
                 return success({{"id", s->id}});
             }
@@ -2686,7 +2704,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     check_msg_waiters();
                     events.publish("pane.scratch", dest_s->id, {{"shown", true}});
                     const auto focused = pane(dest_s, Json::object());
-                    events.publish("pane.focused", dest_s->id, {{"pane", focused->role}, {"paneID", focused->id}});
+                    events.publish("pane.focused", dest_s->id, {{"pane", focused->role}, {"position", pane_position(dest_s->axis, focused->role)}, {"paneID", focused->id}});
                     persisted_changed();
                     return {success({{"id", dest_s->id}}), std::nullopt, std::move(old_scratch)};
                 });
@@ -2704,7 +2722,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 if (p == s->split) s->split_visible = true;
             }
             const auto p = pane(s, Json::object());
-            events.publish("pane.focused", s->id, {{"pane", p->role}, {"paneID", p->id}});
+            events.publish("pane.focused", s->id, {{"pane", p->role}, {"position", pane_position(s->axis, p->role)}, {"paneID", p->id}});
             if (split_was_visible != s->split_visible) persisted_changed(); else changed();
             return success({{"id", s->id}});
         }
@@ -2716,8 +2734,10 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         if (cmd == "session.overlay.open") {
             if (stopping) return failure("daemon is stopping");
             check_job_capacity();
-            const auto key = args.value("pane", std::string{});
-            if (!key.empty() && key != "left" && key != "right") return failure("overlay pane must be left or right");
+            auto key = args.value("pane", std::string{});
+            if (key == "top") key = "left";
+            else if (key == "bottom") key = "right";
+            if (!key.empty() && key != "left" && key != "right") return failure("overlay pane must be left/right or top/bottom");
             if (key == "right" && !s->split) return failure("split pane does not exist");
             if (s->overlays.contains(key)) return failure("overlay already open");
             if (std::ranges::any_of(creations, [&](const auto& pair) {
@@ -2873,7 +2893,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             }
         }
         if (cmd == "session.overlay.close") {
-            const auto key = args.value("pane", std::string{});
+            auto key = args.value("pane", std::string{});
+            if (key == "top") key = "left";
+            else if (key == "bottom") key = "right";
             cancel_creations([&](const auto& creation) {
                 return creation.target_session == s->id &&
                     (creation.role == CreationRole::overlay || creation.role == CreationRole::image) &&
@@ -2904,10 +2926,10 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         if (cmd == "session.type" || cmd == "session.text") {
             auto p = pane(s, args, target);
             if (cmd == "session.text") {
-                return operate({p}, "text", [p, sid = s->id, args] {
+                return operate({p}, "text", [p, sid = s->id, axis = s->axis, args] {
                     const auto rev = p->terminal.revision();
                     if (args.contains("afterRevision") && args.at("afterRevision").get<std::uint64_t>() == rev) {
-                        return success({{"id", sid}, {"pane", p->role}, {"paneID", p->id},
+                        return success({{"id", sid}, {"pane", p->role}, {"position", pane_position(axis, p->role)}, {"paneID", p->id},
                             {"revision", rev}, {"unchanged", true}, {"text", ""}});
                     }
                     auto text = p->terminal.dump_text(args.value("all", false) || args.contains("lines"));
@@ -2927,16 +2949,16 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                         }
                         if (cut) text.erase(0, cut);
                     }
-                    return success({{"id", sid}, {"pane", p->role}, {"paneID", p->id},
+                    return success({{"id", sid}, {"pane", p->role}, {"position", pane_position(axis, p->role)}, {"paneID", p->id},
                         {"revision", rev}, {"unchanged", false}, {"text", std::move(text)}});
                 });
             }
             auto text = args.at("text").get<std::string>();
             if (contains_nul(text)) return failure("text must not contain NUL bytes");
             std::ranges::replace(text, '\n', '\r');
-            auto reply = operate({p}, "input", [p, sid = s->id, text = std::move(text)] {
+            auto reply = operate({p}, "input", [p, sid = s->id, axis = s->axis, text = std::move(text)] {
                 if (p->exited() || !p->terminal.write_input(text)) return failure("pane unavailable");
-                return success({{"id", sid}, {"pane", p->role}});
+                return success({{"id", sid}, {"pane", p->role}, {"position", pane_position(axis, p->role)}});
             }, false);
             if (args.value("select", false)) select(w, s);
             return reply;

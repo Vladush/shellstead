@@ -77,13 +77,18 @@ def run(opts):
             call('session.rename',{'name':'renamed'},sid)
             call('session.select',{},sid)
             call('session.split',{'mode':'on','axis':'horizontal'},sid)
-            right = host.sessions()[0]['surfaces'][1]['paneID']
-            call('session.focus',{'paneID':right},sid)
+            surfaces = host.sessions()[0]['surfaces']
+            assert {p['position'] for p in surfaces} == {'top', 'bottom'}, surfaces
+            right = surfaces[1]['paneID']
+            call('session.focus',{'pane':'bottom'},sid)
+            call('session.text',{'pane':'top'},sid)
             call('session.resize',{'splitRatio':.4},sid)
             call('session.scratch',{'mode':'show'},sid)
             assert host.sessions()[0]['scratch'] is True
             call('session.split',{'mode':'on','axis':'vertical'},sid)
             assert host.sessions()[0]['split'] is True and host.sessions()[0]['scratch'] is False
+            surfaces = host.sessions()[0]['surfaces']
+            assert {p['position'] for p in surfaces if p['role'] != 'scratch'} == {'left', 'right'}, surfaces
             call('session.scratch',{'mode':'show'},sid)
             call('session.go',{'pane':'left'},sid)
             call('session.type',{'text':'echo probe_ok\r\n' if os.name=='nt' else 'printf "probe_%s\\n" "ok"\n','pane':'left'},sid)

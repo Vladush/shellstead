@@ -122,15 +122,21 @@ bool PtySession::paste_input(std::string_view text) {
     if (ghostty_terminal_get(vt_.get(), GHOSTTY_TERMINAL_DATA_MODE, &mode) != GHOSTTY_SUCCESS) return false;
     // The user explicitly invoked paste. Preserve newlines, while Ghostty strips
     // framing/control bytes and applies the application's bracketed-paste mode.
+    // Single-line text cannot inject a command and does not need framing; a
+    // shell that reports mode 2004 but does not understand it (notably cmd.exe
+    // under ConPTY) would otherwise display the markers as literal text. A
+    // platform adapter can also disable framing for a specific shell.
+    const bool bracketed = bracketed_paste_ && mode.value &&
+        text.find_first_of("\r\n") != std::string_view::npos;
     std::string input(text);
     std::size_t written = 0;
-    auto result = ghostty_paste_encode(input.data(), input.size(), mode.value, nullptr, 0, &written);
+    auto result = ghostty_paste_encode(input.data(), input.size(), bracketed, nullptr, 0, &written);
     if (result != GHOSTTY_SUCCESS && result != GHOSTTY_OUT_OF_SPACE) return false;
     std::string encoded;
     GhosttyResult encode_result = GHOSTTY_SUCCESS;
     encoded.resize_and_overwrite(written, [&](char* ptr, std::size_t cap) noexcept {
         std::size_t used = cap;
-        encode_result = ghostty_paste_encode(input.data(), input.size(), mode.value, ptr, cap, &used);
+        encode_result = ghostty_paste_encode(input.data(), input.size(), bracketed, ptr, cap, &used);
         return encode_result == GHOSTTY_SUCCESS ? std::min(used, cap) : 0UZ;
     });
     if (encode_result != GHOSTTY_SUCCESS) return false;

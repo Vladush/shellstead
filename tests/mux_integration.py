@@ -202,15 +202,24 @@ def run(opts):
                 cells=frame['lines'][0]['cells'];assert cells[0][:2]==['界',0x0c2238],cells[:4]
                 assert cells[0][4]==1 and cells[1][4]==2 and cells[2][0]=='é'
                 # Child in raw mode records application-cursor + bracketed paste bytes.
-                code="import os,tty;tty.setraw(0);os.write(1,b'\\x1b[?1h\\x1b[?2004hREADY');data=b''\nwhile len(data)<16:data+=os.read(0,16-len(data))\nos.write(1,b'\\r\\nHEX='+data.hex().encode()+b'\\r\\n')"
+                code="import os,tty;tty.setraw(0);os.write(1,b'\\x1b[?1h\\x1b[?2004hREADY');data=b''\nwhile len(data)<19:data+=os.read(0,19-len(data))\nos.write(1,b'\\r\\nHEX='+data.hex().encode()+b'\\r\\n')"
                 cmd=shlex.join([sys.executable,'-u','-c',code])
                 key_sid=host.command('session','new','--command',cmd,'--name','keyboard')['result']['id']
                 eventually(lambda:'READY' in host.text(key_sid))
                 key_pane=next(s for s in host.sessions() if s['id']==key_sid)['surfaces'][0]['paneID']
                 host.rpc('shellstead.key',{'key':'Up'},key_pane)
-                host.rpc('shellstead.paste',{'text':'x'},key_pane)
-                eventually(lambda:'HEX=1b4f411b5b3230307e781b5b3230317e' in host.text(key_sid))
+                host.rpc('shellstead.paste',{'text':'x\nyz'},key_pane)
+                eventually(lambda:'HEX=1b4f411b5b3230307e780a797a1b5b3230317e' in host.text(key_sid))
                 host.command('session','close','--target',key_sid)
+                # A single-line paste must not emit bracketed framing even when
+                # the foreground program reports mode 2004.
+                plain_code="import os,tty;tty.setraw(0);os.write(1,b'\\x1b[?2004hREADY');data=b''\nwhile len(data)<3:data+=os.read(0,3-len(data))\nos.write(1,b'\\r\\nPLAIN='+data.hex().encode()+b'\\r\\n')"
+                plain_sid=host.command('session','new','--command',shlex.join([sys.executable,'-u','-c',plain_code]),'--name','paste-plain')['result']['id']
+                eventually(lambda:'READY' in host.text(plain_sid))
+                plain_pane=next(s for s in host.sessions() if s['id']==plain_sid)['surfaces'][0]['paneID']
+                host.rpc('shellstead.paste',{'text':'abc'},plain_pane)
+                eventually(lambda:'PLAIN=616263' in host.text(plain_sid))
+                host.command('session','close','--target',plain_sid)
             else:
                 client=host.rpc('shellstead.attach')['client']
             host.command('session','select','--target',sid)
