@@ -7,12 +7,15 @@ The local amd64 packages are:
   (`Suggests: shellstead-webengine (= 0.5.0-19)`).
 - `shellstead-webengine_0.5.0-19_amd64.deb`: optional add-on package providing the
   startup-loaded `shellstead-webengine.so` plugin and `WebOverlay.qml` for HTML and
-  HTTP/HTTPS overlays, depending on Kubuntu's distribution Qt WebEngine runtime packages.
+  HTTP/HTTPS overlays. Release builds bundle the matching private Qt WebEngine runtime
+  in this add-on; distro-Qt builds use Kubuntu's distribution Qt WebEngine packages.
 
 When packaged against the distribution Qt (`--qt /usr`, tested on Kubuntu 26.04 with
-Qt 6.10.2), both packages depend cleanly on system Qt libraries; when packaged against an
+Qt 6.10.2), both packages depend cleanly on system Qt libraries. When packaged against an
 external Qt SDK, `shellstead` bundles a private Qt runtime under `/usr/lib/shellstead/`
-and keeps Kubuntu's system Qt and graphics drivers distribution-managed.
+and keeps Kubuntu's system Qt and graphics drivers distribution-managed. The optional
+WebEngine add-on then bundles the matching private Qt WebEngine runtime instead of
+requiring a second system Qt installation.
 
 ## Install and launch
 
@@ -134,14 +137,16 @@ QRhi headers, so the build and runtime Qt minor versions must match. With
 `SHELLSTEAD_WEBENGINE=ON` (default), CMake builds `webengine/shellstead-webengine.so`
 separately from `shellstead`.
 
-In private-Qt mode, the package script verifies the Qt SDK path and copies only the
-needed core Qt libraries and QML imports (never WebEngine), using relative ELF runtime
-paths and `qt.conf` rather than an `LD_LIBRARY_PATH` override inherited by child
-shells. In distro-Qt mode (`--qt /usr`), it emits `shellstead_<ver>_amd64.deb` against
-system Qt dependencies plus `shellstead-webengine_<ver>_amd64.deb` containing only
-`/usr/lib/shellstead/webengine/shellstead-webengine.so`, `WebOverlay.qml`, and
-distribution Qt WebEngine runtime dependencies (`--no-webengine` skips the add-on
-package; `--webengine-output PATH` overrides its path).
+In private-Qt mode, the base package verifies the Qt SDK path and copies only the needed
+core Qt libraries and QML imports, using relative ELF runtime paths and `qt.conf` rather
+than an `LD_LIBRARY_PATH` override inherited by child shells. With the matching Qt
+WebEngine module installed in the SDK, the script also emits
+`shellstead-webengine_<ver>_amd64.deb` containing the plugin, `WebOverlay.qml`, the
+private Qt WebEngine libraries, process, resources, locales and QML modules. In
+distro-Qt mode (`--qt /usr`), the add-on instead contains the plugin and QML view and
+depends on the distribution's Qt WebEngine runtime packages (`--no-webengine` skips the
+add-on package; `--webengine-output PATH` overrides its path; `--webengine-mode` selects
+`auto`, `system`, or `bundled`).
 
 Packaging tools: Python 3.11+, dpkg-dev, binutils, patchelf,
 desktop-file-utils and optionally appstream for metadata validation.

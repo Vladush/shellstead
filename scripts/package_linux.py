@@ -94,6 +94,7 @@ def resolve_qt_paths(qt_arg):
         raise RuntimeError(f"Could not locate Qt 6 qmake for --qt {qt_arg}")
     return {
         "version": props["QT_VERSION"],
+        "prefix": Path(props["QT_INSTALL_PREFIX"]).resolve(),
         "libs": Path(props["QT_INSTALL_LIBS"]).resolve(),
         "plugins": Path(props["QT_INSTALL_PLUGINS"]).resolve(),
         "qml": Path(props["QT_INSTALL_QML"]).resolve(),
@@ -117,6 +118,155 @@ def normalize_stage_permissions(stage_root: Path) -> None:
         apply_mode(entry)
 
 
+def build_bundled_webengine(*, work: Path, output: Path, plugin_so: Path, overlay_qml: Path,
+                            qt_info: dict, version: str, revision: str, notices: Path,
+                            base_seen: set, base_runtime: Path, mapping: dict,
+                            patchelf: str) -> None:
+    """Build a private-Qt add-on with a self-contained Qt WebEngine runtime."""
+    wroot = work / "webengine-bundled-root"
+    wruntime = wroot / "usr/lib/shellstead/webengine"
+    wlibs = wruntime / "lib"
+    wlibexec = wruntime / "libexec"
+    wresources = wruntime / "resources"
+    wlocales = wruntime / "translations/qtwebengine_locales"
+    wqml = wruntime / "qml"
+    qt_libs = qt_info["libs"]
+    qt_qml = qt_info["qml"]
+
+    copy_file(plugin_so, wruntime / plugin_so.name)
+    copy_file(overlay_qml, wruntime / overlay_qml.name)
+    process_source = qt_info["libexecs"] / "QtWebEngineProcess"
+    if not process_source.is_file():
+        raise RuntimeError(f"Qt SDK lacks QtWebEngineProcess: {process_source}")
+    copy_file(process_source, wlibexec / "QtWebEngineProcess")
+    (wlibexec / "QtWebEngineProcess").chmod(0o755)
+
+    for module in ("QtWebEngine", "QtWebChannel", "QtPositioning"):
+        source = qt_qml / module
+        if source.is_dir():
+            copy_tree_normalized(source, wqml / module)
+
+    resource_dirs = [qt_info["data"] / "resources", qt_info["prefix"] / "resources",
+                     qt_info["libexecs"].parent / "resources"]
+    resource_dir = next((d for d in resource_dirs if (d / "qtwebengine_resources.pak").is_file()), None)
+    if resource_dir is None:
+        raise RuntimeError("Qt SDK lacks qtwebengine_resources.pak")
+    for name in ("qtwebengine_resources.pak", "qtwebengine_resources_100p.pak",
+                 "qtwebengine_resources_200p.pak", "icudtl.dat", "v8_context_snapshot.bin"):
+        source = resource_dir / name
+        if source.is_file():
+            copy_file(source, wresources / name)
+    locale_source = qt_info["translations"] / "qtwebengine_locales"
+    if locale_source.is_dir():
+        copy_tree_normalized(locale_source, wlocales)
+    else:
+        raise RuntimeError("Qt SDK lacks qtwebengine_locales")
+
+    # Resolve the complete Qt WebEngine import closure. Base-package Qt
+    # libraries provide the host runtime; only missing Qt/ICU libraries are
+    # bundled here.
+    pending = [path for path in wruntime.rglob("*") if path.is_file() and elf(path)]
+    bundled: set[str] = set()
+    external: set[str] = set()
+    while pending:
+        binary = pending.pop()
+        for needed in run(patchelf, "--print-needed", binary).splitlines():
+            if needed in bundled or needed in base_seen or (base_runtime / "lib" / needed).is_file():
+                continue
+            if needed.startswith(("libQt6", "libicu")):
+                candidate = qt_libs / needed
+                if not candidate.is_file():
+                    raise RuntimeError(f"Required Qt WebEngine library is missing: {needed}")
+                target = wlibs / needed
+                copy_file(candidate.resolve(), target)
+                bundled.add(needed)
+                pending.append(target)
+            else:
+                external.add(needed)
+
+    all_elf = [path for path in wruntime.rglob("*") if path.is_file() and elf(path)]
+    for binary in all_elf:
+        rel_wlibs = os.path.relpath(wlibs, binary.parent)
+        rel_base = os.path.relpath(base_runtime / "lib", binary.parent)
+        dirs = []
+        for relative in (rel_wlibs, rel_base):
+            value = "$ORIGIN" if relative == "." else "$ORIGIN/" + relative
+            if value not in dirs:
+                dirs.append(value)
+        run(patchelf, "--set-rpath", ":".join(dirs), binary)
+        run("strip", "--strip-unneeded", binary)
+
+    # Resolve non-Qt dependencies to Debian package names. The release runner
+    # has the packaging database available; keep the static review mapping as a
+    # fallback for containers without dpkg metadata.
+    symbols = "\n".join(run("readelf", "--version-info", binary) for binary in all_elf)
+    glibc = max(tuple(map(int, x.split("."))) for x in re.findall(r"GLIBC_([0-9.]+)", symbols))
+    mapping["libc.so.6"] = "libc6 (>= " + ".".join(map(str, glibc)) + ")"
+    ldconfig = run("ldconfig", "-p")
+    soname_paths = {}
+    for line in ldconfig.splitlines():
+        if " => " not in line:
+            continue
+        left, path = line.split(" => ", 1)
+        soname = left.strip().split(" ", 1)[0]
+        soname_paths.setdefault(soname, path.strip())
+    deps_by_name = {f"shellstead": f"shellstead (= {version}-{revision})"}
+    for needed in external:
+        package = mapping.get(needed)
+        if package is None:
+            path = soname_paths.get(needed)
+            if path is None:
+                raise RuntimeError(f"Cannot map WebEngine dependency: {needed}")
+            try:
+                package = run("dpkg", "-S", path).splitlines()[0].split(":", 1)[0].strip()
+            except subprocess.CalledProcessError as error:
+                raise RuntimeError(f"Cannot find Debian package for WebEngine dependency: {needed}") from error
+        name = package.split(" ", 1)[0]
+        previous = deps_by_name.get(name)
+        if previous is None or ("(" in package and "(" not in previous):
+            deps_by_name[name] = package
+    deps = set(deps_by_name.values())
+
+    doc = wroot / "usr/share/doc/shellstead-webengine"
+    copy_file(REPO / "LICENSE", doc / "LICENSE")
+    copy_file(ASSETS / "copyright-webengine", doc / "copyright")
+    copy_tree_normalized(notices, doc / "third-party")
+    record = {
+        "version": f"{version}-{revision}",
+        "architecture": "amd64",
+        "qt": qt_info["version"],
+        "runtime": "bundled",
+        "depends": ", ".join(sorted(deps)),
+        "plugin_sha256": hashlib.sha256((wruntime / plugin_so.name).read_bytes()).hexdigest(),
+        "qml_sha256": hashlib.sha256((wruntime / overlay_qml.name).read_bytes()).hexdigest(),
+        "bundled_libraries": sorted(bundled),
+    }
+    (doc / "build-manifest.json").write_text(json.dumps(record, indent=2) + "\n")
+
+    control = wroot / "DEBIAN"
+    control.mkdir()
+    size = max(1, sum(path.stat().st_size for path in wroot.rglob("*") if path.is_file()) // 1024)
+    (control / "control").write_text(
+        f"Package: shellstead-webengine\nVersion: {version}-{revision}\nArchitecture: amd64\n"
+        "Section: utils\nPriority: optional\n"
+        "Maintainer: Vladimir Orlinski <contact.github.submerge594@slmails.com>\n"
+        "Homepage: https://github.com/Vladush/shellstead\n"
+        f"Installed-Size: {size}\nDepends: {', '.join(sorted(deps))}\n"
+        "Description: Optional HTML and URL overlay plugin for Shellstead\n"
+        " Startup plugin and QML overlay view adding Qt WebEngine HTML and\n"
+        " HTTP/HTTPS URL overlays to Shellstead. This package bundles the Qt\n"
+        " WebEngine runtime from the matching Qt SDK; install it alongside the\n"
+        " shellstead base package.\n")
+    (control / "md5sums").write_text("".join(
+        hashlib.md5(path.read_bytes()).hexdigest() + "  " + str(path.relative_to(wroot)) + "\n"
+        for path in sorted(wroot.rglob("*")) if path.is_file() and not path.is_symlink()
+        and control not in path.parents))
+    normalize_stage_permissions(wroot)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    print(run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", wroot, output))
+    print(f"WebEngine package: {output}\nDepends: {', '.join(sorted(deps))}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build", type=Path, required=True)
@@ -131,6 +281,8 @@ def main():
                    help="Optional path for shellstead-webengine_<ver>_amd64.deb")
     p.add_argument("--no-webengine", action="store_true",
                    help="Skip building the optional shellstead-webengine add-on package")
+    p.add_argument("--webengine-mode", choices=("auto", "system", "bundled"), default="auto",
+                   help="auto uses distro Qt system WebEngine for /usr or a bundled private-Qt runtime")
     a = p.parse_args()
     if platform.machine() != "x86_64":
         p.error("This package recipe currently targets amd64 only")
@@ -246,6 +398,10 @@ def main():
         seen = set()
         external = set()
         is_system_libdir = qt_libs in {Path("/usr/lib"), Path("/usr/lib/x86_64-linux-gnu"), Path("/lib"), Path("/lib/x86_64-linux-gnu")}
+        bundle_webengine = a.webengine_mode == "bundled" or (
+            a.webengine_mode == "auto" and not is_system_libdir)
+        if a.webengine_mode == "system" and not is_system_libdir:
+            raise RuntimeError("--webengine-mode system requires a distro Qt prefix")
         while pending:
             binary = pending.pop()
             for needed in run(a.patchelf, "--print-needed", binary).splitlines():
@@ -332,11 +488,15 @@ def main():
         plugin_so = build / "webengine/shellstead-webengine.so"
         overlay_qml = build / "webengine/WebOverlay.qml"
         build_webengine_pkg = (
-            not a.no_webengine and is_system_libdir and plugin_so.is_file() and overlay_qml.is_file()
+            not a.no_webengine and plugin_so.is_file() and overlay_qml.is_file()
         )
-        if a.webengine_output and not build_webengine_pkg:
-            raise RuntimeError(
-                "Cannot build shellstead-webengine package without distro Qt libraries and built webengine plugin")
+        if not build_webengine_pkg:
+            if a.webengine_output:
+                raise RuntimeError(
+                    "Cannot build shellstead-webengine package without the built WebEngine plugin")
+            if a.webengine_mode != "auto":
+                raise RuntimeError(
+                    "Requested WebEngine package mode but the build did not produce the plugin")
         webengine_output = (
             a.webengine_output.resolve()
             if a.webengine_output
@@ -358,7 +518,8 @@ def main():
         suggests = f"Suggests: shellstead-webengine (= {version}-{a.revision})\n" if build_webengine_pkg else ""
         runtime_note = (
             " Includes a private Qt base runtime; optional shellstead-webengine uses system Qt WebEngine."
-            if is_system_libdir else " Includes a private Qt runtime."
+            if is_system_libdir
+            else " Includes a private Qt runtime; optional shellstead-webengine bundles Qt WebEngine."
         )
         (control / "control").write_text(
             f"Package: shellstead\nVersion: {version}-{a.revision}\nArchitecture: amd64\n"
@@ -380,7 +541,14 @@ def main():
         print(run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", root, output))
         print(f"Package: {output}\nDepends: {deps}")
 
-        if build_webengine_pkg:
+        if build_webengine_pkg and bundle_webengine:
+            build_bundled_webengine(
+                work=work, output=webengine_output, plugin_so=plugin_so,
+                overlay_qml=overlay_qml, qt_info=qt_info, version=version,
+                revision=a.revision, notices=notices, base_seen=seen,
+                base_runtime=runtime, mapping=mapping, patchelf=a.patchelf)
+
+        if build_webengine_pkg and not bundle_webengine:
             def cbor_text(value: str) -> bytes:
                 raw = value.encode("utf-8")
                 if len(raw) < 24:

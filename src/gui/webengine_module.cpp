@@ -66,17 +66,20 @@ bool ensure_chromium_runtime_paths(const QString& pluginDir, QString* diagnostic
     const QString bundledProcess = QDir(pluginDir).filePath(QStringLiteral("libexec/QtWebEngineProcess"));
     const QString qtLibexecProcess = QDir(QLibraryInfo::path(QLibraryInfo::LibraryExecutablesPath))
                                          .filePath(QStringLiteral("QtWebEngineProcess"));
-    if (qEnvironmentVariableIsEmpty("QTWEBENGINEPROCESS_PATH") &&
-        !existingFile(bundledProcess) && !existingFile(qtLibexecProcess)) {
-        for (const QString& candidate : {
-                 QStringLiteral("/usr/lib/qt6/libexec/QtWebEngineProcess"),
-                 QStringLiteral("/usr/lib/x86_64-linux-gnu/qt6/libexec/QtWebEngineProcess"),
-                 QStringLiteral("/usr/lib/aarch64-linux-gnu/qt6/libexec/QtWebEngineProcess"),
-                 QStringLiteral("/usr/libexec/qt6/QtWebEngineProcess"),
-             }) {
-            if (existingFile(candidate)) {
-                qputenv("QTWEBENGINEPROCESS_PATH", candidate.toUtf8());
-                break;
+    if (qEnvironmentVariableIsEmpty("QTWEBENGINEPROCESS_PATH")) {
+        if (existingFile(bundledProcess)) {
+            qputenv("QTWEBENGINEPROCESS_PATH", bundledProcess.toUtf8());
+        } else if (!existingFile(qtLibexecProcess)) {
+            for (const QString& candidate : {
+                     QStringLiteral("/usr/lib/qt6/libexec/QtWebEngineProcess"),
+                     QStringLiteral("/usr/lib/x86_64-linux-gnu/qt6/libexec/QtWebEngineProcess"),
+                     QStringLiteral("/usr/lib/aarch64-linux-gnu/qt6/libexec/QtWebEngineProcess"),
+                     QStringLiteral("/usr/libexec/qt6/QtWebEngineProcess"),
+                 }) {
+                if (existingFile(candidate)) {
+                    qputenv("QTWEBENGINEPROCESS_PATH", candidate.toUtf8());
+                    break;
+                }
             }
         }
     }
@@ -94,13 +97,16 @@ bool ensure_chromium_runtime_paths(const QString& pluginDir, QString* diagnostic
     const QString bundledResources = QDir(pluginDir).filePath(QStringLiteral("resources/qtwebengine_resources.pak"));
     const QString qtResources = QDir(QLibraryInfo::path(QLibraryInfo::DataPath))
                                     .filePath(QStringLiteral("resources/qtwebengine_resources.pak"));
-    if (qEnvironmentVariableIsEmpty("QTWEBENGINE_RESOURCES_PATH") &&
-        !QFileInfo::exists(bundledResources) && !QFileInfo::exists(qtResources)) {
-        for (const QString& candidate : {QStringLiteral("/usr/share/qt6/resources"),
-                                         QStringLiteral("/usr/share/qt6/webengine")}) {
-            if (QFileInfo::exists(QDir(candidate).filePath(QStringLiteral("qtwebengine_resources.pak")))) {
-                qputenv("QTWEBENGINE_RESOURCES_PATH", candidate.toUtf8());
-                break;
+    if (qEnvironmentVariableIsEmpty("QTWEBENGINE_RESOURCES_PATH")) {
+        if (QFileInfo::exists(bundledResources)) {
+            qputenv("QTWEBENGINE_RESOURCES_PATH", QDir(pluginDir).filePath(QStringLiteral("resources")).toUtf8());
+        } else if (!QFileInfo::exists(qtResources)) {
+            for (const QString& candidate : {QStringLiteral("/usr/share/qt6/resources"),
+                                             QStringLiteral("/usr/share/qt6/webengine")}) {
+                if (QFileInfo::exists(QDir(candidate).filePath(QStringLiteral("qtwebengine_resources.pak")))) {
+                    qputenv("QTWEBENGINE_RESOURCES_PATH", candidate.toUtf8());
+                    break;
+                }
             }
         }
     }
@@ -108,11 +114,14 @@ bool ensure_chromium_runtime_paths(const QString& pluginDir, QString* diagnostic
     const QString bundledLocales = QDir(pluginDir).filePath(QStringLiteral("translations/qtwebengine_locales"));
     const QString qtLocales = QDir(QLibraryInfo::path(QLibraryInfo::TranslationsPath))
                                   .filePath(QStringLiteral("qtwebengine_locales"));
-    if (qEnvironmentVariableIsEmpty("QTWEBENGINE_LOCALES_PATH") &&
-        !QFileInfo::exists(bundledLocales) && !QFileInfo::exists(qtLocales)) {
-        const QString systemLocales = QStringLiteral("/usr/share/qt6/translations/qtwebengine_locales");
-        if (QFileInfo::exists(systemLocales)) {
-            qputenv("QTWEBENGINE_LOCALES_PATH", systemLocales.toUtf8());
+    if (qEnvironmentVariableIsEmpty("QTWEBENGINE_LOCALES_PATH")) {
+        if (QFileInfo::exists(bundledLocales)) {
+            qputenv("QTWEBENGINE_LOCALES_PATH", bundledLocales.toUtf8());
+        } else if (!QFileInfo::exists(qtLocales)) {
+            const QString systemLocales = QStringLiteral("/usr/share/qt6/translations/qtwebengine_locales");
+            if (QFileInfo::exists(systemLocales)) {
+                qputenv("QTWEBENGINE_LOCALES_PATH", systemLocales.toUtf8());
+            }
         }
     }
 #else
@@ -146,7 +155,17 @@ public:
         QtWebEngineQuick::initialize();
 #else
         if (!webEngineQuickLib_) {
-            webEngineQuickLib_ = std::make_unique<QLibrary>(QStringLiteral("Qt6WebEngineQuick"), 6);
+            const QString bundled = QDir(pluginDir).filePath(
+                QStringLiteral("lib/libQt6WebEngineQuick.so.6"));
+            if (QFileInfo::exists(bundled)) {
+                webEngineQuickLib_ = std::make_unique<QLibrary>(bundled);
+                if (webEngineQuickLib_->load()) {
+                    // Bundled private-Qt WebEngine runtime.
+                }
+            }
+            if (!webEngineQuickLib_ || !webEngineQuickLib_->isLoaded()) {
+                webEngineQuickLib_ = std::make_unique<QLibrary>(QStringLiteral("Qt6WebEngineQuick"), 6);
+            }
             if (!webEngineQuickLib_->load()) {
                 webEngineQuickLib_ = std::make_unique<QLibrary>(QStringLiteral("Qt6WebEngineQuick"));
                 if (!webEngineQuickLib_->load()) {

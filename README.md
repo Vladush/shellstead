@@ -68,11 +68,11 @@ Runtime options:
 ## Packages & Releases
 
 GitHub Actions ([CI](.github/workflows/ci.yml) and [tag releases](.github/workflows/release.yml)) build and smoke-test:
-- Linux amd64: `shellstead_<ver>-<rev>_amd64.deb`
+- Linux amd64: `shellstead_<ver>-<rev>_amd64.deb` plus optional `shellstead-webengine_<ver>-<rev>_amd64.deb`
 - macOS arm64: `shellstead-<ver>-<rev>-macos-arm64.dmg` and `shellstead-<ver>-<rev>-macos-arm64.zip`
 - Windows x64: `shellstead-<ver>-<rev>-windows-x64-setup.exe` and `shellstead-<ver>-<rev>-windows-x64-portable.zip`
 
-Local Linux split amd64 `.deb` packages (`shellstead_0.5.0-19_amd64.deb` + optional `shellstead-webengine_0.5.0-19_amd64.deb` without Chromium in the base package) are generated with `scripts/package_linux.py`:
+Linux split amd64 `.deb` packages (`shellstead_0.5.0-19_amd64.deb` + optional `shellstead-webengine_0.5.0-19_amd64.deb` without Chromium in the base package) are generated with `scripts/package_linux.py`. Release packages bundle the matching private Qt WebEngine runtime in the optional add-on; local distro-Qt builds use the distribution's Qt WebEngine packages.
 
 ```sh
 sudo apt install ./shellstead_0.5.0-19_amd64.deb
