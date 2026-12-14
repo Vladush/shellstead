@@ -199,7 +199,7 @@ if(SHELLSTEAD_BUILD_GUI)
     endif()
     target_link_libraries(shellstead PRIVATE shellstead_control CLI11::CLI11 Qt6::Core Qt6::Gui
         Qt6::Widgets Qt6::Quick Qt6::QuickControls2 shellstead_gui_private shellstead_hotkey)
-    qt_add_resources(shellstead ui PREFIX "/" FILES src/gui/qml/Main.qml src/gui/qml/SessionView.qml)
+    qt_add_resources(shellstead ui PREFIX "/" FILES src/gui/qml/Main.qml src/gui/qml/SessionView.qml src/gui/qml/QuickVisor.qml)
     qt_add_resources(shellstead desktop_icon PREFIX "/" FILES packaging/linux/io.github.vladush.Shellstead.svg)
     qt_add_shaders(shellstead terminal_shaders PREFIX "/shaders" BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/gui/shaders"
         FILES src/gui/shaders/terminal.vert src/gui/shaders/terminal.frag)
@@ -320,7 +320,7 @@ if(SHELLSTEAD_BUILD_GUI)
             Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Test shellstead_gui_private)
         shellstead_configure_target(gui-driver)
         qt_add_resources(gui-driver test_icon PREFIX "/" FILES packaging/linux/io.github.vladush.Shellstead.svg)
-        qt_add_resources(gui-driver test_ui PREFIX "/" FILES src/gui/qml/Main.qml src/gui/qml/SessionView.qml)
+        qt_add_resources(gui-driver test_ui PREFIX "/" FILES src/gui/qml/Main.qml src/gui/qml/SessionView.qml src/gui/qml/QuickVisor.qml)
         qt_add_shaders(gui-driver test_terminal_shaders PREFIX "/shaders" BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/gui/shaders"
             FILES src/gui/shaders/terminal.vert src/gui/shaders/terminal.frag)
     endif()

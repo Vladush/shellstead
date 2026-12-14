@@ -8,9 +8,23 @@ import Shellstead 1.0
 ApplicationWindow {
     id: app; objectName: "mainWindow"
     width: 1280; height: 820; minimumWidth: 760; minimumHeight: 460
-    visible: true
+    // --tray / --quick startup: the shellsteadStartHidden context property
+    // keeps the main window in the tray while the visor drops on hotkey.
+    property bool startHidden: typeof shellsteadStartHidden !== "undefined" && Boolean(shellsteadStartHidden)
+    visible: startHidden ? false : true
     title: controller.windowName && controller.windowName !== "shellstead" ? "Shellstead — " + controller.windowName : "Shellstead"
-    onClosing: function(close) { app.persistGuiLayout(true); close.accepted = true; controller.quit() }
+    onClosing: function(close) {
+        if (controller.quickPrefs && controller.quickPrefs.closeToTray
+            && (controller.trayAvailable || controller.globalShortcutActive)) {
+            app.persistGuiLayout(true)
+            close.accepted = false
+            app.visible = false
+            return
+        }
+        app.persistGuiLayout(true)
+        close.accepted = true
+        controller.quit()
+    }
     onWidthChanged: {
         if (!app.guiLayoutReady) return
         if (app.visibility === Window.Windowed && app.width >= app.minimumWidth) app.lastNormalWidth = Math.round(app.width)
@@ -61,6 +75,7 @@ ApplicationWindow {
     readonly property string cardHoverColor: isLight ? "#eef3f9" : "#1d2837"
     readonly property string brandColor: isLight ? "#157a55" : "#6dd6ad"
     readonly property string brandHoverColor: isLight ? "#1e996b" : "#8df0c9"
+    readonly property string quickHotkey: (controller.quickPrefs && typeof controller.quickPrefs.hotkey === "string" && controller.quickPrefs.hotkey.length > 0) ? controller.quickPrefs.hotkey : "Ctrl+`"
     property bool sidebarVisible: true
     onSidebarVisibleChanged: app.scheduleGuiLayoutSave()
     property bool dashboardVisible: false
@@ -1211,7 +1226,7 @@ ApplicationWindow {
         }
     }
     Shortcut { sequence: "Ctrl+J"; onActivated: controller.command("session.scratch", {mode: "toggle"}) }
-    Shortcut { sequence: "Ctrl+`"; onActivated: controller.toggleQuick() }
+    Shortcut { sequence: app.quickHotkey; onActivated: controller.toggleQuick() }
     Shortcut { sequence: "Ctrl+Shift+B"; onActivated: app.toggleSidebar() }
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: controller.command("session.new", {}) }
     Shortcut { sequence: "Ctrl+Shift+P"; onActivated: if (controller.selectedSession.id) app.addSwarmPanel() }
@@ -2677,16 +2692,14 @@ ApplicationWindow {
             }
         }
     }
-    Window {
-        id: quickWindow; objectName: "quickWindow"
-        width: Screen.desktopAvailableWidth > 0 ? Math.min(800, Math.max(320, Screen.desktopAvailableWidth - 40)) : 800
-        height: Screen.desktopAvailableHeight > 0 ? Math.min(440, Math.max(200, Screen.desktopAvailableHeight - 80)) : 440
-        title: "Quick Terminal"
-        color: app.bgColor; flags: Qt.Tool | Qt.WindowStaysOnTopHint
-        visible: controller.quickVisible
-        onVisibleChanged: if (visible) { requestActivate(); quickTerminal.forceActiveFocus() }
-        onClosing: function(close) { close.accepted = false; controller.command("quick", {mode: "off"}) }
-        TerminalSurface { id: quickTerminal; anchors.fill: parent; anchors.margins: 8; fontSize: (controller.ui && controller.ui.fontSize) ? controller.ui.fontSize : 14; bridge: controller; paneId: controller.quickVisible ? controller.quickPane : "" }
-        Shortcut { sequence: "Ctrl+`"; onActivated: controller.toggleQuick() }
+    QuickVisor {
+        id: quickWindow
+        isLight: app.isLight
+        bgColor: app.bgColor
+        chromeColor: app.chromeColor
+        borderColor: app.borderColor
+        brandColor: app.brandColor
+        mutedColor: app.mutedColor
+        onOpenMainWindowRequested: controller.requestWindowActivation()
     }
 }
