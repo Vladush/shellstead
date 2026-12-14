@@ -691,9 +691,199 @@ void test_gui_layout_store() {
     }
     std::cout << "PASS: GUI layout store roundtrip, sanitization, corrupt-file fallback, and disconnect reset verified\n";
 }
+
+void test_quick_visor_bridge() {
+    const QByteArray prevNoAnim = qgetenv("SHELLSTEAD_NO_ANIMATIONS");
+    const bool hadNoAnim = qEnvironmentVariableIsSet("SHELLSTEAD_NO_ANIMATIONS");
+    const shellstead::test::ScopeExit restoreAnimEnv([&] {
+        if (hadNoAnim) qputenv("SHELLSTEAD_NO_ANIMATIONS", prevNoAnim);
+        else qunsetenv("SHELLSTEAD_NO_ANIMATIONS");
+    });
+    qputenv("SHELLSTEAD_NO_ANIMATIONS", QByteArray("1"));
+
+    QTemporaryDir directory;
+    require(directory.isValid(), "quick visor fixture directory");
+
+    std::mutex mutex;
+    std::uint64_t revision = 1;
+    std::string quickPane = "quick-1";
+    bool quickVisible = true;
+    std::string quickStatus = "running";
+    std::uint64_t activationSeq = 1;
+    std::string activationToken = "tok-1";
+    Json quickPrefs = {
+        {"widthPercent", 80},
+        {"heightPercent", 55},
+        {"align", "left"},
+        {"pinned", true},
+        {"autoHideOnBlur", false},
+        {"followCursorScreen", true},
+        {"closeToTray", false},
+        {"hotkey", "F12"}
+    };
+    std::vector<std::pair<std::string, Json>> receivedCommands;
+
+    ServerOptions options;
+    options.socket_path = (directory.path() + "/unused.sock").toStdString();
+    options.token_path = (directory.path() + "/token").toStdString();
+    options.unix_enabled = false;
+    options.tcp_port = std::uint16_t{0};
+
+    ControlServer server(options, [&](const Json& request) -> Json {
+        std::scoped_lock lock(mutex);
+        const auto cmd = request.at("cmd").get<std::string>();
+        const auto args = request.value("args", Json::object());
+        if (cmd == "version") {
+            return success({{"capabilities", Json::array({"snapshot-metadata-cursor", "snapshot-frame-runs"})}});
+        }
+        if (cmd == "shellstead.attach") {
+            return success({{"client", "quick-lease"}, {"window", "window"}, {"protocol", 1}});
+        }
+        if (cmd == "shellstead.detach") return success();
+        if (cmd == "quick.prefs" || cmd == "quick.promote" || cmd == "quick.close") {
+            receivedCommands.emplace_back(cmd, args);
+            return success();
+        }
+        if (cmd != "shellstead.snapshot") return failure("unexpected command: " + cmd);
+
+        const bool metadata = !args.contains("sinceRevision") || args.at("sinceRevision") != revision;
+        Json data = {{"revision", revision}, {"window", "window"}, {"frames", Json::array()}, {"metadataIncluded", metadata}};
+        if (metadata) {
+            const Json session = {{"id", "session"}, {"active", true}, {"companions", Json::array()},
+                {"surfaces", Json::array({{{"paneID", "pane"}}})}};
+            const Json workspace = {{"id", "workspace"}, {"sessions", Json::array({session})}};
+            data.update({
+                {"activation", 0},
+                {"ui", {{"fontSize", 14}}},
+                {"geometry", Json::object()},
+                {"windowName", "fixture"},
+                {"tree", {{"workspaces", Json::array({workspace})}}},
+                {"dialogs", Json::array()},
+                {"quickPane", quickPane},
+                {"quickVisible", quickVisible},
+                {"quickStatus", quickStatus},
+                {"quickPrefs", quickPrefs},
+                {"quickActivationSeq", activationSeq},
+                {"quickActivationToken", activationToken},
+                {"notifications", Json::array()}
+            });
+        }
+        for (const auto& frame : args.at("frames")) {
+            const auto& id = frame.at("id").get_ref<const std::string&>();
+            if (id != quickPane || id.empty()) continue;
+            Json line = {{"y", 0}, {"runs", Json::array({Json::array({"hi"})})}};
+            data.at("frames").push_back({
+                {"id", id}, {"revision", revision}, {"cols", 2}, {"rows", 1},
+                {"full", frame.at("since") == 0}, {"lines", Json::array({std::move(line)})},
+                {"cursor", Json::object()}, {"frameFormat", "runs"}
+            });
+        }
+        return success(std::move(data));
+    });
+    server.start();
+
+    Bridge bridge("tcp://127.0.0.1:" + std::to_string(server.tcp_port()), read_token(options.token_path), "window");
+    auto wait = [](auto check, const char* message) { require(QTest::qWaitFor(check, 5000), message); };
+
+    require(!bridge.animationsEnabled(), "SHELLSTEAD_NO_ANIMATIONS=1 must disable animations");
+    QSignalSpy animSpy(&bridge, &Bridge::animationsEnabledChanged);
+    bridge.setAnimationsEnabled(true);
+    require(bridge.animationsEnabled() && animSpy.count() == 1, "setAnimationsEnabled must update and emit");
+    bridge.setAnimationsEnabled(true);
+    require(animSpy.count() == 1, "idempotent setAnimationsEnabled must not re-emit");
+
+    QSignalSpy tokenSpy(&bridge, &Bridge::quickActivationTokenReceived);
+    QSignalSpy shortcutSpy(&bridge, &Bridge::quickShortcutChanged);
+    QSignalSpy layerSpy(&bridge, &Bridge::layerShellActiveChanged);
+    QSignalSpy configSpy(&bridge, &Bridge::configureGlobalShortcutRequested);
+    QSignalSpy activateSpy(&bridge, &Bridge::windowActivationRequested);
+
+    wait([&] { return bridge.connected() && bridge.quickPane() == QStringLiteral("quick-1"); }, "quick visor bootstrap");
+    require(bridge.quickStatus() == QStringLiteral("running"), "quickStatus must populate from snapshot");
+    const QVariantMap prefs = bridge.quickPrefs();
+    require(prefs.value(QStringLiteral("widthPercent")).toInt() == 80 &&
+            prefs.value(QStringLiteral("heightPercent")).toInt() == 55 &&
+            prefs.value(QStringLiteral("align")).toString() == QStringLiteral("left") &&
+            prefs.value(QStringLiteral("pinned")).toBool() &&
+            !prefs.value(QStringLiteral("autoHideOnBlur")).toBool() &&
+            prefs.value(QStringLiteral("hotkey")).toString() == QStringLiteral("F12"),
+            "quickPrefs must populate from snapshot");
+    require(bridge.quickShortcutDisplay() == QStringLiteral("F12"), "quickShortcutDisplay must fall back to quickPrefs.hotkey");
+    require(tokenSpy.count() == 1 && tokenSpy.at(0).at(0).toString() == QStringLiteral("tok-1"),
+            "initial quickActivationTokenReceived mismatch");
+
+    bridge.setQuickShortcutDisplay(QStringLiteral("Ctrl+Alt+Q"));
+    require(bridge.quickShortcutDisplay() == QStringLiteral("Ctrl+Alt+Q"), "setQuickShortcutDisplay override mismatch");
+    bridge.setCanConfigureGlobalShortcut(true);
+    bridge.setGlobalShortcutActive(true);
+    require(bridge.canConfigureGlobalShortcut() && bridge.globalShortcutActive(), "global shortcut setters mismatch");
+    require(shortcutSpy.count() >= 3, "quickShortcutChanged must emit on shortcut updates");
+    bridge.setLayerShellActive(true);
+    require(bridge.layerShellActive() && layerSpy.count() == 1, "setLayerShellActive mismatch");
+    bridge.requestConfigureGlobalShortcut();
+    bridge.requestWindowActivation();
+    require(configSpy.count() == 1 && activateSpy.count() == 1, "request* invokables must emit signals");
+
+    bridge.updateQuickPrefs({{QStringLiteral("pinned"), false}, {QStringLiteral("heightPercent"), 60}});
+    bridge.promoteQuick(QStringLiteral("promoted"), QStringLiteral("ws-2"));
+    bridge.closeQuick();
+    wait([&] {
+        std::scoped_lock lock(mutex);
+        return receivedCommands.size() >= 3;
+    }, "quick commands dispatched");
+    {
+        std::scoped_lock lock(mutex);
+        require(receivedCommands[0].first == "quick.prefs" &&
+                receivedCommands[0].second.at("pinned") == false &&
+                receivedCommands[0].second.at("heightPercent") == 60,
+                "updateQuickPrefs payload mismatch");
+        require(receivedCommands[1].first == "quick.promote" &&
+                receivedCommands[1].second.at("name") == "promoted" &&
+                receivedCommands[1].second.at("workspace") == "ws-2",
+                "promoteQuick payload mismatch");
+        require(receivedCommands[2].first == "quick.close", "closeQuick command mismatch");
+    }
+
+    // Activation token deduplication and sequence advancement.
+    {
+        std::scoped_lock lock(mutex);
+        ++revision;
+        activationSeq = 2;
+        activationToken = "tok-2";
+    }
+    wait([&] { return tokenSpy.count() == 2; }, "second quickActivationTokenReceived");
+    require(tokenSpy.at(1).at(0).toString() == QStringLiteral("tok-2"), "second activation token value mismatch");
+    {
+        std::scoped_lock lock(mutex);
+        ++revision;
+        activationSeq = 3;
+        activationToken.clear();
+    }
+    QTest::qWait(60);
+    require(tokenSpy.count() == 2, "empty quickActivationToken must not emit");
+
+    // quickPane frame streaming and retirement on snapshot removal.
+    bridge.addSurface(QStringLiteral("quick-1"));
+    wait([&] { return !bridge.cachedFrame(QStringLiteral("quick-1")).isEmpty(); }, "quickPane frame cached");
+    QSignalSpy resetSpy(&bridge, &Bridge::frameReset);
+    {
+        std::scoped_lock lock(mutex);
+        ++revision;
+        quickPane.clear();
+        quickVisible = false;
+        quickStatus = "idle";
+    }
+    wait([&] { return bridge.cachedFrame(QStringLiteral("quick-1")).isEmpty() && bridge.quickPane().isEmpty(); },
+         "quickPane retirement must evict cached frame");
+    require(resetSpy.count() >= 1 && resetSpy.last().at(0).toString() == QStringLiteral("quick-1"),
+            "quickPane retirement must emit frameReset");
+    bridge.removeSurface(QStringLiteral("quick-1"));
+
+    std::cout << "PASS: Quick Visor Bridge properties, commands, activation tokens, and quickPane retirement verified\n";
+}
 }
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); test_webengine_status_and_overrides(); test_gui_layout_store(); }
+    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); test_webengine_status_and_overrides(); test_gui_layout_store(); test_quick_visor_bridge(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
