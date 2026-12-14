@@ -414,6 +414,12 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
     void changed() noexcept { ++revision; tree_dirty = true; }
     void persisted_changed() noexcept { ++revision; layout_dirty = true; tree_dirty = true; }
 
+    void set_quick_activation(const std::string& token) {
+        quick_activation_token = token;
+        ++quick_activation_seq;
+        quick_activation_deadline = Clock::now() + std::chrono::seconds(5);
+    }
+
     void detaching(const std::shared_ptr<Pane>& p) const {
         if (p && dispatch_retirements) dispatch_retirements->push_back(p->retired);
     }
@@ -1932,7 +1938,12 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 payload.update({{"activation", w.activation}, {"ui", w.ui}, {"geometry", w.geometry}, {"windowName", w.name},
                     {"selectedWindow", selected_window}, {"tree", tree(w)}, {"selected", w.selected},
                     {"quickVisible", quick_visible && quick_window == w.id}, {"quickPane", quick ? quick->id : ""},
+                    {"quickPrefs", quick_prefs}, {"quickStatus", quick ? status_name(quick->status) : "idle"},
                     {"dialogs", Json::array()}, {"windows", Json::array()}, {"notifications", Json::array()}});
+                if (quick_window == w.id) {
+                    payload["quickActivationToken"] = quick_activation_token;
+                    payload["quickActivationSeq"] = quick_activation_seq;
+                }
                 for (const auto& win : windows) payload["windows"].push_back({{"id", win.id}, {"name", win.name}});
                 for (const auto& [id, j] : jobs) {
                     if (!j->done && j->kind != JobKind::overlay && j->window == w.id) {
@@ -2159,8 +2170,13 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         if (cmd == "window.list") {
             Json list = Json::array();
             for (const auto& win : windows) {
+                std::size_t attached = 0;
+                for (const auto& entry : clients) {
+                    if (entry.second.window == win.id) ++attached;
+                }
                 list.push_back({{"id", win.id}, {"name", win.name},
-                    {"workspaces", win.workspaces.size()}, {"selected", win.id == selected_window}});
+                    {"workspaces", win.workspaces.size()}, {"selected", win.id == selected_window},
+                    {"clients", attached}});
             }
             return success({{"windows", std::move(list)}, {"selected", selected_window}});
         }
@@ -2369,12 +2385,27 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             return success({{"id", j->id}});
         }
         if (cmd == "quick") {
-            const bool visible = toggle(args, quick_visible);
+            const bool visible = toggle(args, quick_visible && quick_window == w.id);
+            std::optional<std::string> activation_token;
+            if (args.contains("activationToken")) {
+                const auto& token = args.at("activationToken").get_ref<const std::string&>();
+                if (token.size() > 512 || contains_control_chars(token)) {
+                    return failure("activationToken must be at most 512 printable characters");
+                }
+                activation_token = token;
+            }
             if (!visible) {
                 cancel_creations([](const auto& creation) { return creation.role == CreationRole::quick; });
                 quick_visible = false;
                 changed();
                 return success();
+            }
+            if (quick && quick->exited()) {
+                detaching(quick);
+                inboxes.erase(quick->id);
+                quick.reset();
+                quick_window.clear();
+                quick_visible = false;
             }
             if (quick) {
                 auto p = quick;
@@ -2382,6 +2413,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     p->terminal.set_theme(light);
                     return success();
                 }, false);
+                if (activation_token) set_quick_activation(*activation_token);
                 quick_window = w.id;
                 quick_visible = true;
                 changed();
@@ -3125,6 +3157,21 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                         if (p == s->primary) events.publish("session.closed", s->id, {{"name", s->name}});
                     }
                 }
+            }
+            // Quick panes are not part of the session tree, so they need their
+            // own exit cleanup. detaching() is a no-op here (tick has no
+            // dispatch fence); the Pane deleter still retires the process
+            // through the retirement queue and in-flight leases keep it alive.
+            if (quick && quick->exited()) {
+                inboxes.erase(quick->id);
+                quick.reset();
+                quick_window.clear();
+                quick_visible = false;
+                changed();
+            }
+            if (!quick_activation_token.empty() && Clock::now() >= quick_activation_deadline) {
+                quick_activation_token.clear();
+                changed();
             }
             check_waiters();
             check_msg_waiters();
