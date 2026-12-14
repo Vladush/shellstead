@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QLockFile>
 #include <QMetaType>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -34,6 +35,11 @@ constexpr int kMinWindowCoord = -32768;
 constexpr int kMaxWindowCoord = 32768;
 constexpr int kMinSidebarWidth = 180;
 constexpr int kMaxSidebarWidth = 1200;
+constexpr int kMinQuickWidthPercent = 40;
+constexpr int kMaxQuickWidthPercent = 100;
+constexpr int kMinQuickHeightPercent = 20;
+constexpr int kMaxQuickHeightPercent = 90;
+constexpr qsizetype kMaxHotkeyLength = 64;
 constexpr double kMinMainRatio = 0.15;
 constexpr double kMaxMainRatio = 0.85;
 constexpr double kDefaultMainRatio = 0.55;
@@ -174,6 +180,33 @@ QVariantMap sanitizeSwarmLayout(const QVariantMap& raw) {
     return out;
 }
 
+QVariantMap sanitizeQuick(const QVariantMap& raw) {
+    QVariantMap out;
+    if (const auto w = asClampedInt(raw.value(QStringLiteral("widthPercent")), kMinQuickWidthPercent, kMaxQuickWidthPercent))
+        out.insert(QStringLiteral("widthPercent"), *w);
+    if (const auto h = asClampedInt(raw.value(QStringLiteral("heightPercent")), kMinQuickHeightPercent, kMaxQuickHeightPercent))
+        out.insert(QStringLiteral("heightPercent"), *h);
+    if (const QString align = asCleanString(raw.value(QStringLiteral("align")), 16);
+        align == QStringLiteral("center") || align == QStringLiteral("left") || align == QStringLiteral("right")) {
+        out.insert(QStringLiteral("align"), align);
+    }
+    if (const auto pinned = asBool(raw.value(QStringLiteral("pinned"))))
+        out.insert(QStringLiteral("pinned"), *pinned);
+    if (const auto autoHide = asBool(raw.value(QStringLiteral("autoHideOnBlur"))))
+        out.insert(QStringLiteral("autoHideOnBlur"), *autoHide);
+    if (const auto follow = asBool(raw.value(QStringLiteral("followCursorScreen"))))
+        out.insert(QStringLiteral("followCursorScreen"), *follow);
+    if (const auto closeToTray = asBool(raw.value(QStringLiteral("closeToTray"))))
+        out.insert(QStringLiteral("closeToTray"), *closeToTray);
+    if (const QString hotkey = asCleanString(raw.value(QStringLiteral("hotkey")), kMaxHotkeyLength); !hotkey.isEmpty()) {
+        const bool hasControl = std::ranges::any_of(hotkey, [](QChar ch) {
+            return ch.unicode() < 0x20 || ch.unicode() == 0x7f;
+        });
+        if (!hasControl) out.insert(QStringLiteral("hotkey"), hotkey);
+    }
+    return out;
+}
+
 QVariantMap sanitizeWindow(const QVariantMap& raw) {
     QVariantMap out;
     if (const auto w = asClampedInt(raw.value(QStringLiteral("width")), kMinWindowWidth, kMaxWindowExtent))
@@ -279,6 +312,10 @@ QVariantMap sanitize_gui_layout(const QVariantMap& raw) {
         }
         if (!cleanSwarms.isEmpty()) out.insert(QStringLiteral("swarms"), cleanSwarms);
     }
+    if (const QVariant quickVar = raw.value(QStringLiteral("quick")); quickVar.typeId() == QMetaType::QVariantMap) {
+        const QVariantMap cleanQuick = sanitizeQuick(quickVar.toMap());
+        if (!cleanQuick.isEmpty()) out.insert(QStringLiteral("quick"), cleanQuick);
+    }
     return out;
 }
 
@@ -310,6 +347,10 @@ bool save_gui_layout(const QString& path, const QVariantMap& state) {
 
     const QVariantMap clean = sanitize_gui_layout(state);
     const QByteArray payload = QJsonDocument(QJsonObject::fromVariantMap(clean)).toJson(QJsonDocument::Indented);
+
+    QLockFile lock(path + QStringLiteral(".lock"));
+    lock.setStaleLockTime(5000);
+    if (!lock.tryLock(1000)) return false;
 
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return false;

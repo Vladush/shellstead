@@ -634,13 +634,27 @@ void test_gui_layout_store() {
     const QVariantMap clamped = sanitize_gui_layout(QVariantMap{
         {QStringLiteral("window"), QVariantMap{{QStringLiteral("width"), 100}, {QStringLiteral("height"), 99999}}},
         {QStringLiteral("sidebarPreferredWidth"), 50},
-        {QStringLiteral("lastMultiPanelSwarmMode"), QStringLiteral("solo")}
+        {QStringLiteral("lastMultiPanelSwarmMode"), QStringLiteral("solo")},
+        {QStringLiteral("quick"), QVariantMap{
+            {QStringLiteral("widthPercent"), 10},
+            {QStringLiteral("heightPercent"), 150},
+            {QStringLiteral("align"), QStringLiteral("diagonal")},
+            {QStringLiteral("pinned"), true},
+            {QStringLiteral("hotkey"), QStringLiteral("Ctrl+\n`")}
+        }}
     });
     require(clamped.value(QStringLiteral("window")).toMap().value(QStringLiteral("width")).toInt() == 760 &&
             clamped.value(QStringLiteral("window")).toMap().value(QStringLiteral("height")).toInt() == 16384 &&
             clamped.value(QStringLiteral("sidebarPreferredWidth")).toInt() == 180 &&
             !clamped.contains(QStringLiteral("lastMultiPanelSwarmMode")),
             "gui layout sanitization clamping mismatch");
+    const QVariantMap clampedQuick = clamped.value(QStringLiteral("quick")).toMap();
+    require(clampedQuick.value(QStringLiteral("widthPercent")).toInt() == 40 &&
+            clampedQuick.value(QStringLiteral("heightPercent")).toInt() == 90 &&
+            !clampedQuick.contains(QStringLiteral("align")) &&
+            clampedQuick.value(QStringLiteral("pinned")).toBool() &&
+            !clampedQuick.contains(QStringLiteral("hotkey")),
+            "gui layout quick sanitization mismatch");
 
     // Corrupt or unsupported version files return an empty map rather than crashing.
     {

@@ -3,13 +3,16 @@
 #include "shellstead/ipc.hpp"
 #include "shellstead/protocol_schema.hpp"
 #include <QAction>
+#include <QCursor>
+#include <QGuiApplication>
 #include <QIcon>
 #include <QMenu>
 #include <QMetaType>
+#include <QScreen>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUrl>
-#include <QGuiApplication>
+#include <QWindow>
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
@@ -176,6 +179,18 @@ qsizetype jsonEncodedBytes(const Json& value) noexcept {
         return 4;
     }
 }
+QVariantMap defaultQuickPrefs() {
+    return {
+        {QStringLiteral("widthPercent"), 90},
+        {QStringLiteral("heightPercent"), 48},
+        {QStringLiteral("align"), QStringLiteral("center")},
+        {QStringLiteral("pinned"), false},
+        {QStringLiteral("autoHideOnBlur"), true},
+        {QStringLiteral("followCursorScreen"), true},
+        {QStringLiteral("closeToTray"), false},
+        {QStringLiteral("hotkey"), QStringLiteral("Ctrl+`")},
+    };
+}
 }
 Bridge::Bridge(std::string endpoint, std::string token, std::string window,
                bool webengineEnabled, QString webOverlayUrl,
@@ -187,6 +202,7 @@ Bridge::Bridge(std::string endpoint, std::string token, std::string window,
       platform_(QGuiApplication::platformName().toStdString()),
       readyFile_(std::move(readyFile)),
       tokenFile_(std::move(tokenFile)),
+      quickPrefs_(defaultQuickPrefs()),
       webOverlayUrl_(std::move(webOverlayUrl)),
       webengineStatus_(webengineStatus.isEmpty()
                            ? (webengineEnabled ? QStringLiteral("Loaded") : QStringLiteral("Unavailable"))
@@ -195,7 +211,9 @@ Bridge::Bridge(std::string endpoint, std::string token, std::string window,
       guiLayoutPath_(std::move(guiLayoutPath)),
       webengineEnabled_(webengineEnabled),
       webengineVersionMismatch_(webengineVersionMismatch),
-      webengineFailed_(webengineFailed) {
+      webengineFailed_(webengineFailed),
+      animationsEnabled_(qEnvironmentVariableIntValue("SHELLSTEAD_NO_ANIMATIONS") <= 0 &&
+                         platform_ != "offscreen") {
     trayMenu_ = std::make_unique<QMenu>();
     auto* showAction = trayMenu_->addAction(QStringLiteral("Show Window"));
     auto* quickAction = trayMenu_->addAction(QStringLiteral("Toggle Quick Terminal"));
@@ -213,10 +231,35 @@ Bridge::Bridge(std::string endpoint, std::string token, std::string window,
         if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) emit windowActivationRequested();
     });
     tray_->setContextMenu(trayMenu_.get());
-    if (QSystemTrayIcon::isSystemTrayAvailable()) tray_->show();
+    if (QSystemTrayIcon::isSystemTrayAvailable()) {
+        tray_->show();
+        trayAvailable_ = true;
+    } else {
+        trayRetryTimer_ = std::make_unique<QTimer>();
+        trayRetryTimer_->setInterval(2000);
+        connect(trayRetryTimer_.get(), &QTimer::timeout, this, [this] {
+            if (QSystemTrayIcon::isSystemTrayAvailable()) {
+                if (tray_) tray_->show();
+                trayRetryTimer_->stop();
+                if (!trayAvailable_) {
+                    trayAvailable_ = true;
+                    emit trayAvailableChanged();
+                }
+                return;
+            }
+            if (++trayRetryCount_ >= trayMaxRetries_) {
+                trayRetryTimer_->stop();
+            }
+        });
+        trayRetryTimer_->start();
+    }
     worker_ = std::jthread([this](std::stop_token stop) { loop(stop); });
 }
 Bridge::~Bridge() {
+    if (trayRetryTimer_) {
+        trayRetryTimer_->stop();
+        trayRetryTimer_.reset();
+    }
     worker_.request_stop();
     if (worker_.joinable()) worker_.join();
     if (tray_) {
@@ -274,7 +317,87 @@ void Bridge::saveGuiLayout(const QVariantMap& state) {
     if (guiLayoutPath_.isEmpty()) return;
     shellstead::save_gui_layout(guiLayoutPath_, state);
 }
+QString Bridge::quickShortcutDisplay() const {
+    if (!quickShortcutDisplay_.isEmpty()) return quickShortcutDisplay_;
+    const QString fallback = quickPrefs_.value(QStringLiteral("hotkey")).toString();
+    return fallback.isEmpty() ? QStringLiteral("Ctrl+`") : fallback;
+}
+void Bridge::setAnimationsEnabled(bool enabled) {
+    if (animationsEnabled_ == enabled) return;
+    animationsEnabled_ = enabled;
+    emit animationsEnabledChanged();
+}
+void Bridge::setQuickShortcutDisplay(const QString& display) {
+    const QString prev = quickShortcutDisplay();
+    quickShortcutDisplay_ = display;
+    if (quickShortcutDisplay() != prev) emit quickShortcutChanged();
+}
+void Bridge::setCanConfigureGlobalShortcut(bool canConfigure) {
+    if (canConfigureGlobalShortcut_ == canConfigure) return;
+    canConfigureGlobalShortcut_ = canConfigure;
+    emit quickShortcutChanged();
+}
+void Bridge::setGlobalShortcutActive(bool active) {
+    if (globalShortcutActive_ == active) return;
+    globalShortcutActive_ = active;
+    emit quickShortcutChanged();
+}
+void Bridge::setLayerShellActive(bool active) {
+    if (layerShellActive_ == active) return;
+    layerShellActive_ = active;
+    emit layerShellActiveChanged();
+}
 void Bridge::toggleQuick() { command("quick", {{"mode", "toggle"}}); }
+void Bridge::updateQuickPrefs(const QVariantMap& patch) {
+    command(QStringLiteral("quick.prefs"), patch);
+}
+void Bridge::promoteQuick(const QString& name, const QString& workspace) {
+    QVariantMap args;
+    if (!name.isEmpty()) args.insert(QStringLiteral("name"), name);
+    if (!workspace.isEmpty()) args.insert(QStringLiteral("workspace"), workspace);
+    command(QStringLiteral("quick.promote"), args);
+}
+void Bridge::closeQuick() { command(QStringLiteral("quick.close"), {}); }
+void Bridge::requestWindowActivation() { emit windowActivationRequested(); }
+void Bridge::requestConfigureGlobalShortcut() { emit configureGlobalShortcutRequested(); }
+void Bridge::positionQuickWindow(QObject* windowObj, int widthPercent, int heightPercent,
+                                 const QString& align, bool followCursorScreen) const {
+    auto* window = qobject_cast<QWindow*>(windowObj);
+    if (!window) return;
+    const int clampedW = std::clamp(widthPercent, 40, 100);
+    const int clampedH = std::clamp(heightPercent, 20, 90);
+    auto computeSize = [clampedW, clampedH](const QRect& avail) -> QSize {
+        if (avail.width() <= 0 || avail.height() <= 0) return {};
+        const int minW = std::min(480, avail.width());
+        const int minH = std::min(220, avail.height());
+        const int w = std::clamp(static_cast<int>(std::lround(avail.width() * clampedW / 100.0)), minW, avail.width());
+        const int h = std::clamp(static_cast<int>(std::lround(avail.height() * clampedH / 100.0)), minH, avail.height());
+        return {w, h};
+    };
+    if (!supportsWindowPositioning()) {
+        QScreen* target = window->screen();
+        if (!target) target = QGuiApplication::primaryScreen();
+        if (!target) return;
+        const QSize size = computeSize(target->availableGeometry());
+        if (size.isValid()) window->resize(size);
+        return;
+    }
+    QScreen* target = followCursorScreen ? QGuiApplication::screenAt(QCursor::pos()) : nullptr;
+    if (!target) target = window->screen();
+    if (!target) target = QGuiApplication::primaryScreen();
+    if (!target) return;
+    if (window->screen() != target) window->setScreen(target);
+    const QRect avail = target->availableGeometry();
+    const QSize size = computeSize(avail);
+    if (!size.isValid()) return;
+    int x = avail.x() + (avail.width() - size.width()) / 2;
+    if (align == QStringLiteral("left")) {
+        x = avail.x();
+    } else if (align == QStringLiteral("right")) {
+        x = avail.x() + avail.width() - size.width();
+    }
+    window->setGeometry(x, avail.y(), size.width(), size.height());
+}
 void Bridge::quit() { emit windowClosedRequested(); }
 void Bridge::shutdownAndQuit() {
     if (shuttingDown_) { emit windowClosedRequested(); return; }
@@ -526,6 +649,17 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
             ? QStringLiteral("Shellstead") : QStringLiteral("Shellstead — ") + windowName_);
         workspaces_ = value.value("tree").toMap().value("workspaces").toList();
         dialogs_ = value.value("dialogs").toList(); quickPane_ = value.value("quickPane").toString(); quickVisible_ = value.value("quickVisible").toBool();
+        const QString prevShortcut = quickShortcutDisplay();
+        QVariantMap mergedPrefs = defaultQuickPrefs();
+        if (const QVariant prefsVar = value.value(QStringLiteral("quickPrefs")); prefsVar.typeId() == QMetaType::QVariantMap) {
+            const QVariantMap incoming = prefsVar.toMap();
+            for (auto it = incoming.cbegin(); it != incoming.cend(); ++it) {
+                mergedPrefs.insert(it.key(), it.value());
+            }
+        }
+        quickPrefs_ = std::move(mergedPrefs);
+        const QString incomingStatus = value.value(QStringLiteral("quickStatus")).toString();
+        quickStatus_ = incomingStatus.isEmpty() ? QStringLiteral("idle") : incomingStatus;
         selected_.clear(); dashboard_.clear();
         for (const auto& space : workspaces_) {
             const auto ws = space.toMap();
@@ -553,6 +687,17 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
             }
         }
         emit stateChanged();
+        if (quickShortcutDisplay() != prevShortcut) emit quickShortcutChanged();
+    }
+    if (data.contains("quickActivationSeq") && data["quickActivationSeq"].is_number_unsigned()) {
+        const auto seq = data["quickActivationSeq"].get<std::uint64_t>();
+        if (seq > lastQuickActivationSeq_) {
+            lastQuickActivationSeq_ = seq;
+            if (data.contains("quickActivationToken") && data["quickActivationToken"].is_string()) {
+                const auto token = QString::fromStdString(data["quickActivationToken"].get_ref<const std::string&>());
+                if (!token.isEmpty()) emit quickActivationTokenReceived(token);
+            }
+        }
     }
     if (data.contains("notifications") && data["notifications"].is_array()) {
         for (const auto& notification : data["notifications"]) {

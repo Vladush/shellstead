@@ -13,6 +13,7 @@ class QSystemTrayIcon;
 #include <thread>
 #include <vector>
 class QMenu;
+class QTimer;
 
 class Bridge : public QObject {
     Q_OBJECT
@@ -25,6 +26,16 @@ class Bridge : public QObject {
     Q_PROPERTY(QVariantList dialogs READ dialogs NOTIFY stateChanged)
     Q_PROPERTY(QString quickPane READ quickPane NOTIFY stateChanged)
     Q_PROPERTY(bool quickVisible READ quickVisible NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap quickPrefs READ quickPrefs NOTIFY stateChanged)
+    Q_PROPERTY(QString quickStatus READ quickStatus NOTIFY stateChanged)
+    Q_PROPERTY(bool animationsEnabled READ animationsEnabled NOTIFY animationsEnabledChanged)
+    Q_PROPERTY(QString quickShortcutDisplay READ quickShortcutDisplay NOTIFY quickShortcutChanged)
+    Q_PROPERTY(bool canConfigureGlobalShortcut READ canConfigureGlobalShortcut NOTIFY quickShortcutChanged)
+    Q_PROPERTY(bool globalShortcutActive READ globalShortcutActive NOTIFY quickShortcutChanged)
+    Q_PROPERTY(bool trayAvailable READ trayAvailable NOTIFY trayAvailableChanged)
+    Q_PROPERTY(bool layerShellActive READ layerShellActive NOTIFY layerShellActiveChanged)
+    Q_PROPERTY(bool isWindowsPlatform READ isWindowsPlatform CONSTANT)
+    Q_PROPERTY(bool isMacPlatform READ isMacPlatform CONSTANT)
     Q_PROPERTY(bool connected READ connected NOTIFY connectionChanged)
     Q_PROPERTY(QString error READ error NOTIFY connectionChanged)
     Q_PROPERTY(bool webengineAvailable READ webengineAvailable CONSTANT)
@@ -55,6 +66,33 @@ public:
     QVariantList dialogs() const { return dialogs_; }
     QString quickPane() const { return quickPane_; }
     bool quickVisible() const { return quickVisible_; }
+    QVariantMap quickPrefs() const { return quickPrefs_; }
+    QString quickStatus() const { return quickStatus_; }
+    bool animationsEnabled() const { return animationsEnabled_; }
+    QString quickShortcutDisplay() const;
+    bool canConfigureGlobalShortcut() const { return canConfigureGlobalShortcut_; }
+    bool globalShortcutActive() const { return globalShortcutActive_; }
+    bool trayAvailable() const { return trayAvailable_; }
+    bool layerShellActive() const { return layerShellActive_; }
+    bool isWindowsPlatform() const {
+#ifdef Q_OS_WIN
+        return true;
+#else
+        return false;
+#endif
+    }
+    bool isMacPlatform() const {
+#ifdef Q_OS_MACOS
+        return true;
+#else
+        return false;
+#endif
+    }
+    void setAnimationsEnabled(bool enabled);
+    void setQuickShortcutDisplay(const QString& display);
+    void setCanConfigureGlobalShortcut(bool canConfigure);
+    void setGlobalShortcutActive(bool active);
+    void setLayerShellActive(bool active);
     bool connected() const { return connected_; }
     QString error() const { return error_; }
     bool webengineAvailable() const { return webengineEnabled_; }
@@ -67,6 +105,13 @@ public:
     Q_INVOKABLE void command(const QString& name, const QVariantMap& args = {}, const QString& target = "active");
     Q_INVOKABLE void answer(const QString& id, const QString& choice, const QString& text, bool cancel = false);
     Q_INVOKABLE void toggleQuick();
+    Q_INVOKABLE void updateQuickPrefs(const QVariantMap& patch);
+    Q_INVOKABLE void promoteQuick(const QString& name = {}, const QString& workspace = {});
+    Q_INVOKABLE void closeQuick();
+    Q_INVOKABLE void requestWindowActivation();
+    Q_INVOKABLE void requestConfigureGlobalShortcut();
+    Q_INVOKABLE void positionQuickWindow(QObject* windowObj, int widthPercent, int heightPercent,
+                                         const QString& align, bool followCursorScreen) const;
     Q_INVOKABLE void quit();
     Q_INVOKABLE void shutdownAndQuit();
     Q_INVOKABLE QString fileUrl(const QString& path) const;
@@ -84,6 +129,12 @@ signals:
     void frameReceived(const QString& id, const QVariantMap& frame);
     void frameReset(const QString& id);
     void commandFinished(const QString& command, const QVariantMap& response);
+    void animationsEnabledChanged();
+    void quickShortcutChanged();
+    void trayAvailableChanged();
+    void layerShellActiveChanged();
+    void configureGlobalShortcutRequested();
+    void quickActivationTokenReceived(const QString& token);
 private:
     void loop(std::stop_token);
     bool deliver(std::stop_token, std::function<void()>);
@@ -100,10 +151,13 @@ private:
     std::atomic<std::uint64_t> epoch_{0};
     std::atomic<int> pendingUpdates_{0};
     QVariantList workspaces_, dashboard_, dialogs_;
-    QVariantMap selected_, ui_, geometry_;
+    QVariantMap selected_, ui_, geometry_, quickPrefs_;
     QString windowName_;
     std::unique_ptr<QMenu> trayMenu_;
     std::unique_ptr<QSystemTrayIcon> tray_;
+    std::unique_ptr<QTimer> trayRetryTimer_;
+    int trayRetryCount_ = 0;
+    static constexpr int trayMaxRetries_ = 30;
     QSet<QString> seenNotifications_;
     struct CachedFrame {
         QVariantMap frame;
@@ -117,10 +171,13 @@ private:
     qsizetype cacheBytes_ = 0;
     std::uint64_t nextGeneration_ = 0, cacheClock_ = 0; // GUI thread only
     static constexpr qsizetype cacheEntryLimit_ = 32, cacheByteLimit_ = static_cast<qsizetype>(16) * 1024 * 1024;
-    QString quickPane_, error_, webOverlayUrl_, webengineStatus_, webengineVersion_, guiLayoutPath_;
+    QString quickPane_, quickStatus_ = QStringLiteral("idle"), quickShortcutDisplay_;
+    QString error_, webOverlayUrl_, webengineStatus_, webengineVersion_, guiLayoutPath_;
     bool webengineEnabled_ = false, webengineVersionMismatch_ = false, webengineFailed_ = false;
     bool quickVisible_ = false, shuttingDown_ = false;
+    bool animationsEnabled_ = true, canConfigureGlobalShortcut_ = false, globalShortcutActive_ = false;
+    bool trayAvailable_ = false, layerShellActive_ = false;
     std::atomic<bool> connected_{false};
-    std::uint64_t stateRevision_ = 0, activation_ = 0;
+    std::uint64_t stateRevision_ = 0, activation_ = 0, lastQuickActivationSeq_ = 0;
     std::jthread worker_;
 };
