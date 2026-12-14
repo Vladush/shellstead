@@ -209,6 +209,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         PtySession terminal;
         std::shared_ptr<ExitState> exit_state = std::make_shared<ExitState>();
         bool reported = false;
+        std::string spawn_session_id;
         std::shared_ptr<std::promise<void>> retirement = std::make_shared<std::promise<void>>();
         std::shared_future<void> retired = retirement->get_future().share();
 
@@ -766,6 +767,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         pane->role = role;
         pane->cwd = cwd;
         pane->command = command;
+        pane->spawn_session_id = sid;
         auto argv = options.shell;
         if (!command.empty()) {
 #ifdef _WIN32
@@ -1095,7 +1097,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         std::string role = s->scratch_visible ? "scratch" : (s->split_focused && s->split_visible ? "right" : "left");
         if (const auto colon = target.find(':'); colon != std::string_view::npos) role = std::string(target.substr(colon + 1));
         role = args.value("pane", role);
-        if (role == "primary" || role == "top") role = "left";
+        if (role == "primary" || role == "top" || role == "quick") role = "left";
         if (role == "split" || role == "bottom") role = "right";
         auto p = role == "left" ? s->primary : role == "right" ? s->split : role == "scratch" ? s->scratch : nullptr;
         if (!p) throw std::runtime_error("pane not found");
@@ -2395,18 +2397,82 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             creation->generation = w.creation_generation;
             creation->light = w.ui.at("theme") == "light";
             return submit_pane_creation(std::move(creation), uuid(), "quick", options.cwd, "",
-                [this](Window& win, const std::shared_ptr<Session>&, const std::shared_ptr<Pane>& p, const Creation& info) -> PaneCommitResult {
+                [this, activation_token](Window& win, const std::shared_ptr<Session>&, const std::shared_ptr<Pane>& p, const Creation& info) -> PaneCommitResult {
                     if (quick) throw std::runtime_error("quick terminal already exists");
                     auto theme_reply = operate({p}, "theme", [p, light = info.light] {
                         p->terminal.set_theme(light);
                         return success();
                     }, false);
                     quick = p;
+                    if (activation_token) set_quick_activation(*activation_token);
                     quick_window = win.id;
                     quick_visible = true;
                     changed();
                     return {Json{}, std::move(theme_reply), nullptr};
                 });
+        }
+        if (cmd == "quick.close") {
+            cancel_creations([](const auto& creation) { return creation.role == CreationRole::quick; });
+            if (quick) {
+                detaching(quick);
+                inboxes.erase(quick->id);
+                quick.reset();
+            }
+            quick_window.clear();
+            quick_visible = false;
+            quick_activation_token.clear();
+            changed();
+            return success();
+        }
+        if (cmd == "quick.prefs") {
+            auto merged = sanitize_quick_prefs(args, quick_prefs);
+            quick_prefs = std::move(merged);
+            persisted_changed();
+            return success({{"quick", quick_prefs}});
+        }
+        if (cmd == "quick.promote") {
+            if (stopping) return failure("daemon is stopping");
+            if (!quick) return failure("quick terminal has not been opened");
+            if (quick->exited()) return failure("quick terminal has exited");
+            auto p = quick;
+            auto& destination = workspace(w, args.value("workspace", std::string("active")));
+            const auto name = plain_name(args, "name", std::string("quick"));
+            std::size_t session_count = 0;
+            for (const auto& item : all_sessions(windows)) {
+                std::ignore = item;
+                ++session_count;
+            }
+            for (const auto& entry : creations) session_count += entry.second->sessions;
+            if (session_count >= 128) return failure("session limit reached (128)");
+            std::string session_id = p->spawn_session_id;
+            const bool reusable = !session_id.empty() && std::ranges::none_of(all_sessions(windows),
+                [&](const std::shared_ptr<Session>& item) { return item->id == session_id; }) &&
+                std::ranges::none_of(creations, [&](const auto& entry) {
+                    return std::ranges::contains(entry.second->session_ids, session_id);
+                });
+            if (!reusable) session_id = uuid();
+            auto s = std::make_shared<Session>();
+            s->id = std::move(session_id);
+            s->name = name;
+            s->cwd = p->cwd;
+            p->role = "left";
+            s->primary = p;
+            refresh_status(s, false);
+            const auto result = Json{{"id", s->id}, {"paneID", p->id}, {"workspace", destination.id}};
+            const bool light = w.ui.at("theme") == "light";
+            auto reply = operate({p}, "theme", [p, light, result] {
+                p->terminal.set_theme(light);
+                return success(result);
+            }, false);
+            destination.sessions.push_back(s);
+            quick.reset();
+            quick_window.clear();
+            quick_visible = false;
+            quick_activation_token.clear();
+            events.publish("session.created", s->id, {{"name", s->name}});
+            if (!args.value("noSelect", false)) select(w, s);
+            persisted_changed();
+            return reply;
         }
         if (cmd == "quick.type" || cmd == "quick.text") {
             if (!quick) return failure("quick terminal has not been opened");
@@ -2416,6 +2482,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     return success({{"text", p->terminal.dump_text(all)}});
                 });
             }
+            if (p->exited()) return failure("quick terminal has exited");
             auto text = args.at("text").get<std::string>();
             if (contains_nul(text)) throw std::runtime_error("text must not contain NUL bytes");
             std::ranges::replace(text, '\n', '\r');
