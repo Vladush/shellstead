@@ -11,5 +11,11 @@ Icon=io.github.vladush.Shellstead
 Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=terminal;shell;console;workspace;agent;
+Actions=Quick;
 StartupNotify=true
 StartupWMClass=shellstead
+
+[Desktop Action Quick]
+Name=Quick Terminal
+Name[de]=Schnellterminal
+Exec=shellstead --quick
