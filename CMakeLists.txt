@@ -180,7 +180,8 @@ if(SHELLSTEAD_BUILD_GUI)
     qt_add_executable(shellstead src/gui/main.cpp src/gui/bridge.cpp src/gui/bridge.hpp src/gui/window_activation.hpp
         src/gui/gui_layout_store.cpp src/gui/gui_layout_store.hpp
         src/gui/webengine_plugin.cpp src/gui/webengine_plugin.hpp
-        src/gui/terminal_item.cpp src/gui/terminal_item.hpp src/gui/terminal_renderer.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp src/gui/frame_runs.hpp)
+        src/gui/terminal_item.cpp src/gui/terminal_item.hpp src/gui/terminal_renderer.cpp src/gui/glyph_atlas.cpp src/gui/glyph_atlas.hpp src/gui/frame_runs.hpp
+        src/gui/layer_shell.cpp src/gui/layer_shell.hpp)
     set_target_properties(shellstead PROPERTIES AUTOMOC ON WIN32_EXECUTABLE ON)
     # Use the SDK's native private-header target on every platform. A split
     # local SDK can explicitly supply headers without hard-coded user paths.
@@ -215,6 +216,20 @@ if(SHELLSTEAD_BUILD_GUI)
         if(X11_FOUND)
             target_compile_definitions(shellstead_hotkey PRIVATE SHELLSTEAD_HAVE_X11)
             target_link_libraries(shellstead_hotkey PRIVATE X11::X11)
+        endif()
+    endif()
+    # Optional Wayland layer-shell docking for the Quick Terminal visor.
+    # When LayerShellQt is unavailable the visor falls back to a standard
+    # QQuickWindow; layer_shell.cpp must tolerate SHELLSTEAD_HAVE_LAYERSHELL
+    # being undefined (see docs/quick-terminal-yakuake.md section 3.2).
+    if(UNIX AND NOT APPLE)
+        option(SHELLSTEAD_LAYERSHELL "Enable optional Wayland LayerShellQt visor docking" ON)
+        if(SHELLSTEAD_LAYERSHELL)
+            find_package(LayerShellQt QUIET)
+            if(LayerShellQt_FOUND)
+                target_compile_definitions(shellstead PRIVATE SHELLSTEAD_HAVE_LAYERSHELL)
+                target_link_libraries(shellstead PRIVATE LayerShellQt::Interface)
+            endif()
         endif()
     endif()
     shellstead_configure_target(shellstead)
