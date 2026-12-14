@@ -161,6 +161,15 @@ def run(opts):
             reopened=call('recent.open',{'id':recent[0]['id']})['id']
             sid=reopened;call('session.select',{},sid)
             call('quick',{'mode':'show'});call('quick.type',{'text':'echo quick_probe\r\n' if os.name=='nt' else 'echo quick_probe\n'});call('quick.text')
+            # quick.prefs: valid partial update + atomic rejection
+            prefs = call('quick.prefs',{'widthPercent':80,'align':'left','pinned':True})
+            assert prefs['quick']['widthPercent']==80 and prefs['quick']['align']=='left' and prefs['quick']['pinned'] is True
+            assert call('quick.prefs',{'widthPercent':9999},ok=False)['code']==-32602
+            # quick.promote: promote shown quick shell (pane-id retention + layout persistence)
+            promoted = call('quick.promote',{'name':'promoted-quick'})
+            assert promoted['id'] and promoted['paneID'] and promoted['workspace']
+            # quick.close: idempotent
+            call('quick.close');call('quick.close')
             for cmd in ('font.inc','font.dec','font.reset','theme.list','keymap.list'):call(cmd)
             call('theme.set',{'name':'light'})
             config=Path(directory)/'settings.json';config.write_text('{"fontSize":16,"theme":"dark"}')

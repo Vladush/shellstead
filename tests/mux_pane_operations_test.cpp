@@ -185,6 +185,94 @@ void parent_close_during_scratch_retirement() {
     f.responsive(); f.gate->release(); resolve(std::move(capture)); resolve(std::move(replacement)); resolve(std::move(close));
     std::cout << "PASS: parent close retains old scratch cleanup while replacement completes\n";
 }
+void quick_prefs_exit_close_promote() {
+    Fixture f;
+    auto prefs = f.call("quick.prefs", {{"widthPercent", 55}, {"align", "left"}, {"pinned", true}}).at("quick");
+    require(prefs.at("widthPercent") == 55 && prefs.at("heightPercent") == 48 &&
+        prefs.at("align") == "left" && prefs.at("pinned") == true, "quick preferences merge defaults");
+    f.call("quick.prefs", {{"hotkey", "bad\tkey"}}, "active", false);
+    require(f.snapshot().at("quickPrefs").at("hotkey") == "Ctrl+`", "invalid quick preference update is atomic");
+    const auto bad_token = f.call("quick", {{"mode", "show"}, {"activationToken", "bad\tkey"}}, "active", false);
+    require(bad_token.value("error", std::string{}) == "activationToken must be at most 512 printable characters",
+        "activation token rejects control characters");
+
+    const auto first_window = f.call("window.list").at("selected").get<std::string>();
+    require(f.call("window.list").at("windows")[0].at("clients") == 1, "window.list reports attached clients");
+    auto snapshot_for = [&](const std::string& window_id) {
+        return f.call("shellstead.snapshot", {{"client", f.client}, {"window", window_id}});
+    };
+
+    f.call("quick", {{"mode", "show"}, {"window", first_window}, {"activationToken", "token-1"}});
+    const auto first_pane = snapshot_for(first_window).at("quickPane").get<std::string>();
+    require(!first_pane.empty(), "quick pane created");
+    require(snapshot_for(first_window).at("quickStatus") == "idle", "quick status published");
+    require(snapshot_for(first_window).at("quickActivationToken") == "token-1" &&
+        snapshot_for(first_window).at("quickActivationSeq").get<std::uint64_t>() >= 1,
+        "activation token published to the owner window");
+
+    const auto second_window = f.call("window.new").at("id").get<std::string>();
+    const auto second_client = f.call("shellstead.attach", {{"window", second_window}}).at("client").get<std::string>();
+    auto second_snapshot = [&] {
+        return f.call("shellstead.snapshot", {{"client", second_client}, {"window", second_window}});
+    };
+    f.call("quick", {{"mode", "show"}, {"window", second_window}});
+    require(second_snapshot().at("quickVisible") == true && snapshot_for(first_window).at("quickVisible") == false,
+        "quick ownership transfers to the second window");
+    f.call("quick", {{"mode", "toggle"}, {"window", first_window}});
+    require(snapshot_for(first_window).at("quickVisible") == true && second_snapshot().at("quickVisible") == false,
+        "toggle from a non-owner transfers quick instead of hiding it");
+    require(snapshot_for(first_window).at("quickPane") == first_pane, "toggle reuses the retained quick pane");
+    require(second_snapshot().contains("quickActivationToken") == false, "activation token is scoped to the owner window");
+
+    // Exited quick is rejected by quick.type/promote before tick reaps the pane.
+    f.call("quick.type", {{"text", "exit\n"}});
+    bool exited = false;
+    for (int i = 0; i < 400 && !exited; ++i) {
+        auto reply = f.state.dispatch(request("quick.type", {{"text", ""}}));
+        const Json value = reply.completion.valid() ? reply.completion.get() : reply.response;
+        exited = !value.value("ok", true) && value.value("error", std::string{}) == "quick terminal has exited";
+        if (!exited) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    require(exited, "quick.type rejects an exited pane");
+    const auto rejected = f.call("quick.promote", {{"window", first_window}}, "active", false);
+    require(rejected.value("error", std::string{}) == "quick terminal has exited", "promote rejects an exited quick pane");
+    f.state.tick();
+    require(snapshot_for(first_window).at("quickPane") == "" &&
+        snapshot_for(first_window).at("quickVisible") == false, "tick reaps an exited quick pane and hides it");
+    f.call("quick.close");
+    f.call("quick.close");
+    require(snapshot_for(first_window).at("quickPane") == "", "quick.close is idempotent");
+
+    // Activation tokens expire after five seconds.
+    f.call("quick", {{"mode", "show"}, {"window", first_window}, {"activationToken", "expire-me"}});
+    require(snapshot_for(first_window).at("quickActivationToken") == "expire-me", "activation token stored for the owner");
+    std::this_thread::sleep_for(std::chrono::milliseconds(5200));
+    f.state.tick();
+    require(snapshot_for(first_window).at("quickActivationToken") == "", "activation token expires after five seconds");
+    const auto promoted_pane = snapshot_for(first_window).at("quickPane").get<std::string>();
+    require(promoted_pane != first_pane, "quick respawns a fresh pane after exit");
+
+    f.call("quick.type", {{"text", "echo promoted_marker\n"}});
+    eventually([&] { return f.call("quick.text").at("text").get_ref<const std::string&>().find("promoted_marker") != std::string::npos; },
+        "quick shell echoes the promotion marker");
+    const auto promoted = f.call("quick.promote", {{"name", "promoted"}, {"window", first_window}, {"noSelect", true}});
+    require(promoted.at("paneID") == promoted_pane, "promote keeps the pane id");
+    require(snapshot_for(first_window).at("quickPane") == "", "promote resets quick");
+    const auto promoted_id = promoted.at("id").get<std::string>();
+    const auto promoted_node = f.session(promoted_id);
+    require(promoted_node.at("name") == "promoted" && promoted_node.at("active") == false,
+        "promoted session published without selection");
+    require(promoted_node.at("surfaces")[0].at("paneID") == promoted_pane &&
+        promoted_node.at("surfaces")[0].at("role") == "left", "promoted pane becomes the session primary");
+    require(f.call("session.text", {{"window", first_window}}, promoted_id).at("text").get_ref<const std::string&>().find("promoted_marker") != std::string::npos,
+        "promoted shell keeps its state");
+    f.call("session.type", {{"text", "echo after_promote\n"}, {"pane", "quick"}, {"window", first_window}}, promoted_id);
+    eventually([&] {
+        return f.call("session.text", {{"pane", "left"}, {"window", first_window}}, promoted_id).at("text").get_ref<const std::string&>().find("after_promote") != std::string::npos;
+    }, "promoted shell accepts the quick pane role");
+    f.call("quick.type", {{"text", "x\n"}}, "active", false);
+    std::cout << "PASS: quick preferences, activation, ownership transfer, exit hygiene, close and promotion\n";
+}
 void shutdown() {
     Fixture f;
     auto sid = f.create(); auto pid = f.pane(sid);
@@ -201,6 +289,6 @@ void shutdown() {
 }
 }
 int main() {
-    try { capture_close_paths(); text_resize_ordering_and_capacity(); parent_close_during_scratch_retirement(); shutdown(); }
+    try { capture_close_paths(); text_resize_ordering_and_capacity(); parent_close_during_scratch_retirement(); quick_prefs_exit_close_promote(); shutdown(); }
     catch (const std::exception& error) { std::cerr << "Mux pane operations: " << error.what() << '\n'; return EXIT_FAILURE; }
 }

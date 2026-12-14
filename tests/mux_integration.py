@@ -246,6 +246,45 @@ def run(opts):
             host.command('session','close','--target',sid)
             assert host.rpc('shellstead.overlay.result',target=job)['overlay']['result']=='cancelled'
             assert len(host.sessions())==1 and host.sessions()[0]['id']==new and host.sessions()[0]['active']
+            # Quick Phase 1/2: daemon-wide prefs, activation token, close, promotion.
+            prefs = host.rpc('quick.prefs', {'widthPercent': 55, 'pinned': True})['quick']
+            assert prefs['widthPercent'] == 55 and prefs['pinned'] is True and prefs['heightPercent'] == 48
+            assert host.rpc('quick.prefs', {'heightPercent': 10}, ok=False)['error']
+            assert host.rpc('quick.prefs', {'hotkey': 'bad\tkey'}, ok=False)['error']
+            assert host.rpc('quick.prefs', {})['quick']['heightPercent'] == 48
+            def prefs_persisted():
+                try:
+                    return json.loads((Path(d)/'layout.json').read_text(encoding='utf8'))['quick']['widthPercent'] == 55
+                except (PermissionError, FileNotFoundError, json.JSONDecodeError, KeyError):
+                    return False
+            eventually(prefs_persisted)
+            first_window = host.rpc('window.list')['selected']
+            assert next(w for w in host.rpc('window.list')['windows'] if w['id'] == first_window)['clients'] >= 1
+            host.rpc('quick', {'mode': 'show', 'window': first_window, 'activationToken': 'itok-1'})
+            qsnap = host.rpc('shellstead.snapshot', {'client': client, 'window': first_window})
+            assert qsnap['quickVisible'] and qsnap['quickActivationToken'] == 'itok-1' and qsnap['quickActivationSeq'] >= 1
+            assert qsnap['quickPrefs']['widthPercent'] == 55 and qsnap['quickStatus'] == 'idle'
+            quick_pane = qsnap['quickPane']; assert quick_pane
+            host.rpc('quick.type', {'text': 'echo promote_marker' + eol})
+            eventually(lambda: 'promote_marker' in host.rpc('quick.text')['text'])
+            promoted = host.command('quick','promote','--name','promoted','--no-select','--window',first_window)['result']
+            assert promoted['paneID'] == quick_pane
+            assert host.rpc('shellstead.snapshot', {'client': client, 'window': first_window})['quickPane'] == ''
+            node = next(s for s in host.sessions() if s['id'] == promoted['id'])
+            assert node['name'] == 'promoted' and not node['active']
+            assert node['surfaces'][0]['paneID'] == quick_pane and node['surfaces'][0]['role'] == 'left'
+            eventually(lambda: 'promote_marker' in host.rpc('session.text', {}, promoted['id'])['text'])
+            if os.name != 'nt':
+                # The promoted shell keeps the session id it was spawned with.
+                host.rpc('session.type', {'text': "printf 'PROMOTED_SID=%s\\n' \"$SHELLSTEAD_SESSION_ID\"\n", 'pane': 'quick'}, promoted['id'])
+                eventually(lambda: re.search(r'(?m)^PROMOTED_SID=' + promoted['id'] + r'\s*$',
+                    host.rpc('session.text', {'pane': 'left'}, promoted['id'])['text']))
+            host.rpc('session.type', {'text': 'echo promoted_quick' + eol, 'pane': 'quick'}, promoted['id'])
+            eventually(lambda: re.search(r'(?m)^promoted_quick\s*$',
+                host.rpc('session.text', {'pane': 'left'}, promoted['id'])['text']))
+            host.command('quick','close','--window',first_window)
+            host.command('quick','close','--window',first_window)
+            assert host.rpc('quick.text', ok=False)['error'] == 'quick terminal has not been opened'
             def layout_saved():
                 try:
                     saved = json.loads((Path(d) / 'layout.json').read_text(encoding='utf8'))
@@ -264,6 +303,7 @@ def run(opts):
             restored=Host(opts.daemon,opts.cli,d,opts.tcp_only)
             try:
                 assert restored.sessions()[0]['name']=='build' and restored.sessions()[0]['id']!=new
+                assert restored.rpc('quick.prefs', {})['quick']['widthPercent']==55
                 restored.command('session','type','echo layout_restored' + eol)
                 eventually(lambda:re.search(r'(?m)^layout_restored\s*$',restored.text()))
                 if os.name!='nt': assert (Path(d)/'starts.txt').read_text().splitlines()==['started']
