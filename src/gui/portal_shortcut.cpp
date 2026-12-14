@@ -29,11 +29,13 @@ const QDBusArgument& operator>>(const QDBusArgument& argument, PortalBinding& bi
     argument.beginStructure(); argument >> binding.id >> binding.options; argument.endStructure(); return argument;
 }
 
-PortalShortcut::PortalShortcut(QObject* parent, int timeoutMs)
+PortalShortcut::PortalShortcut(QObject* parent, int timeoutMs,
+                                 QString preferredTrigger)
     : QObject(parent), connectionName_(token()),
       busGuard_(connectionName_),
       bus_(QDBusConnection::connectToBus(QDBusConnection::SessionBus, connectionName_)),
-      service_(service, bus_, QDBusServiceWatcher::WatchForOwnerChange) {
+      service_(service, bus_, QDBusServiceWatcher::WatchForOwnerChange),
+      preferredTrigger_(std::move(preferredTrigger)) {
     qDBusRegisterMetaType<PortalBinding>(); qDBusRegisterMetaType<PortalBindings>();
     timeout_.setSingleShot(true); timeout_.setInterval(timeoutMs);
     connect(&timeout_, &QTimer::timeout, this, [this] { fail(QStringLiteral("Global shortcut portal timed out")); });
@@ -67,7 +69,36 @@ void PortalShortcut::start() {
     if (started_) return;
     started_ = true;
     if (!bus_.isConnected()) { fail(QStringLiteral("Session bus unavailable")); return; }
+    queryPortalVersion();
     registerHost();
+}
+
+void PortalShortcut::queryPortalVersion() {
+    QDBusMessage message = QDBusMessage::createMethodCall(
+        service, desktop, QStringLiteral("org.freedesktop.DBus.Properties"),
+        QStringLiteral("Get"));
+    message.setArguments({QStringLiteral("org.freedesktop.portal.GlobalShortcuts"),
+                          QStringLiteral("version")});
+    // Synchronous call with a short timeout: version discovery is a one-time
+    // startup operation and blocking briefly is acceptable.
+    QDBusMessage response = bus_.call(message, QDBus::BlockWithGui, 1000);
+    if (response.type() == QDBusMessage::ReplyMessage) {
+        const QVariantList args = response.arguments();
+        if (!args.isEmpty())
+            portalVersion_ = args.at(0).toUInt();
+    } else {
+        portalVersion_ = 1;
+    }
+    updateCanConfigure();
+}
+
+void PortalShortcut::updateCanConfigure() {
+    const bool canConfigure = (portalVersion_ >= 2 && phase_ == Phase::Ready &&
+                               !sessionPath_.isEmpty());
+    if (canConfigure != canConfigure_) {
+        canConfigure_ = canConfigure;
+        emit canConfigureChanged(canConfigure);
+    }
 }
 void PortalShortcut::registerHost() {
     phase_ = Phase::Registering;
@@ -151,14 +182,27 @@ void PortalShortcut::response(uint code, const QVariantMap& results, const QDBus
         }
         phase_ = Phase::Binding;
         const PortalBindings bindings{{shortcutId, {{QStringLiteral("description"), QStringLiteral("Show or hide Quick Terminal")},
-            {QStringLiteral("preferred_trigger"), QStringLiteral("CTRL+grave")}}}};
+            {QStringLiteral("preferred_trigger"), preferredTrigger_}}}};
         request(QStringLiteral("BindShortcuts"), {QVariant::fromValue(QDBusObjectPath(sessionPath_)),
             QVariant::fromValue(bindings), QString{}}, {});
     } else if (phase_ == Phase::Binding) {
-        if (!containsShortcut(qdbus_cast<PortalBindings>(results.value(QStringLiteral("shortcuts"))))) {
+        const auto shortcuts = qdbus_cast<PortalBindings>(results.value(QStringLiteral("shortcuts")));
+        if (!containsShortcut(shortcuts)) {
             fail(QStringLiteral("Quick Terminal shortcut was not bound")); return;
         }
+        // Extract trigger_description from the bound shortcut's options.
+        for (const auto& binding : shortcuts) {
+            if (binding.id == shortcutId) {
+                const QString desc = binding.options.value(QStringLiteral("trigger_description")).toString();
+                if (!desc.isEmpty() && desc != triggerDescription_) {
+                    triggerDescription_ = desc;
+                    emit triggerDescriptionChanged(triggerDescription_);
+                }
+                break;
+            }
+        }
         phase_ = Phase::Ready; setRegistered(true);
+        updateCanConfigure();
     }
 }
 void PortalShortcut::activation(const QDBusObjectPath& session, const QString& id, qulonglong, const QVariantMap& options) {
@@ -170,11 +214,48 @@ void PortalShortcut::deactivation(const QDBusObjectPath& session, const QString&
 }
 void PortalShortcut::shortcutsChanged(const QDBusObjectPath& session, const PortalBindings& bindings) {
     if (phase_ != Phase::Ready || session.path() != sessionPath_) return;
-    pressed_ = false; setRegistered(containsShortcut(bindings));
+    pressed_ = false;
+    const bool nowRegistered = containsShortcut(bindings);
+    if (nowRegistered != registered_) {
+        setRegistered(nowRegistered);
+    }
+    // Re-extract trigger_description on rebind (DE settings may have changed it).
+    for (const auto& binding : bindings) {
+        if (binding.id == shortcutId) {
+            const QString desc = binding.options.value(QStringLiteral("trigger_description")).toString();
+            if (!desc.isEmpty() && desc != triggerDescription_) {
+                triggerDescription_ = desc;
+                emit triggerDescriptionChanged(triggerDescription_);
+            }
+            break;
+        }
+    }
+    updateCanConfigure();
 }
 void PortalShortcut::sessionClosed(const QVariantMap&, const QDBusMessage& message) {
     if (message.path() != sessionPath_) return;
     clear(false); phase_ = Phase::Failed; emit unavailable(QStringLiteral("Global shortcut session closed"));
+}
+
+bool PortalShortcut::configureShortcuts(const QString& parentWindow) {
+    if (!canConfigure_) return false;
+    QVariantMap options;
+    // parent_window is for parenting the configuration dialog; empty means no parent.
+    auto message = QDBusMessage::createMethodCall(service, desktop,
+        QStringLiteral("org.freedesktop.portal.GlobalShortcuts"),
+        QStringLiteral("ConfigureShortcuts"));
+    message.setArguments({QVariant::fromValue(QDBusObjectPath(sessionPath_)),
+                          QVariant::fromValue(parentWindow),
+                          QVariant::fromValue(options)});
+    // ConfigureShortcuts (v2) is fire-and-forget: no request handle out-arg.
+    bus_.asyncCall(message);
+    updateCanConfigure();
+    return true;
+}
+
+void PortalShortcut::setPreferredTrigger(const QString& trigger) {
+    if (trigger == preferredTrigger_) return;
+    preferredTrigger_ = trigger;
 }
 void PortalShortcut::setRegistered(bool value) {
     if (registered_ == value) return;
@@ -196,6 +277,7 @@ void PortalShortcut::clear(bool closeRemote) {
     if (!sessionPath_.isEmpty()) bus_.disconnect(service, sessionPath_, sessionInterface, QStringLiteral("Closed"), this,
         SLOT(sessionClosed(QVariantMap,QDBusMessage)));
     sessionPath_.clear(); pressed_ = false; phase_ = Phase::Idle; setRegistered(false);
+    canConfigure_ = false; emit canConfigureChanged(false);
 }
 void PortalShortcut::fail(const QString& reason) {
     clear(true); phase_ = Phase::Failed; emit unavailable(reason);

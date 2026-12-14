@@ -29,8 +29,11 @@ public:
     QString session, pendingRequest;
     QString registryError;
     uint createCode = 0, bindCode = 0;
+    uint portalVersion = 1;
     bool holdCreate = false, holdBind = false, emptyBinding = false, invalidSession = false;
     bool alternateRequest = false, earlyResponse = true;
+    bool configureShortcutsCalled = false;
+    QString configuredParentWindow;
     PortalBindings bindings;
     int creates = 0, binds = 0;
     [[nodiscard]] QString introspect(const QString&) const override { return {}; }
@@ -51,6 +54,25 @@ public:
         if (message.member() == "Register") {
             require(message.arguments().at(0).toString() == "io.github.vladush.Shellstead", "stable portal app id");
             connection.send(registryError.isEmpty() ? message.createReply() : message.createErrorReply(registryError, "fixture registry error"));
+            return true;
+        }
+        // org.freedesktop.DBus.Properties.Get for version discovery
+        if (message.member() == "Get" && message.interface() == QStringLiteral("org.freedesktop.DBus.Properties")) {
+            const auto args = message.arguments();
+            const QString iface = args.at(0).toString();
+            const QString prop = args.at(1).toString();
+            if (iface == QStringLiteral("org.freedesktop.portal.GlobalShortcuts") && prop == QStringLiteral("version")) {
+                connection.send(message.createReply(QVariant(portalVersion)));
+                return true;
+            }
+            connection.send(message.createErrorReply(QStringLiteral("org.freedesktop.DBus.Error.InvalidArgs"), "unknown property"));
+            return true;
+        }
+        if (message.member() == "ConfigureShortcuts") {
+            configureShortcutsCalled = true;
+            const auto args = message.arguments();
+            configuredParentWindow = args.at(1).toString();
+            connection.send(message.createReply());
             return true;
         }
         if (message.member() == "Close") {
@@ -78,7 +100,16 @@ public:
             require(bindings.front().options.value("preferred_trigger") == "CTRL+grave", "XDG trigger syntax");
             require(!bindings.front().options.value("description").toString().isEmpty(), "human-readable shortcut description");
             code = bindCode; hold = holdBind;
-            results.insert("shortcuts", QVariant::fromValue(emptyBinding ? PortalBindings{} : bindings));
+            // Include trigger_description in the bound shortcut options.
+            PortalBindings responseBindings = bindings;
+            for (auto& b : responseBindings) {
+                if (b.id == QStringLiteral("toggle-quick")) {
+                    b.options.insert(QStringLiteral("trigger_description"),
+                                     QStringLiteral("Ctrl+Backquote"));
+                    break;
+                }
+            }
+            results.insert("shortcuts", QVariant::fromValue(emptyBinding ? PortalBindings{} : responseBindings));
         }
         if (!hold && earlyResponse && !alternateRequest) respond(requestPath, code, results);
         connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(requestPath))));
@@ -88,8 +119,9 @@ public:
     }
     void reset() {
         calls.clear(); closed.clear(); session.clear(); pendingRequest.clear(); registryError.clear();
-        createCode = bindCode = 0; holdCreate = holdBind = emptyBinding = invalidSession = alternateRequest = false;
+        createCode = bindCode = 0; portalVersion = 1; holdCreate = holdBind = emptyBinding = invalidSession = alternateRequest = false;
         earlyResponse = true; bindings.clear(); creates = binds = 0;
+        configureShortcutsCalled = false; configuredParentWindow.clear();
     }
 };
 
@@ -100,7 +132,7 @@ void success_and_signal_filtering(FakePortal& fake) {
         QSignalSpy activated(&portal, &PortalShortcut::activated);
         portal.start(); portal.start(); // idempotent; a session can only bind once
         wait([&] { return portal.registered(); }, "portal bound with Response before method reply");
-        require(fake.calls.mid(0, 3) == QStringList{"Register", "CreateSession", "BindShortcuts"}, "host identity precedes portal calls");
+        require(fake.calls.mid(1, 3) == QStringList{"Register", "CreateSession", "BindShortcuts"}, "host identity precedes portal calls");
         require(fake.creates == 1 && fake.binds == 1, "one session and binding");
         session = fake.session;
         fake.key(session + "_other", "toggle-quick", true);
@@ -213,6 +245,72 @@ void cross_process_owner_and_takeover(const QString& program, FakePortal& fake) 
     wait([&] { return parent.registered(); }, "second GUI process acquires shortcut ownership after first process exits");
     require(fake.creates == 2, "cross-process takeover creates one fresh session");
 }
+
+void test_trigger_description(FakePortal& fake) {
+    fake.reset();
+    PortalShortcut portal;
+    QSignalSpy descSpy(&portal, &PortalShortcut::triggerDescriptionChanged);
+    portal.start();
+    wait([&] { return portal.registered(); }, "portal registered");
+    require(portal.triggerDescription() == QStringLiteral("Ctrl+Backquote"),
+            "trigger_description extracted from BindShortcuts response");
+    require(descSpy.size() == 1, "triggerDescriptionChanged emitted once");
+    PortalBindings newBindings{{QStringLiteral("toggle-quick"), {
+        {QStringLiteral("description"), QStringLiteral("Show or hide Quick Terminal")},
+        {QStringLiteral("preferred_trigger"), QStringLiteral("F12")},
+        {QStringLiteral("trigger_description"), QStringLiteral("F12")}
+    }}};
+    fake.signal(desktop, shortcuts, "ShortcutsChanged",
+        {QVariant::fromValue(QDBusObjectPath(fake.session)), QVariant::fromValue(newBindings)});
+    wait([&] { return descSpy.size() == 2; }, "triggerDescriptionChanged on ShortcutsChanged");
+    require(portal.triggerDescription() == QStringLiteral("F12"),
+            "trigger_description updated on ShortcutsChanged");
+}
+
+void test_configure_shortcuts_v2(FakePortal& fake) {
+    fake.reset();
+    fake.portalVersion = 2;
+    PortalShortcut portal;
+    QSignalSpy canConfigureSpy(&portal, &PortalShortcut::canConfigureChanged);
+    portal.start();
+    wait([&] { return portal.canConfigure(); }, "canConfigure is true on v2");
+    require(portal.canConfigure(), "canConfigure is true on v2");
+    require(canConfigureSpy.size() >= 1, "canConfigureChanged emitted");
+    require(portal.configureShortcuts(QStringLiteral("x11:1234")),
+            "configureShortcuts returns true on v2");
+    wait([&] { return fake.configureShortcutsCalled; }, "ConfigureShortcuts was called");
+    require(fake.configuredParentWindow == QStringLiteral("x11:1234"),
+            "parentWindow forwarded to ConfigureShortcuts");
+}
+
+void test_can_configure_v1(FakePortal& fake) {
+    fake.reset();
+    fake.portalVersion = 1;
+    PortalShortcut portal;
+    portal.start();
+    wait([&] { return portal.registered(); }, "portal registered on v1");
+    require(!portal.canConfigure(), "canConfigure is false on v1");
+    require(!portal.configureShortcuts(), "configureShortcuts returns false on v1");
+    require(!fake.configureShortcutsCalled, "ConfigureShortcuts not called on v1");
+}
+
+void test_global_hotkey_set_shortcut(FakePortal& fake) {
+    fake.reset();
+    GlobalHotkey hotkey([](const QString&) {});
+    wait([&] { return hotkey.registered(); }, "hotkey registered");
+    require(hotkey.isPortalBackend(), "using portal backend on wayland");
+    require(hotkey.shortcut() == QStringLiteral("Ctrl+Backquote"),
+            "default shortcut is Ctrl+Backquote");
+    hotkey.setShortcut(QStringLiteral("F12"));
+    require(hotkey.shortcut() == QStringLiteral("F12"), "setShortcut to F12");
+    hotkey.setShortcut(QStringLiteral("Ctrl+Shift+A"));
+    require(hotkey.shortcut() == QStringLiteral("Ctrl+Shift+A"),
+            "setShortcut to Ctrl+Shift+A");
+    hotkey.setShortcut(QStringLiteral("Ctrl+Backquote"));
+    require(hotkey.shortcut() == QStringLiteral("Ctrl+Backquote"),
+            "setShortcut back to Ctrl+Backquote");
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -251,6 +349,10 @@ int main(int argc, char** argv) {
         compatibility_and_restart(fake);
         single_owner_and_takeover(fake);
         cross_process_owner_and_takeover(QCoreApplication::applicationFilePath(), fake);
+        test_trigger_description(fake);
+        test_configure_shortcuts_v2(fake);
+        test_can_configure_v1(fake);
+        test_global_hotkey_set_shortcut(fake);
         fake.bus.unregisterObject(desktop, QDBusConnection::UnregisterTree);
         fake.bus.unregisterService(service);
         std::cout << "PASS: portal registration, races, cancellation, timeout, restart, signal filtering and cross-process GUI ownership takeover\n";

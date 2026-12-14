@@ -28,7 +28,8 @@ const QDBusArgument& operator>>(const QDBusArgument&, PortalBinding&);
 class PortalShortcut final : public QObject {
     Q_OBJECT
 public:
-    explicit PortalShortcut(QObject* parent = nullptr, int timeoutMs = 120000);
+    explicit PortalShortcut(QObject* parent = nullptr, int timeoutMs = 120000,
+                            QString preferredTrigger = QStringLiteral("CTRL+grave"));
     ~PortalShortcut() override;
     PortalShortcut(const PortalShortcut&) = delete;
     PortalShortcut& operator=(const PortalShortcut&) = delete;
@@ -36,10 +37,17 @@ public:
     PortalShortcut& operator=(PortalShortcut&&) = delete;
     void start();
     [[nodiscard]] bool registered() const { return registered_; }
+    [[nodiscard]] QString triggerDescription() const { return triggerDescription_; }
+    [[nodiscard]] QString preferredTrigger() const { return preferredTrigger_; }
+    [[nodiscard]] bool canConfigure() const { return canConfigure_; }
+    bool configureShortcuts(const QString& parentWindow = {});
+    void setPreferredTrigger(const QString& trigger);
 signals:
     void activated(const QString& activationToken);
     void registrationChanged(bool registered);
     void unavailable(const QString& reason);
+    void triggerDescriptionChanged(const QString& description);
+    void canConfigureChanged(bool canConfigure);
 private slots:
     void response(uint code, const QVariantMap& results, const QDBusMessage& message);
     void activation(const QDBusObjectPath&, const QString&, qulonglong, const QVariantMap&);
@@ -83,4 +91,11 @@ private:
     Phase phase_ = Phase::Idle;
     quint64 generation_ = 0, requestSerial_ = 0;
     bool started_ = false, registered_ = false, pressed_ = false, serviceLost_ = false;
+    QString preferredTrigger_;
+    QString triggerDescription_;
+    quint32 portalVersion_ = 1;
+    bool canConfigure_ = false;
+
+    void queryPortalVersion();
+    void updateCanConfigure();
 };
