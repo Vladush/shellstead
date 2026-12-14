@@ -326,21 +326,26 @@ void GlobalHotkey::setShortcut(const QString& sequence) {
 
     shortcut_ = normalized;
 
-    if (isPortalBackend_ && platform_->portal) {
+    if (!isPortalBackend_) {
+        registerNative();
+    }
+#ifdef SHELLSTEAD_HAVE_PORTAL
+    else if (platform_->portal) {
         // Wayland portal: update stored preferredTrigger for future sessions,
         // without tearing down the active session.
         platform_->portal->setPreferredTrigger(shortcut_);
         updatePortalTrigger();
-    } else if (!isPortalBackend_) {
-        registerNative();
     }
+#endif
 
     emit triggerDescriptionChanged(triggerDescription_);
 }
 
 void GlobalHotkey::updatePortalTrigger() {
+#ifdef SHELLSTEAD_HAVE_PORTAL
     if (platform_->portal)
         platform_->portal->setPreferredTrigger(shortcut_);
+#endif
 }
 
 void GlobalHotkey::onPortalTriggerDescription(const QString& desc) {
@@ -358,8 +363,13 @@ void GlobalHotkey::onPortalCanConfigure(bool canConfigure) {
 }
 
 bool GlobalHotkey::configurePortalShortcuts(const QString& parentWindow) {
+#ifdef SHELLSTEAD_HAVE_PORTAL
     if (!isPortalBackend_ || !platform_->portal) return false;
     return platform_->portal->configureShortcuts(parentWindow);
+#else
+    Q_UNUSED(parentWindow);
+    return false;
+#endif
 }
 
 GlobalHotkey::~GlobalHotkey() = default;
