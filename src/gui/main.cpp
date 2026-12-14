@@ -1,6 +1,7 @@
 #include "bridge.hpp"
 #include "gui_layout_store.hpp"
 #include "hotkey.hpp"
+#include "layer_shell.hpp"
 #include "shellstead/ipc.hpp"
 #include "terminal_item.hpp"
 #include "webengine_plugin.hpp"
@@ -15,12 +16,16 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScreen>
+#include <QSystemTrayIcon>
 #include <QTimer>
 #include <QtLogging>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <span>
@@ -77,6 +82,21 @@ struct ScopedQtMessageFilter {
   ScopedQtMessageFilter &operator=(ScopedQtMessageFilter &&) = delete;
 };
 
+class QuickSignalRelay final : public QObject {
+  Q_OBJECT
+public:
+  explicit QuickSignalRelay(std::function<void()> callback,
+                            QObject *parent = nullptr)
+      : QObject(parent), callback_(std::move(callback)) {}
+public slots:
+  void trigger() {
+    if (callback_)
+      callback_();
+  }
+private:
+  std::function<void()> callback_;
+};
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -102,6 +122,7 @@ int main(int argc, char **argv) {
   std::string endpoint, token_file, window, screenshot, graphics = "auto",
                                                         webengine_override;
   bool no_start = false, tcp_only = false, no_webengine = false;
+  bool tray_mode = false, quick_mode = false, no_animations = false;
 #ifdef Q_OS_WIN
   bool unix_socket = false;
 #endif
@@ -110,6 +131,12 @@ int main(int argc, char **argv) {
   cli.add_option("--token-file", token_file);
   cli.add_option("--window", window);
   cli.add_flag("--no-start", no_start);
+  cli.add_flag("--tray,--start-hidden", tray_mode,
+               "Start hidden in the system tray without showing the main window");
+  cli.add_flag("--quick", quick_mode,
+               "Toggle or open the drop-down Quick Terminal");
+  cli.add_flag("--no-animations", no_animations,
+               "Disable Quick Terminal slide animations");
   [[maybe_unused]] auto *tcp_only_flag = cli.add_flag("--tcp-only", tcp_only);
 #ifdef Q_OS_WIN
   auto *unix_socket_flag = cli.add_flag("--unix-socket", unix_socket,
@@ -266,7 +293,7 @@ int main(int argc, char **argv) {
           } catch (...) {
           }
         }
-        if (endpoint.starts_with("tcp://") && available())
+        if ((!tcp_only || endpoint.starts_with("tcp://")) && available())
           break;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
       }
@@ -276,6 +303,47 @@ int main(int argc, char **argv) {
           "could not start authenticated TCP daemon; see " + socket_path +
           ".log");
     }
+    if (quick_mode && window.empty()) {
+      try {
+        shellstead::Json listReq = {{"cmd", "window.list"}};
+        if (!token.empty())
+          listReq.emplace("token", token);
+        const auto listResp = shellstead::parse_json_bounded(
+            shellstead::rpc(endpoint, listReq, 2));
+        if (listResp.value("ok", false)) {
+          int attachedClients = 0;
+          const auto &resultObj = listResp.value("result", shellstead::Json::object());
+          if (resultObj.contains("windows") && resultObj.at("windows").is_array()) {
+            for (const auto &winEntry : resultObj.at("windows")) {
+              attachedClients += winEntry.value("clients", 0);
+            }
+          }
+          if (attachedClients > 0) {
+            shellstead::Json quickArgs = {{"mode", "toggle"}};
+            const auto xdgToken = qgetenv("XDG_ACTIVATION_TOKEN");
+            if (!xdgToken.isEmpty() && xdgToken.size() <= 512) {
+              quickArgs.emplace("activationToken", xdgToken.toStdString());
+            }
+            shellstead::Json quickReq = {{"cmd", "quick"}, {"args", std::move(quickArgs)}};
+            if (!token.empty())
+              quickReq.emplace("token", token);
+            const auto quickResp = shellstead::parse_json_bounded(
+                shellstead::rpc(endpoint, quickReq, 5));
+            if (quickResp.value("ok", false))
+              return 0;
+          }
+        }
+      } catch (...) {
+      }
+    }
+    const bool start_hidden = tray_mode || quick_mode;
+    if (tray_mode && !quick_mode && !QSystemTrayIcon::isSystemTrayAvailable()) {
+      std::cerr << "Note: system tray is not currently available; keeping "
+                   "background shortcut listener active.\n";
+    }
+    if (start_hidden) {
+      QGuiApplication::setQuitOnLastWindowClosed(false);
+    }
     const QString guiLayoutPath =
         shellstead::default_gui_layout_path(socket_path, token_file);
     Bridge bridge(endpoint, token, window, webenginePlugin.available,
@@ -284,6 +352,9 @@ int main(int argc, char **argv) {
                   webenginePlugin.versionMismatch, webenginePlugin.failed,
                   guiLayoutPath, tcp_only ? ready_file : std::string{},
                   token_file);
+    if (no_animations || quit_after > 0) {
+      bridge.setAnimationsEnabled(false);
+    }
     QObject::connect(&bridge, &Bridge::windowClosedRequested, &app,
                      &QCoreApplication::quit);
     QObject::connect(
@@ -305,6 +376,8 @@ int main(int argc, char **argv) {
 #endif
           if (graphics != "auto")
             arguments << "--graphics" << QString::fromStdString(graphics);
+          if (no_animations)
+            arguments << "--no-animations";
           if (no_webengine)
             arguments << "--no-webengine";
           else if (!webengine_override.empty())
@@ -317,6 +390,7 @@ int main(int argc, char **argv) {
         });
     QQmlApplicationEngine engine;
     shellstead::configure_webengine_qml_engine(engine, webenginePlugin);
+    engine.rootContext()->setContextProperty("shellsteadStartHidden", start_hidden);
     engine.rootContext()->setContextProperty("controller", &bridge);
     engine.load(QUrl("qrc:/src/gui/qml/Main.qml"));
     if (engine.rootObjects().isEmpty())
@@ -335,48 +409,159 @@ int main(int argc, char **argv) {
     activationExpiry.setInterval(5000);
     QObject::connect(&activationExpiry, &QTimer::timeout, &activationExpiry,
                      [&] { activationToken.clear(); });
-    GlobalHotkey hotkey([&](const QString &token) {
-      activationToken = bridge.quickVisible() ? QString{} : token;
+    GlobalHotkey hotkey([&](const QString &shortcutToken) {
+      activationToken = bridge.quickVisible() ? QString{} : shortcutToken;
       activationExpiry.start();
       bridge.toggleQuick();
     });
+    auto syncHotkeyBridgeState = [&] {
+      const QString desc = hotkey.triggerDescription();
+      if (!desc.isEmpty())
+        bridge.setQuickShortcutDisplay(desc);
+      bridge.setCanConfigureGlobalShortcut(hotkey.canConfigurePortal());
+      bridge.setGlobalShortcutActive(hotkey.registered());
+    };
+    syncHotkeyBridgeState();
+    QObject::connect(&hotkey, &GlobalHotkey::triggerDescriptionChanged, &bridge,
+                     [&](const QString &) { syncHotkeyBridgeState(); });
+    QObject::connect(&hotkey, &GlobalHotkey::canConfigurePortalChanged, &bridge,
+                     [&](bool) { syncHotkeyBridgeState(); });
+    QObject::connect(&hotkey, &GlobalHotkey::registrationChanged, &bridge,
+                     [&](bool) { syncHotkeyBridgeState(); });
+    QObject::connect(&bridge, &Bridge::configureGlobalShortcutRequested,
+                     &hotkey, [&] {
+                       hotkey.configurePortalShortcuts();
+                     });
     QObject::connect(
-        &hotkey, &GlobalHotkey::unavailable, &app, [](const QString &reason) {
+        &hotkey, &GlobalHotkey::unavailable, &app, [&](const QString &reason) {
+          const QString display = hotkey.triggerDescription().isEmpty()
+                                      ? QStringLiteral("Ctrl+`")
+                                      : hotkey.triggerDescription();
           if (reason.contains(QStringLiteral("App info not found"))) {
             std::cerr
                 << "Note: desktop entry 'io.github.vladush.Shellstead.desktop' "
                    "is not installed; "
-                   "global hotkey is inactive, Ctrl+` works while the app is "
-                   "focused.\n";
+                   "global hotkey is inactive, "
+                << display.toStdString()
+                << " works while the app is focused.\n";
             return;
           }
-          std::cerr << reason.toStdString()
-                    << "; Ctrl+` works while the app is focused.\n";
+          std::cerr << reason.toStdString() << "; " << display.toStdString()
+                    << " works while the app is focused.\n";
         });
-    if (auto *quick = engine.rootObjects().front()->findChild<QQuickWindow *>(
-            "quickWindow")) {
+    auto *quick = engine.rootObjects().front()->findChild<QQuickWindow *>(
+        "quickWindow");
+    auto configureLayerShell = [&] {
+      if (!quick || !shellstead::layer_shell_available()) {
+        bridge.setLayerShellActive(false);
+        return;
+      }
+      const QVariantMap prefs = bridge.quickPrefs();
+      const QScreen *screen =
+          quick->screen() ? quick->screen() : QGuiApplication::primaryScreen();
+      const QRect avail = screen ? screen->availableGeometry() : QRect(0, 0, 1280, 720);
+      const int wPct = std::clamp(prefs.value(QStringLiteral("widthPercent"), 90).toInt(), 40, 100);
+      const int hPct = std::clamp(prefs.value(QStringLiteral("heightPercent"), 48).toInt(), 20, 90);
+      shellstead::QuickLayerOptions opts;
+      opts.widthPx = std::max(std::min(480, avail.width()), (avail.width() * wPct) / 100);
+      opts.heightPx = std::max(std::min(220, avail.height()), (avail.height() * hPct) / 100);
+      opts.align = prefs.value(QStringLiteral("align"), QStringLiteral("center")).toString();
+      opts.followCursorScreen = prefs.value(QStringLiteral("followCursorScreen"), true).toBool();
+      opts.explicitScreen = quick->screen();
+      bridge.setLayerShellActive(shellstead::configure_quick_layer_shell(quick, opts));
+    };
+    configureLayerShell();
+
+    QString lastHotkey = bridge.quickPrefs().value(QStringLiteral("hotkey"), QStringLiteral("Ctrl+`")).toString();
+    QString lastLayerAlign = bridge.quickPrefs().value(QStringLiteral("align"), QStringLiteral("center")).toString();
+    bool lastLayerFollow = bridge.quickPrefs().value(QStringLiteral("followCursorScreen"), true).toBool();
+    QObject::connect(&bridge, &Bridge::stateChanged, &app, [&] {
+      const QVariantMap prefs = bridge.quickPrefs();
+      const bool closeToTray = prefs.value(QStringLiteral("closeToTray"), false).toBool();
+      QGuiApplication::setQuitOnLastWindowClosed(!(start_hidden || closeToTray));
+      const QString nextHotkey = prefs.value(QStringLiteral("hotkey"), QStringLiteral("Ctrl+`")).toString();
+      if (!nextHotkey.isEmpty() && nextHotkey != lastHotkey) {
+        lastHotkey = nextHotkey;
+        hotkey.setShortcut(nextHotkey);
+        syncHotkeyBridgeState();
+      }
+      const QString nextAlign = prefs.value(QStringLiteral("align"), QStringLiteral("center")).toString();
+      const bool nextFollow = prefs.value(QStringLiteral("followCursorScreen"), true).toBool();
+      if (nextAlign != lastLayerAlign || nextFollow != lastLayerFollow) {
+        lastLayerAlign = nextAlign;
+        lastLayerFollow = nextFollow;
+        if (quick && !quick->isVisible())
+          configureLayerShell();
+      }
+    });
+
+    auto activateQuick = [&, quick] {
+      if (!quick)
+        return;
+      if (activationToken.isEmpty()) {
+        quick->requestActivate();
+        return;
+      }
+      const auto xdgToken = std::exchange(activationToken, {});
+      activationExpiry.stop();
+      // Qt's Wayland shell consumes XDG_ACTIVATION_TOKEN synchronously in
+      // requestActivate. Do not leave it set for another window/child.
+      const auto previous = qgetenv("XDG_ACTIVATION_TOKEN");
+      qputenv("XDG_ACTIVATION_TOKEN", xdgToken.toUtf8());
+      quick->requestActivate();
+      if (previous.isNull())
+        qunsetenv("XDG_ACTIVATION_TOKEN");
+      else
+        qputenv("XDG_ACTIVATION_TOKEN", previous);
+    };
+    QuickSignalRelay quickActivationRelay(activateQuick, &hotkey);
+    if (quick) {
+      if (quick->metaObject()->indexOfSignal("needsActivation()") >= 0) {
+        QObject::connect(quick, SIGNAL(needsActivation()), &quickActivationRelay,
+                         SLOT(trigger()));
+      }
       QObject::connect(quick, &QWindow::visibleChanged, &hotkey,
                        [&, quick](bool visible) {
-                         if (!visible || activationToken.isEmpty())
-                           return;
-                         const auto token = std::exchange(activationToken, {});
-                         activationExpiry.stop();
-                         // Qt's Wayland shell consumes XDG_ACTIVATION_TOKEN
-                         // synchronously in requestActivate. Do not leave it
-                         // set for another window/child.
-                         const auto previous = qgetenv("XDG_ACTIVATION_TOKEN");
-                         qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
-                         quick->requestActivate();
-                         if (previous.isNull())
-                           qunsetenv("XDG_ACTIVATION_TOKEN");
-                         else
-                           qputenv("XDG_ACTIVATION_TOKEN", previous);
+                         if (visible && !activationToken.isEmpty())
+                           activateQuick();
                        });
+    }
+    QObject::connect(&bridge, &Bridge::quickActivationTokenReceived, &hotkey,
+                     [&, quick](const QString &remoteToken) {
+                       if (remoteToken.isEmpty())
+                         return;
+                       activationToken = remoteToken;
+                       activationExpiry.start();
+                       if (quick && quick->isVisible())
+                         activateQuick();
+                     });
+#ifdef Q_OS_MACOS
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &bridge,
+                     [&](Qt::ApplicationState state) {
+                       if (state == Qt::ApplicationActive || !bridge.quickVisible())
+                         return;
+                       const QVariantMap prefs = bridge.quickPrefs();
+                       if (prefs.value(QStringLiteral("pinned"), false).toBool())
+                         return;
+                       if (!prefs.value(QStringLiteral("autoHideOnBlur"), true).toBool())
+                         return;
+                       bridge.command(QStringLiteral("quick"),
+                                      {{QStringLiteral("mode"), QStringLiteral("off")}});
+                     });
+#endif
+    if (quick_mode) {
+      const auto xdgToken = qgetenv("XDG_ACTIVATION_TOKEN");
+      if (!xdgToken.isEmpty() && xdgToken.size() <= 512) {
+        activationToken = QString::fromUtf8(xdgToken);
+        activationExpiry.start();
+      }
+      bridge.command(QStringLiteral("quick"),
+                     {{QStringLiteral("mode"), QStringLiteral("on")}});
     }
     const QPointer<QQuickWindow> safeWindow(mainWindow);
     if (quit_after > 0)
       QTimer::singleShot(quit_after, &app, [&app, safeWindow, &screenshot] {
-        if (!screenshot.empty() && safeWindow)
+        if (!screenshot.empty() && safeWindow && safeWindow->isVisible())
           if (!safeWindow->grabWindow().save(
                   QString::fromStdString(screenshot)))
             std::cerr << "Screenshot save failed\n";
@@ -388,3 +573,5 @@ int main(int argc, char **argv) {
     return 1;
   }
 }
+
+#include "main.moc"
