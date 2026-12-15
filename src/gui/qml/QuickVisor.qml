@@ -22,7 +22,11 @@ Window {
     signal openMainWindowRequested()
 
     title: "Quick Terminal"
-    color: controller.animationsEnabled ? "transparent" : bgColor
+    // Windows D3D11 composition can corrupt QQuickRhiItem glyph output in a
+    // translucent top-level window. Keep the slide translucent, then compose
+    // the settled visor opaquely.
+    color: controller.animationsEnabled && !(controller.isWindowsPlatform && visorState === "open")
+           ? "transparent" : bgColor
     flags: controller.isWindowsPlatform
            ? (Qt.FramelessWindowHint | Qt.Window | Qt.WindowStaysOnTopHint)
            : (Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
@@ -83,6 +87,10 @@ Window {
     // Connections handlers. ---
     property string visorState: "closed"
     property string lastPaneId: ""
+    // Windows can refuse focus to a newly shown top-level window while another
+    // application owns the foreground. Do not auto-hide before the visor has
+    // ever received activation, or it flashes open/closed on every hotkey.
+    property bool everActive: false
     visible: visorState !== "closed"
     readonly property bool controllerVisible: controller.quickVisible === true
     readonly property string controllerPane: controller.quickPane ? String(controller.quickPane) : ""
@@ -94,6 +102,7 @@ Window {
     }
     function goOpening() {
         focusLossTimer.stop()
+        everActive = false
         syncLastPaneId()
         controller.positionQuickWindow(quickWindow, widthPercent, heightPercent, align, followCursorScreen)
         visorState = "opening"
@@ -153,8 +162,9 @@ Window {
     // --- Auto-hide on focus loss; the timer re-validates every guard at fire
     // time (a popup or menu may have opened after the timer was started). ---
     onActiveChanged: {
-        if (active) { focusLossTimer.stop(); return }
-        if (controllerVisible && !pinned && autoHideOnBlur && visorState === "open")
+        if (active) { everActive = true; focusLossTimer.stop(); return }
+        if (everActive && controllerVisible && !pinned && autoHideOnBlur
+            && visorState === "open")
             focusLossTimer.restart()
     }
     Timer {
@@ -162,8 +172,8 @@ Window {
         objectName: "quickFocusLossTimer"
         interval: 150
         onTriggered: {
-            if (!quickWindow.active && quickWindow.controllerVisible && !quickWindow.pinned
-                && quickWindow.autoHideOnBlur && quickWindow.visorState === "open"
+            if (quickWindow.everActive && !quickWindow.active && quickWindow.controllerVisible
+                && !quickWindow.pinned && quickWindow.autoHideOnBlur && quickWindow.visorState === "open"
                 && !settingsPopup.opened && !quickContextMenu.opened)
                 controller.command("quick", { mode: "off" })
         }
