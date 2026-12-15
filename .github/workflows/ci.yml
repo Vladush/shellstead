@@ -89,10 +89,20 @@ jobs:
         with:
           path: ${{ runner.temp }}/zig-cache
           key: zig-0.17.1-${{ matrix.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/prefetch_ghostty.py') }}
+      - name: Restore build cache for this commit
+        id: cache-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          # Exact-key reuse only: a rerun of the same commit can skip the
+          # compile, while a new commit always gets a clean build.
+          path: build
+          key: ci-build-${{ matrix.os }}-${{ matrix.qt_arch }}-${{ github.sha }}-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Prefetch pinned dependencies
+        if: steps.cache-build.outputs.cache-hit != 'true'
         shell: bash
         run: python scripts/prefetch_ghostty.py --zig "$SHELLSTEAD_ZIG"
       - name: Configure
+        if: steps.cache-build.outputs.cache-hit != 'true'
         shell: bash
         run: |
           EXTRA_ARGS=()
@@ -101,7 +111,14 @@ jobs:
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" "${EXTRA_ARGS[@]}"
       - name: Build
+        if: steps.cache-build.outputs.cache-hit != 'true'
         run: cmake --build build --config Release --parallel
+      - name: Save build cache for this commit
+        if: steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
       - name: Test native AF_UNIX, TCP, PTYs and retain an evidence receipt
         shell: bash
         run: |

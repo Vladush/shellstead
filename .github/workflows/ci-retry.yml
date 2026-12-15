@@ -1,0 +1,93 @@
+# GitHub cancels hosted-runner jobs that cannot be acquired after about 15
+# minutes. Retry only that cancellation, up to five times, and never replay a
+# run that has already been superseded on its branch.
+name: retry-runner-starved-ci
+
+on:
+  workflow_run:
+    workflows: ["native-build-and-test"]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: retry-runner-starved-ci-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check whether the run was starved of a runner
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")
+          failed=$(jq -r '.jobs[] | select(.conclusion == "failure") | .id' <<<"$jobs")
+          cancelled=$(jq -r '.jobs[] | select(.conclusion == "cancelled") | .id' <<<"$jobs")
+          if [ -n "$failed" ] || [ -z "$cancelled" ]; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$BRANCH" ] || [ "$BRANCH" = "null" ]; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          latest=$(gh run list --repo "$REPO" --workflow "$WORKFLOW_ID" --branch "$BRANCH" --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [ "$latest" != "$RUN_ID" ]; then
+            echo "Retry skipped: run $RUN_ID is no longer the latest on $BRANCH."
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          starved=false
+          while IFS= read -r job_id; do
+            [ -n "$job_id" ] || continue
+            annotations=$(gh api "repos/$REPO/check-runs/$job_id/annotations" 2>/dev/null || echo '[]')
+            if ! jq -e 'any(.[]; (.message // "") | test("not acquired by Runner|capacity constraints"; "i"))' <<<"$annotations" >/dev/null; then
+              # A cancellation without the runner-starvation annotation was
+              # superseded by a newer run; do not replay it.
+              echo "retry=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            starved=true
+          done <<< "$cancelled"
+          echo "retry=$starved" >> "$GITHUB_OUTPUT"
+      - name: Re-run the starved jobs
+        if: steps.check.outputs.retry == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          delay=$((60 * ATTEMPT))
+          if [ "$delay" -gt 300 ]; then
+            delay=300
+          fi
+          echo "GitHub had no runner for the previous attempt; waiting ${delay}s before retry ${ATTEMPT} of 6."
+          sleep "$delay"
+          latest=$(gh run list --repo "$REPO" --workflow "$WORKFLOW_ID" --branch "$BRANCH" --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [ "$latest" != "$RUN_ID" ]; then
+            echo "Retry skipped: a newer run exists on $BRANCH."
+            exit 0
+          fi
+          gh run rerun "$RUN_ID" --failed

@@ -104,10 +104,20 @@ jobs:
         with:
           path: ${{ runner.temp }}/zig-cache
           key: zig-0.17.1-${{ matrix.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/prefetch_ghostty.py') }}
+      - name: Restore build cache for this tag
+        id: cache-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          # Packaging embeds the release revision, so the tag (or the manual
+          # revision override) is part of the key.
+          path: build
+          key: release-build-${{ matrix.os }}-${{ matrix.qt_arch }}-${{ github.sha }}-${{ github.ref_name }}-${{ inputs.revision }}-${{ hashFiles('.github/workflows/release.yml') }}
       - name: Prefetch pinned dependencies
+        if: steps.cache-build.outputs.cache-hit != 'true'
         shell: bash
         run: python scripts/prefetch_ghostty.py --zig "$SHELLSTEAD_ZIG"
       - name: Configure
+        if: steps.cache-build.outputs.cache-hit != 'true'
         shell: bash
         env:
           INPUT_REVISION: ${{ inputs.revision }}
@@ -127,7 +137,14 @@ jobs:
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" "${REV_ARGS[@]}"
       - name: Build
+        if: steps.cache-build.outputs.cache-hit != 'true'
         run: cmake --build build --config Release --parallel
+      - name: Save build cache for this tag
+        if: steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
       - name: Run native validation suite
         shell: bash
         run: |
