@@ -315,7 +315,8 @@ protected:
         const int currentSamples = renderTarget()->sampleCount();
         const QList<quint32> currentFormat = currentRenderPass ? currentRenderPass->serializedFormat() : QList<quint32>{};
         const bool sameRhi = (owner_ == rhi());
-        if (sameRhi && ready_ && pipeline_ && lastSampleCount_ == currentSamples && lastRenderPassFormat_ == currentFormat) {
+        if (sameRhi && ready_ && pipeline_ && lastSampleCount_ == currentSamples &&
+            lastRenderPassFormat_ == currentFormat && !rhi()->isDeviceLost()) {
             return;
         }
         if (!sameRhi || !ready_ || !uniform_ || !cursorBuffer_ || !texture_ || !sampler_ || !bindings_) {
