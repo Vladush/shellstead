@@ -90,4 +90,6 @@ jobs:
             echo "Retry skipped: a newer run exists on $BRANCH."
             exit 0
           fi
-          gh run rerun "$RUN_ID" --failed
+          # No checkout in this job, so use the API instead of `gh run rerun`,
+          # which would try to infer the repository from a local git tree.
+          gh api --method POST --silent "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
