@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <ranges>
 #include <utility>
 
@@ -34,6 +35,7 @@ struct Peer {
     std::uint64_t revision = 5, offered = 0;
     std::vector<std::string> panes{"pane"};
     std::vector<std::pair<std::string, int>> scrolls;
+    std::vector<Json> wheels;
     std::size_t cell_bytes = 1;
     std::map<std::string, std::uint64_t> since;
     Json respond(const Json& request) {
@@ -44,8 +46,12 @@ struct Peer {
             ++versions;
             if (!args.empty()) { invalid = true; return failure("older version rejects unknown arguments"); }
             return success({{"capabilities", capable
-                ? Json::array({"snapshot-metadata-cursor", "snapshot-frame-runs"})
+                ? Json::array({"snapshot-metadata-cursor", "snapshot-frame-runs", "semantic-wheel"})
                 : Json::array()}});
+        }
+        if (command == "shellstead.wheel") {
+            wheels.push_back({{"target", request.value("target", std::string{})}, {"args", args}});
+            return success({{"route", "viewport"}, {"rows", 0}});
         }
         if (command == "shellstead.attach") {
             ++attaches; offered = 0; return success({{"client", "lease-" + std::to_string(attaches)}, {"window", "window"}, {"protocol", 1}});
@@ -134,6 +140,7 @@ void run(bool capable) {
     const shellstead::test::ScopeExit release([&] { peer.release(); }); // unblock the server before Bridge/server destructors on any failure
     auto wait = [](auto check, const char* message) { require(QTest::qWaitFor(check, 5000), message); };
     wait([&] { return bridge.connected() && !bridge.selectedSession().isEmpty(); }, "bridge bootstrap");
+    require(bridge.supportsSemanticWheel() == capable, "semantic-wheel capability must follow the peer");
     require(bridge.ui().value("fontSize").toInt() == 15 && bridge.dialogs().size() == 1, "initial metadata applied");
     wait([&] { return peer.inspect([&](auto& p) { return capable ? p.unchanged_polls >= 3 : p.legacy_polls >= 3; }); }, "repeated snapshot polls");
     require(bridge.dialogs().size() == 1 && bridge.quickVisible() && bridge.selectedSession().value("id") == "session", "omitted metadata retains GUI state");
@@ -146,8 +153,16 @@ void run(bool capable) {
     peer.inspect([&](auto& p) { p.fail_next = true; });
     wait([&] { return !bridge.connected(); }, "disconnect applied");
     require(bridge.cachedFrame("pane").isEmpty(), "disconnect retires previous epoch cache");
+    require(!bridge.supportsSemanticWheel(), "disconnect must clear semantic-wheel capability");
+    bridge.command(QStringLiteral("shellstead.wheel"),
+        {{"rows", -1}, {"x", 1}, {"y", 1}, {"cellWidth", 8}, {"cellHeight", 16}, {"mods", 0}},
+        QStringLiteral("pane-transient"));
+    const auto wheels_before_reconnect = peer.inspect([](const auto& p) { return p.wheels.size(); });
     peer.inspect([&](auto& p) { p.capable = !capable; });
     wait([&] { return bridge.connected() && peer.inspect([](auto& p) { return p.attaches >= 2; }); }, "reconnect bootstrap");
+    wait([&] { return bridge.supportsSemanticWheel() == !capable; }, "reconnect renegotiates semantic-wheel capability");
+    require(peer.inspect([](const auto& p) { return p.wheels.size(); }) == wheels_before_reconnect,
+            "queued transient wheel must be dropped across disconnect");
     wait([&] { return peer.inspect([&](auto& p) { return !capable ? p.unchanged_polls >= 3 : p.legacy_polls >= 3; }); }, "renegotiated polling");
     peer.inspect([&](auto& p) {
         require(!p.invalid && p.versions == 2 && p.attaches == 2, "each attach negotiates without unknown arguments");
@@ -257,6 +272,75 @@ void run(bool capable) {
             const std::vector<std::pair<std::string, int>> expected{{"pane-1", 5}, {"pane-2", -2}};
             require(p.scrolls == expected, "consecutive shellstead.scroll commands should coalesce per target and drop zero-sum sequences");
         });
+
+        const auto wheel_count = peer.inspect([](const auto& p) { return p.wheels.size(); });
+        const auto scroll_count = peer.inspect([](const auto& p) { return p.scrolls.size(); });
+        peer.inspect([](auto& p) { p.hold_next = true; p.entered = false; p.released = false; });
+        wait([&] { return peer.inspect([](const auto& p) { return p.entered; }); }, "hold snapshot before wheel coalescing");
+        auto wheel = [&](const char* target, int rows, double x, double y, int mods = 0) {
+            bridge.command(QStringLiteral("shellstead.wheel"),
+                {{QStringLiteral("rows"), rows}, {QStringLiteral("x"), x}, {QStringLiteral("y"), y},
+                 {QStringLiteral("cellWidth"), 10.0}, {QStringLiteral("cellHeight"), 20.0},
+                 {QStringLiteral("mods"), mods}},
+                QString::fromLatin1(target));
+        };
+        wheel("pane-1", -2, 5, 5);
+        wheel("pane-1", -3, 6, 5);          // same sign + quantized cell: merge to -5
+        wheel("pane-1", 2, 5, 5);           // sign change: new command
+        wheel("pane-1", 3, 15, 5);          // cell change: new command
+        wheel("pane-2", -1, 5, 5);
+        wheel("pane-2", -2, 5, 5, 1);       // modifier change: new command
+        wheel("pane-4", -200, 5, 5);
+        wheel("pane-4", -100, 5, 5);        // sum beyond +-256: new command, no row dropped
+        bridge.command(QStringLiteral("shellstead.scroll"), {{"rows", 2}}, QStringLiteral("pane-5"));
+        wheel("pane-5", -1, 5, 5);
+        wheel("pane-5", -2, 5, 5);          // same signature: merge to -3
+        bridge.command(QStringLiteral("shellstead.scroll"), {{"rows", 2}}, QStringLiteral("pane-5"));
+        peer.release();
+        require(QTest::qWaitFor([&] { return peer.inspect([&](const auto& p) {
+                    return p.wheels.size() >= wheel_count + 8 && p.scrolls.size() >= scroll_count + 2;
+                }); }, 5000), "coalesced wheel commands dispatched");
+        peer.inspect([&](const auto& p) {
+            const std::vector<std::pair<std::string, int>> expected{
+                {"pane-1", -5}, {"pane-1", 2}, {"pane-1", 3},
+                {"pane-2", -1}, {"pane-2", -2}, {"pane-4", -200}, {"pane-4", -100}, {"pane-5", -3}};
+            std::vector<std::pair<std::string, int>> actual;
+            for (std::size_t i = wheel_count; i < p.wheels.size(); ++i) {
+                actual.emplace_back(p.wheels[i].at("target").template get<std::string>(),
+                                    p.wheels[i].at("args").value("rows", 0));
+            }
+            require(actual == expected, "wheel coalescing/merge-boundary sequence mismatch");
+            const auto& last = p.wheels.back().at("args");
+            require(last.value("mods", -1) == 0 && last.value("cellWidth", 0.0) == 10.0 &&
+                    last.value("cellHeight", 0.0) == 20.0 && last.value("x", 0.0) == 5.0,
+                "merged wheel must retain the matching signature");
+            require(p.scrolls.size() == scroll_count + 2, "wheel and scroll commands must never merge");
+        });
+
+        // Geometry-free wheel commands may coalesce; partial/invalid geometry must not.
+        const auto geometry_start = peer.inspect([](const auto& p) { return p.wheels.size(); });
+        bridge.command(QStringLiteral("shellstead.wheel"), {{"rows", -1}, {"mods", 0}}, QStringLiteral("pane-6"));
+        bridge.command(QStringLiteral("shellstead.wheel"), {{"rows", -2}, {"mods", 0}}, QStringLiteral("pane-6"));
+        require(QTest::qWaitFor([&] { return peer.inspect([&](const auto& p) { return p.wheels.size() >= geometry_start + 1; }); }, 5000),
+            "geometry-free wheel dispatched");
+        peer.inspect([&](const auto& p) {
+            require(p.wheels.back().at("target").template get<std::string>() == "pane-6" &&
+                    p.wheels.back().at("args").value("rows", 0) == -3,
+                "geometry-free wheel commands must coalesce");
+        });
+
+        // Hostile direct callers must not trip nlohmann type errors or signed overflow.
+        const auto hostile_start = peer.inspect([](const auto& p) { return p.wheels.size(); });
+        bridge.command(QStringLiteral("shellstead.wheel"),
+            {{"rows", std::numeric_limits<qint64>::max()}, {"mods", 0}}, QStringLiteral("pane-7"));
+        bridge.command(QStringLiteral("shellstead.wheel"),
+            {{"rows", QStringLiteral("hostile")}, {"mods", 0}}, QStringLiteral("pane-7"));
+        bridge.command(QStringLiteral("shellstead.wheel"),
+            {{"rows", -1}, {"x", QStringLiteral("bad")}, {"y", 0}, {"cellWidth", 8}, {"cellHeight", 18}},
+            QStringLiteral("pane-7"));
+        require(QTest::qWaitFor([&] { return peer.inspect([&](const auto& p) { return p.wheels.size() >= hostile_start + 3; }); }, 5000),
+            "hostile wheel commands dispatched without aborting");
+        require(bridge.connected() && bridge.error().isEmpty(), "hostile wheel input must not disconnect the bridge");
 
         peer.inspect([](auto& p) { p.reject_next_command = true; });
         bridge.command(QStringLiteral("window.select"), {}, QStringLiteral("window"));
