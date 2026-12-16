@@ -339,7 +339,9 @@ void testSemanticWheelDispatch(Bridge& bridge) {
 
     clear();
     HiDpiTerminalItem hugeCell;
-    hugeCell.dpr = 30.0;
+    // Force both cell metrics beyond the schema maximum on every platform;
+    // Windows font metrics are smaller than Linux's and 30x can stay below 512.
+    hugeCell.dpr = 512.0;
     hugeCell.setBridge(&bridge);
     hugeCell.setPaneId(QStringLiteral("pane-huge-cell"));
     sendWheel(hugeCell, QPoint(0, hugeCell.cellSize().height()), {});
