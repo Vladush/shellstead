@@ -94,6 +94,11 @@ public:
     void setGlobalShortcutActive(bool active);
     void setLayerShellActive(bool active);
     bool connected() const { return connected_; }
+    bool supportsSemanticWheel() const noexcept { return semanticWheel_.load(); }
+    void setSupportsSemanticWheelForTest(bool value) noexcept { semanticWheel_.store(value); }
+    void setCommandCaptureForTest(bool enabled) noexcept { captureCommands_.store(enabled); }
+    QVariantList capturedCommandsForTest() const;
+    void clearCapturedCommandsForTest();
     QString error() const { return error_; }
     bool webengineAvailable() const { return webengineEnabled_; }
     bool webengineVersionMismatch() const { return webengineVersionMismatch_; }
@@ -178,6 +183,11 @@ private:
     bool animationsEnabled_ = true, canConfigureGlobalShortcut_ = false, globalShortcutActive_ = false;
     bool trayAvailable_ = false, layerShellActive_ = false;
     std::atomic<bool> connected_{false};
+    std::atomic<bool> semanticWheel_{false};
+    std::atomic<bool> captureCommands_{false};
+    // Test hook: captures commands before transient filtering/coalescing so unit
+    // tests can inspect exactly what a widget would enqueue. Never affects the wire.
+    QVariantList capturedCommands_; // guarded by mutex_
     std::uint64_t stateRevision_ = 0, activation_ = 0, lastQuickActivationSeq_ = 0;
     std::jthread worker_;
 };

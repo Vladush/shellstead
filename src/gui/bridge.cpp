@@ -14,6 +14,7 @@
 #include <QUrl>
 #include <QWindow>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <condition_variable>
 #include <limits>
@@ -33,7 +34,78 @@ struct RpcAppError final : std::runtime_error {
 bool isTransientTerminalCommand(std::string_view name) noexcept {
     return name == "shellstead.input" || name == "shellstead.key" ||
            name == "shellstead.paste" || name == "shellstead.scroll" ||
-           name == "shellstead.resize";
+           name == "shellstead.wheel" || name == "shellstead.resize";
+}
+bool mergeableWheel(const Json& previous, const Json& next) {
+    if (previous.value("cmd", std::string{}) != "shellstead.wheel" ||
+        next.value("cmd", std::string{}) != "shellstead.wheel") return false;
+    if (previous.value("target", std::string{}) != next.value("target", std::string{})) return false;
+    if (!previous.contains("args") || !previous.at("args").is_object() ||
+        !next.contains("args") || !next.at("args").is_object()) return false;
+    const auto& a = previous.at("args");
+    const auto& b = next.at("args");
+    auto rowsOf = [](const Json& args, std::int64_t& rows) {
+        if (!args.contains("rows")) return false;
+        const auto& value = args.at("rows");
+        if (value.is_number_unsigned()) {
+            const auto raw = value.get<std::uint64_t>();
+            if (raw > 256) return false;
+            rows = static_cast<std::int64_t>(raw);
+            return true;
+        }
+        if (!value.is_number_integer()) return false;
+        rows = value.get<std::int64_t>();
+        return rows >= -256 && rows <= 256;
+    };
+    std::int64_t rowsA = 0, rowsB = 0;
+    if (!rowsOf(a, rowsA) || !rowsOf(b, rowsB)) return false;
+    if (rowsA == 0 || rowsB == 0 || (rowsA > 0) != (rowsB > 0)) return false;
+    const auto total = rowsA + rowsB;
+    if (total < -256 || total > 256) return false;
+    auto modsOf = [](const Json& args, int& mods) {
+        if (!args.contains("mods")) { mods = 0; return true; }
+        const auto& value = args.at("mods");
+        if (value.is_number_unsigned()) {
+            const auto raw = value.get<std::uint64_t>();
+            if (raw > 63) return false;
+            mods = static_cast<int>(raw);
+            return true;
+        }
+        if (!value.is_number_integer()) return false;
+        const auto raw = value.get<std::int64_t>();
+        if (raw < 0 || raw > 63) return false;
+        mods = static_cast<int>(raw);
+        return true;
+    };
+    int modsA = 0, modsB = 0;
+    if (!modsOf(a, modsA) || !modsOf(b, modsB) || modsA != modsB) return false;
+    constexpr std::array<const char*, 4> geometry{"x", "y", "cellWidth", "cellHeight"};
+    const auto geometryCount = [&](const Json& args) {
+        return std::ranges::count_if(geometry, [&](const char* key) { return args.contains(key); });
+    };
+    const auto countA = geometryCount(a);
+    const auto countB = geometryCount(b);
+    if (countA != countB) return false;
+    if (countA == 0) return true; // geometry-free wheel commands may coalesce
+    if (countA != 4) return false;
+    auto finiteNumber = [](const Json& args, const char* key, double& value) {
+        if (!args.contains(key) || !args.at(key).is_number()) return false;
+        value = args.at(key).get<double>();
+        return std::isfinite(value);
+    };
+    double xA = 0, yA = 0, cellWidthA = 0, cellHeightA = 0;
+    double xB = 0, yB = 0, cellWidthB = 0, cellHeightB = 0;
+    if (!finiteNumber(a, "x", xA) || !finiteNumber(a, "y", yA) ||
+        !finiteNumber(a, "cellWidth", cellWidthA) || !finiteNumber(a, "cellHeight", cellHeightA) ||
+        !finiteNumber(b, "x", xB) || !finiteNumber(b, "y", yB) ||
+        !finiteNumber(b, "cellWidth", cellWidthB) || !finiteNumber(b, "cellHeight", cellHeightB)) return false;
+    if (xA < 0 || yA < 0 || xB < 0 || yB < 0 ||
+        cellWidthA <= 0 || cellHeightA <= 0 || cellWidthB <= 0 || cellHeightB <= 0) return false;
+    if (cellWidthA != cellWidthB || cellHeightA != cellHeightB) return false;
+    const auto cellX = [](double x, double cellWidth) { return std::floor(x / cellWidth); };
+    const auto cellY = [](double y, double cellHeight) { return std::floor(y / cellHeight); };
+    return cellX(xA, cellWidthA) == cellX(xB, cellWidthB) &&
+        cellY(yA, cellHeightA) == cellY(yB, cellHeightB);
 }
 QVariant toVariant(const Json& value) {
     switch (value.type()) {
@@ -272,10 +344,15 @@ Bridge::~Bridge() {
 void Bridge::command(const QString& name, const QVariantMap& args, const QString& target) {
     const auto cmdName = name.toStdString();
     const bool isShutdown = (cmdName == "shellstead.shutdown");
-    if (!connected_.load() && !isShutdown && isTransientTerminalCommand(cmdName)) return;
     Json payload = {{"cmd", cmdName}, {"target", target.toStdString()}, {"args", json(args)}};
     {
         std::scoped_lock lock(mutex_);
+        if (captureCommands_.load()) {
+            capturedCommands_.push_back(QVariantMap{{QStringLiteral("name"), name},
+                {QStringLiteral("target"), target}, {QStringLiteral("args"), args}});
+            return;
+        }
+        if (!connected_.load() && !isShutdown && isTransientTerminalCommand(cmdName)) return;
         if (isShutdown) {
             commands_.push_front(std::move(payload));
             return;
@@ -299,12 +376,26 @@ void Bridge::command(const QString& name, const QVariantMap& args, const QString
             else commands_.back()["args"]["rows"] = static_cast<int>(total);
             return;
         }
+        if (cmdName == "shellstead.wheel" && !commands_.empty() && mergeableWheel(commands_.back(), payload)) {
+            const auto total = commands_.back().at("args").value("rows", std::int64_t{0}) +
+                payload.at("args").value("rows", std::int64_t{0});
+            commands_.back()["args"]["rows"] = static_cast<int>(total);
+            return;
+        }
         if (commands_.size() < 256) {
             commands_.push_back(std::move(payload));
             return;
         }
     }
     failure("Input queue is full");
+}
+QVariantList Bridge::capturedCommandsForTest() const {
+    std::scoped_lock lock(mutex_);
+    return capturedCommands_;
+}
+void Bridge::clearCapturedCommandsForTest() {
+    std::scoped_lock lock(mutex_);
+    capturedCommands_.clear();
 }
 void Bridge::answer(const QString& id, const QString& choice, const QString& text, bool cancel) {
     command("shellstead.answer", {{"id", choice}, {"text", text}, {"cancel", cancel}}, id);
@@ -508,9 +599,11 @@ void Bridge::loop(std::stop_token stop) {
         const auto began = std::chrono::steady_clock::now();
         try {
             if (client.empty()) {
+                semanticWheel_.store(false);
                 const auto capabilities = send({{"cmd", "version"}}).at("result").value("capabilities", Json::array());
                 metadataCursor = std::ranges::contains(capabilities, "snapshot-metadata-cursor");
                 frameRuns = std::ranges::contains(capabilities, "snapshot-frame-runs");
+                semanticWheel_.store(std::ranges::contains(capabilities, "semantic-wheel"));
                 auto attached = send({{"cmd", "shellstead.attach"},
                                       {"args", {{"platform", platform_}, {"webengine", webengineEnabled_}}}}).at("result");
                 client = attached.at("client"); window_ = attached.at("window"); metadataRevision = 0;
@@ -564,9 +657,11 @@ void Bridge::loop(std::stop_token stop) {
             })) break;
         } catch (const std::exception& error) {
             if (!client.empty() && std::string_view(error.what()) == "window not found") {
+                semanticWheel_.store(false);
                 deliver(stop, [this] { emit windowClosedRequested(); }); break;
             }
             client.clear(); std::string message = error.what();
+            semanticWheel_.store(false);
             const auto epoch = ++epoch_;
             if (!deliver(stop, [this, epoch, message = std::move(message)] {
                 if (epoch != epoch_) return;
