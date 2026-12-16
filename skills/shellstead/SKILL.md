@@ -34,7 +34,9 @@ Common MCP calls (`operation` uses the wire command name):
 - `shellstead_message`: `{"operation": "msg.send", "target": "<session-id>", "paneID": "<pane-id>", "fromSession": "<session-id>", "fromPane": "left", "text": "..."}`, `{"operation": "msg.wait", "target": "<session-id>", "pane": "left", "ack": true, "timeoutMs": 30000}`, `{"operation": "msg.broadcast", "text": "..."}`, `{"operation": "msg.read", "target": "<session-id>", "pane": "right", "ack": true}`, `{"operation": "msg.ack", "target": "<session-id>", "pane": "right", "ids": ["<msg-id>"]}`
 - `send_and_read`: `{"target": "<session-id>", "paneID": "<pane-id>", "text": "...", "submit": true, "status": "completed", "lines": 50}` (or omit `status` and set `settleMs` for plain shells)
 
-Unsandboxed shells can use the same operations through the CLI: `shellsteadctl msg send|read|broadcast` auto-fills the target and socket/token from the environment (`SHELLSTEAD_SESSION_ID`, `SHELLSTEAD_SOCKET`, `SHELLSTEAD_TOKEN_FILE`) instead of a raw `rpc` invocation with explicit `--target` and JSON args.
+Unsandboxed shells can use the same operations through the CLI instead of a raw `rpc` invocation with explicit `--target` and JSON args. `shellsteadctl msg send` targets the active pane unless `--target` is given and auto-fills `fromSession`/`fromPane` from the environment; `msg read|ack|wait` default target/paneID to `SHELLSTEAD_SESSION_ID`/`SHELLSTEAD_PANE_ID`; socket/token come from `SHELLSTEAD_SOCKET`/`SHELLSTEAD_TOKEN_FILE`.
+
+Programmatic scrolling uses `shellstead.scroll` with signed `rows` (negative = up). `shellstead.wheel` is GUI-internal — excluded from MCP and gated by the `semantic-wheel` capability — so agents should not synthesize wheel input.
 
 Read [cookbook.md](cookbook.md) for companion workers, build watchers, messages, and dialogs. Read [troubleshooting.md](troubleshooting.md) for endpoint and ownership failures.
 

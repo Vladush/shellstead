@@ -22,6 +22,8 @@ shellsteadctl msg broadcast --text 'checkpoint in 5 minutes'
 
 Type into a peer PTY only deliberately: pass `bracketed: true` for multi-line text so it lands as one paste, and `guardActive: true` so `session.type` fails with `pane_busy` instead of interrupting a pane whose status is `active`.
 
+Scroll a pane programmatically with `shellstead.scroll` and signed `rows` (negative = up); it works on exited panes too. Do not call `shellstead.wheel` from agents: it is a GUI-internal command (gated by the `semantic-wheel` capability) that the daemon routes through Ghostty's mouse/arrow encoders using live terminal modes.
+
 To wait for an agent with lifecycle hooks, call `session.wait` with its session ID, optional `pane` or `paneID`, desired `status`, and `timeoutMs` (or use MCP `send_and_read` with `status: "completed"` and `paneID`). A disconnect removes only the waiter. Keep the parent and its companions together when moving them to another workspace.
 
 For user choices, call `pick.open` with `items: [{"id":"yes","label":"Continue"},{"id":"no","label":"Cancel"}]` and `block: true`. For text, use `ask.open` with `input: "line"`, a title, buttons, and `block: true`. Both require an attached GUI. Treat cancelled/escaped results as cancellation, and read the returned choice rather than assuming the first button was selected.
