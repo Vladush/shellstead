@@ -1828,6 +1828,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             // guardActive/bracketed session.type and msg.broadcast.
             advertise("msg-broadcast");
             advertise("session-type-guards");
+            advertise("semantic-wheel");
             if (webengine_available()) capabilities.push_back("html-overlay");
 #ifdef SHELLSTEAD_GUI_CONTROL
             capabilities.push_back("window-resize");
@@ -2591,8 +2592,14 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             }, false);
         }
         if (cmd == "shellstead.input" || cmd == "shellstead.resize" || cmd == "shellstead.scroll" ||
-            cmd == "shellstead.key" || cmd == "shellstead.paste") {
-            auto p = pane_id(target);
+            cmd == "shellstead.wheel" || cmd == "shellstead.key" || cmd == "shellstead.paste") {
+            std::shared_ptr<Pane> p;
+            try {
+                p = pane_id(target);
+            } catch (const std::exception&) {
+                if (cmd == "shellstead.wheel") return failure("pane not found", "pane_unavailable");
+                throw;
+            }
             if (cmd == "shellstead.resize") {
                 const int cols = args.at("cols"), rows = args.at("rows");
                 if (cols < 1 || rows < 1 || cols > 512 || rows > 256) return failure("render size must be at most 512x256");
@@ -2603,6 +2610,13 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             }
             return operate({p}, "input", [p, cmd, args] {
                 if (cmd == "shellstead.scroll") { p->terminal.scroll(args.value("rows", 0)); return success(); }
+                if (cmd == "shellstead.wheel") {
+                    const auto result = p->terminal.wheel_input(args, !p->exited());
+                    if (!result.ok) {
+                        return failure(result.error.empty() ? "wheel unavailable" : result.error, result.code);
+                    }
+                    return success({{"route", result.route}, {"rows", result.rows}});
+                }
                 if (cmd == "shellstead.key") return !p->exited() && p->terminal.key_input(args) ? success() : failure("pane unavailable");
                 if (cmd == "shellstead.paste") {
                     const auto& paste_text = args.at("text").get_ref<const std::string&>();
