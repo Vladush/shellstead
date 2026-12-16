@@ -26,13 +26,17 @@ async def sdk(opts,host):
             assert client.protocol_version==version,client.protocol_version
             tools=await client.list_tools()
             assert 10<=len(tools.tools)<=18,len(tools.tools)
+            assert all('wheel' not in tool.name for tool in tools.tools),[tool.name for tool in tools.tools]
             for tool in tools.tools:Draft202012Validator.check_schema(tool.input_schema)
             send_tool=next(tool for tool in tools.tools if tool.name=='send_and_read')
             assert send_tool.annotations.destructive_hint is False and send_tool.annotations.read_only_hint is False
             version_info=await client.call_tool('shellstead_inspect',{'operation':'version'})
             assert not version_info.is_error,version_info
             capabilities=set(version_info.structured_content['result']['capabilities'])
-            assert {'session-type-guards','msg-broadcast'}<=capabilities,capabilities
+            assert {'session-type-guards','msg-broadcast','semantic-wheel'}<=capabilities,capabilities
+            internal_wheel=await client.call_tool('raw_rpc',{'cmd':'shellstead.wheel','target':'active','args':{'rows':-1}})
+            assert internal_wheel.is_error,internal_wheel
+            assert 'internal' in internal_wheel.content[0].text.lower(),internal_wheel.content[0].text
             wire_guards='session-type-guards' in capabilities
             response=await client.call_tool('shellstead_inspect',{'operation':'tree'})
             assert not response.is_error,response
@@ -177,6 +181,7 @@ def run(opts):
             result=request('tools/list',{'_meta':{'io.modelcontextprotocol/protocolVersion':'2026-07-28'}});assert result['error']['code']==-32602
             tools=request('tools/list')['result']['tools']
             assert all('annotations' in tool for tool in tools)
+            assert all('wheel' not in tool['name'] for tool in tools),[tool.get('name') for tool in tools]
             result=request('tools/call',{'_meta':META,'name':'shellstead_inspect','arguments':{'operation':'session.close','target':'active'}})
             assert result['error']['code']==-32602
             result=request('tools/call',{'_meta':META,'name':'raw_rpc','arguments':{'cmd':'session.text','args':{'lines':0}}})
@@ -185,6 +190,8 @@ def run(opts):
             assert result['result']['isError']
             result=request('tools/call',{'_meta':META,'name':'raw_rpc','arguments':{'cmd':'shellstead.answer','args':{'id':'x'}}})
             assert result['result']['isError']
+            result=request('tools/call',{'_meta':META,'name':'raw_rpc','arguments':{'cmd':'shellstead.wheel','target':'active','args':{'rows':-1}}})
+            assert result['result']['isError'],result
             # Notifications carrying a tool method must neither execute nor reply.
             before=len(host.sessions())
             send({'jsonrpc':'2.0','method':'tools/call','params':{'_meta':META,'name':'shellstead_session','arguments':{'operation':'session.new'}}})
