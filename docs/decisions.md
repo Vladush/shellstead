@@ -547,3 +547,41 @@ Sources: [`layout.cpp`](../src/layout.cpp), [`mux.cpp`](../src/mux.cpp),
 [`bridge.hpp`](../src/gui/bridge.hpp), [`bridge.cpp`](../src/gui/bridge.cpp),
 [`main.cpp`](../src/gui/main.cpp), [`Main.qml`](../src/gui/qml/Main.qml),
 [validation](validation.md).
+
+## Daemon-side semantic wheel routing — 2026-12-16
+
+**Status:** implemented; Linux conformance, lifecycle, integration and GUI tests
+pass. Win11 ConPTY SGR passthrough remains an R02 acceptance gate.
+
+Wheel gestures were viewport-only: TUIs that enabled mouse tracking or alternate
+scroll received nothing. Routing the gesture in the GUI from cached frame state was
+rejected because terminal modes can change between the frame and the gesture —
+stale mouse bytes delivered to a plain shell are input corruption, not a no-op.
+Shellstead instead routes at apply time in the daemon: `shellstead.wheel` reads
+tracking, screen, alt-scroll and SGR-pixels state under the VT mutex and encodes
+with the pinned Ghostty encoders, and the byte-identical legacy `shellstead.scroll`
+path remains the fallback when the `semantic-wheel` capability is absent. Exited
+panes keep viewport scrollback but reject PTY-write routes (`pane_unavailable`);
+alt-scroll emits plain arrows regardless of modifiers, matching Ghostty;
+fractional-DPR geometry is format-aware (integer cell-basis rescale for cell
+formats, true device pixels for SGR-pixels); the GUI clears the local selection
+only on an unmodified app-routed wheel. State-read and mouse-encode failures degrade directly
+to viewport scroll — the daemon never emits arrow bytes while mouse tracking is
+active — so no separate state-unavailable error code exists.
+
+| Alternative | Benefit | Cost relative to the implementation |
+|---|---|---|
+| GUI-side routing from frame modes | No new command; full GUI-side rollback | Stale-mode races can inject escape bytes into plain shells; duplicates Ghostty encoders in the GUI |
+| Upstream libghostty-vt routing helper | One routing policy for every embedder; tested in upstream CI | Fork/pin maintenance and upstream review latency; does not ship this cycle |
+
+**Consequences:** `semantic-wheel` is advertised unconditionally, so the Windows
+ConPTY SGR mouse round-trip and fractional-DPI mouse coordinates stay hard R02
+acceptance gates. Pointer click/drag/motion reporting remains out of scope; only
+the wheel is routed. Wheel rate and ordering ride the existing per-pane input
+serialization; the Bridge coalesces same-cell, same-sign wheel commands within the
+±256-row schema bound.
+
+Sources: [`pty_input.cpp`](../src/pty_input.cpp), [`mux.cpp`](../src/mux.cpp),
+[`terminal_item.cpp`](../src/gui/terminal_item.cpp),
+[`bridge.cpp`](../src/gui/bridge.cpp),
+[`commands.json`](../protocol/commands.json).

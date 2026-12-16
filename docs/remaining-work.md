@@ -1,7 +1,7 @@
 # What remains
 
 Reviewed **2026-11-16** against 0.5.0 source at `a06ad8c`. The control implementation
-now has a generated 94-command registry, strict validation, grouped C++ MCP tools,
+now has a generated 99-command registry, strict validation, grouped C++ MCP tools,
 agent provisioning and native overlay/UI controls. The release gates below remain
 separate from those implemented features; native Windows/macOS and real agent runs
 still need evidence.
@@ -37,12 +37,21 @@ Sanitizer, hardware GPU and packaging results above are earlier dated evidence,
 not reruns of those checks. Passing the suites did not catch the five
 [confirmed open defects](#confirmed-open-defects--2026-11-16) below.
 
+**2026-12-16 update:** semantic wheel routing landed (`shellstead.wheel` plus the
+`semantic-wheel` capability). The daemon routes each wheel gesture at apply time
+under the VT mutex — mouse reports for tracked panes, DECCKM-correct arrows for
+alternate scroll, viewport otherwise — with exited-pane, fractional-DPI and
+modifier-parity fixes from the swarm code review, and wheel coverage added to the
+conformance, lifecycle, integration and GUI suites. The registry count above is
+updated to 99 commands; the suite counts above remain as dated until the next
+full rerun.
+
 ## Milestone assessment
 
 | Milestone | Implemented | Still required |
 |---|---|---|
 | 1 — engine and IPC | Real Ghostty VT; forkpty/ConPTY implementations; CLI; AF_UNIX and authenticated loopback TCP; event cursors; real-shell integration | Native Windows/macOS execution and a longer sustained PTY soak; Linux AF_UNIX/TCP and bounded stress already passed |
-| 2 — terminal and sidebar | Qt Quick/QRhi glyph atlas; damaged-row updates; workspace/session/companion sidebar; four status states; view-only dashboard | IME preedit, terminal mouse protocols, accessibility, hyperlinks, richer glyph/style support, 16-pane `60 Hz` cadence and extended soaks |
+| 2 — terminal and sidebar | Qt Quick/QRhi glyph atlas; damaged-row updates; workspace/session/companion sidebar; four status states; view-only dashboard | IME preedit, pointer click/drag/mouse-motion protocols (wheel reports and alternate scroll shipped), accessibility, hyperlinks, richer glyph/style support, 16-pane `60 Hz` cadence and extended soaks |
 | 3 — surfaces and interaction | One split per session, retained scratch/Quick, separate process overlays, single-connection promise-backed pick/ask, disconnect cancellation, native content and optional startup-plugin WebEngine overlays, Wayland `GlobalShortcuts` portal + `QLockFile` owner, native hotkey code | Compositor-interactive Wayland portal permission check, native Win32/macOS/X11 hotkey/focus/HiDPI validation, advanced overlay/dialog semantics, launch/wait edge cases |
 | 4 — hooks and persistence | Five agent integrations and installer; daemon-owned PTYs/VT; live GUI reconnect; fresh-shell and startup-command layout restore; staged rollback and recoverable serialized saves | Real agent-version tests, installer recovery/uninstall, daemon lifecycle policy, layout validation/migration and power-loss durability; no live restore after daemon death |
 
@@ -58,11 +67,11 @@ percentages or time estimates.
 
 | ID | Priority | Work and concrete acceptance condition | Main source / current evidence |
 |---|---|---|---|
-| R01 | P0 | IMPLEMENTED: generated command registry, argument/result schemas, CLI help, MCP schemas, error handling and lifecycle/event conformance tests. Maintain this gate when changing the protocol. | [CLI](../src/shellsteadctl_main.cpp); [extended CLI](../src/cli_extended.cpp); 94 command lifecycle/capability paths and argument validation; official SDK exercises both MCP revisions |
-| R02 | P0 | Build and execute on native Windows 11 with MSVC and the matching Qt SDK. Test continuous ConPTY output during resize/close, Unicode argv/environment, descendant cleanup, AF_UNIX ownership/ACLs, Direct3D and global shortcut focus. Repeatable logs and no deadlocks or orphan processes are required. | [Windows PTY](../src/pty_windows.cpp); cross-compilation/linking passed, native runtime not run |
+| R01 | P0 | IMPLEMENTED: generated command registry, argument/result schemas, CLI help, MCP schemas, error handling and lifecycle/event conformance tests. Maintain this gate when changing the protocol. | [CLI](../src/shellsteadctl_main.cpp); [extended CLI](../src/cli_extended.cpp); 99 command lifecycle/capability paths and argument validation; official SDK exercises both MCP revisions |
+| R02 | P0 | Build and execute on native Windows 11 with MSVC and the matching Qt SDK. Test continuous ConPTY output during resize/close, Unicode argv/environment, descendant cleanup, AF_UNIX ownership/ACLs, Direct3D, global shortcut focus, the ConPTY SGR mouse round-trip behind `semantic-wheel`, and fractional-DPI mouse coordinates. Repeatable logs and no deadlocks or orphan processes are required. | [Windows PTY](../src/pty_windows.cpp); cross-compilation/linking passed, native runtime not run |
 | R03 | P0 | Build and execute on macOS with a matching Qt SDK. Exercise forkpty, Metal, Carbon shortcut registration/collision, keyboard modifiers, IME and multi-monitor scale changes. Record actual architecture/OS/toolchain and test results. | [POSIX PTY](../src/pty_posix.cpp); [hotkeys](../src/gui/hotkey.cpp); native macOS not run |
 | R04 | P0 | Execute Linux AF_UNIX tests and real-desktop input/render checks on Debian/Ubuntu; retain reproducible source builds as an equally supported delivery path. Verify standalone X11 and Wayland behavior separately. | Native AF_UNIX plus authenticated TCP suites passed; Release hardware KDE Wayland and XWayland (`120 Hz` AMD Radeon `radeonsi`) smoke/cadence passed; standalone non-XWayland X11 session validation remains |
-| R05 | P0 | Close the documented terminal-interaction gaps: IME preedit, mouse tracking/reporting, accessibility text, hyperlinks and necessary VT styles/Unicode behavior. Define terminal-app fixtures and demonstrate usable editors/TUIs on each OS. | [Terminal item](../src/gui/terminal_item.cpp); [renderer](../src/gui/terminal_renderer.cpp); basic committed IME, keyboard and selection exist |
+| R05 | P0 | Close the documented terminal-interaction gaps: IME preedit, pointer click/drag/motion reporting (wheel-driven mouse reports and alternate scroll are implemented), accessibility text, hyperlinks and necessary VT styles/Unicode behavior. Define terminal-app fixtures and demonstrate usable editors/TUIs on each OS. | [Terminal item](../src/gui/terminal_item.cpp); [wheel input](../src/pty_input.cpp); [renderer](../src/gui/terminal_renderer.cpp); basic committed IME, keyboard, selection and semantic wheel routing exist |
 | R06 | P1 | Validate each supported Claude Code/Codex/Pi/OpenCode version with real runs, permissions, cancellation, nested agents and session ownership. Record supported version ranges and ensure unrelated sessions never change status. | [Hooks](hooks.md); fixture and real emitter→CLI→daemon checks passed; actual agents not run |
 | R07 | P1 | Measure idle, heavy-output and many-pane workloads on real GPUs at 60/120 Hz. Record input-to-presentation latency, frame time, CPU/GPU usage, memory and ordinary control latency while jobs wait. Set performance budgets from those measurements. | Single-pane KDE Wayland/XWayland Release meets a `120 Hz` budget (`117.3/119.0 swaps/s`, `8.39/8.38 ms` median interval, `< 15 ms` Enter-to-swap, `~204–206 MiB` RSS, `0` atlas evictions/fallbacks); 16 simultaneously scrolling Dashboard panes sustain `37.0/38.0 swaps/s` (`~1.16 ms` median control RPC, `~474–478 MiB` RSS). Idle power/GPU utilization, 16-pane `60 Hz` batching and extended soaks remain open |
 | R08 | P1 | Validate the implemented Wayland portal against live compositor permission dialogs, and verify focus restoration/collision behavior for Win32/Carbon/standalone X11. Exercise single-owner takeover on those desktops. | [`PortalShortcut`](../src/gui/portal_shortcut.cpp) + [`GlobalHotkey`](../src/gui/hotkey.cpp) (`QLockFile` single-owner arbitration + cross-process takeover tested in [`portal_shortcut_test.cpp`](../tests/portal_shortcut_test.cpp)); live KDE/GNOME compositor permission dialog and native Win32/Carbon/standalone X11 validation remain open |
@@ -77,7 +86,7 @@ The wire model uses {cmd,target?,args?} and response shape {ok,result?,error?}.
 
 - Keep the request shape {cmd,target?,args?} and response shape {ok,result?,error?}.
   Event cursors pair a run UUID with the last scanned sequence.
-- Maintain the generated 94-command catalog, strict argument validation and
+- Maintain the generated 99-command catalog, strict argument validation and
   lifecycle/capability fixtures. Align accepted persisted strings with layout
   validation and add save/restore round-trip coverage.
 - HTML/HUD overlays and single-connection blocking prompts are implemented. Continue native platform and failure-recovery validation.
