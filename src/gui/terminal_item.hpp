@@ -69,6 +69,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent*) override;
     void wheelEvent(QWheelEvent*) override;
     virtual void scrollByRows(int rows);
+    [[nodiscard]] virtual double devicePixelRatio() const;
 private:
     void receive(const QString&, const QVariantMap&);
     void send(const QString&) const;

@@ -5,15 +5,32 @@
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QQuickWindow>
 #include <QWheelEvent>
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QVector>
+#include <algorithm>
 #include <utility>
 
 namespace {
 constexpr std::uint32_t defaultFgColor = 0xE4E9F2U;
 constexpr std::uint32_t defaultBgColor = 0x10151EU;
+
+int ghosttyModsFromQt(Qt::KeyboardModifiers mods) noexcept {
+    int bits = 0;
+    if (mods & Qt::ShiftModifier) bits |= 1;
+#ifdef Q_OS_MACOS
+    // Qt calls Command "Control" and the physical Control key "Meta" on macOS.
+    if (mods & Qt::MetaModifier) bits |= 2;
+    if (mods & Qt::ControlModifier) bits |= 8;
+#else
+    if (mods & Qt::ControlModifier) bits |= 2;
+    if (mods & Qt::MetaModifier) bits |= 8;
+#endif
+    if (mods & Qt::AltModifier) bits |= 4;
+    return bits;
+}
 
 std::pair<std::uint32_t, std::uint32_t> frameDefaults(const QVariantMap& frame) {
     bool okFg = false;
@@ -149,17 +166,8 @@ void TerminalItem::keyReleaseEvent(QKeyEvent* event) {
 }
 void TerminalItem::sendKey(QKeyEvent* event, int action) const {
     if (viewOnly_ || !bridge() || lease_.paneId().isEmpty()) return;
-    auto mods = event->modifiers(); int bits = 0;
-    if (mods & Qt::ShiftModifier) bits |= 1;
-#ifdef Q_OS_MACOS
-    // Qt calls Command "Control" and the physical Control key "Meta" on macOS.
-    if (mods & Qt::MetaModifier) bits |= 2;
-    if (mods & Qt::ControlModifier) bits |= 8;
-#else
-    if (mods & Qt::ControlModifier) bits |= 2;
-    if (mods & Qt::MetaModifier) bits |= 8;
-#endif
-    if (mods & Qt::AltModifier) bits |= 4;
+    const auto mods = event->modifiers();
+    const int bits = ghosttyModsFromQt(mods);
     const int code = event->key(); QString key;
     if ((code >= Qt::Key_A && code <= Qt::Key_Z) || (code >= Qt::Key_0 && code <= Qt::Key_9)) key = QChar(code);
     else if (code >= Qt::Key_F1 && code <= Qt::Key_F25) key = QString("F%1").arg(code - Qt::Key_F1 + 1);
@@ -308,8 +316,42 @@ void TerminalItem::wheelEvent(QWheelEvent* event) {
         rows = -whole;
     }
     if (event->phase() == Qt::ScrollEnd) resetScrollRemainders();
-    if (rows != 0) scrollByRows(rows);
+    if (rows != 0) {
+        Bridge* activeBridge = bridge();
+        if (activeBridge && activeBridge->supportsSemanticWheel() && !lease_.paneId().isEmpty()) {
+            const double dpr = devicePixelRatio();
+            const auto position = event->position();
+            const double x = std::max(0.0, position.x() * dpr);
+            const double y = std::max(0.0, position.y() * dpr);
+            const double cellWidth = std::clamp(cellSize_.width() * dpr, 1.0, 512.0);
+            const double cellHeight = std::clamp(cellSize_.height() * dpr, 1.0, 512.0);
+            const int mods = ghosttyModsFromQt(event->modifiers());
+            if (mods == 0 && (selectionStart_.x() >= 0 || selectionEnd_.x() >= 0)) {
+                // Unmodified app-routed wheel clears local selection (Ghostty parity);
+                // Shift+wheel and legacy scroll keep the user's selection.
+                selectionStart_ = selectionEnd_ = {-1, -1};
+                update();
+            }
+            int remaining = std::clamp(rows, -2048, 2048);
+            while (remaining != 0) {
+                const int chunk = std::clamp(remaining, -256, 256);
+                activeBridge->command(QStringLiteral("shellstead.wheel"),
+                    {{QStringLiteral("rows"), chunk}, {QStringLiteral("x"), x}, {QStringLiteral("y"), y},
+                     {QStringLiteral("cellWidth"), cellWidth}, {QStringLiteral("cellHeight"), cellHeight},
+                     {QStringLiteral("mods"), mods}},
+                    lease_.paneId());
+                remaining -= chunk;
+            }
+        } else {
+            scrollByRows(rows);
+        }
+    }
     event->accept();
+}
+
+double TerminalItem::devicePixelRatio() const {
+    const auto* quickWindow = window();
+    return quickWindow ? quickWindow->devicePixelRatio() : 1.0;
 }
 
 void TerminalItem::scrollByRows(int rows) {
