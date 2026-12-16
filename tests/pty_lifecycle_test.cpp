@@ -455,7 +455,313 @@ void spawn_validation_and_failed_queue_reset() {
             "OSC 11 default background change must invalidate and resend rows");
     frame_session.stop();
 }
+
+// --- semantic wheel routing (Amended Approach A) ---------------------------
+// Drives PtySession::wheel_input against synthetic VT mode state and inspects
+// the bytes the daemon would enqueue. Golden vectors pin direction, formats,
+// modifiers, fractional-DPR bounds, the exited-pane split, and batch writes.
+class WheelMockPty final : public IPtyProcess {
+public:
+    void spawn(const SpawnOptions&, Output out, Exit) override { out_ = std::move(out); }
+    shellstead::PtyWriteResult write(std::string_view bytes) override {
+        std::scoped_lock lock(mutex_);
+        ++write_calls_;
+        written_.append(bytes);
+        changed_.notify_all();
+        return {shellstead::PtyWriteStatus::Ok, bytes.size()};
+    }
+    void resize(std::uint16_t, std::uint16_t) override {}
+    void cancel_io() noexcept override {}
+    void stop() noexcept override {}
+    void push(std::string_view bytes) const { if (out_) out_(bytes); }
+    bool wait_for(std::string_view needle) {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(lock, 2s, [&] {
+            return written_.find(needle) != std::string::npos;
+        });
+    }
+    int write_calls() {
+        std::scoped_lock lock(mutex_);
+        return write_calls_;
+    }
+    std::string bytes() {
+        std::scoped_lock lock(mutex_);
+        return written_;
+    }
+    std::size_t occurrences(std::string_view needle) {
+        std::scoped_lock lock(mutex_);
+        std::size_t hits = 0;
+        for (auto pos = written_.find(needle); pos != std::string::npos;
+             pos = written_.find(needle, pos + needle.size())) {
+            ++hits;
+        }
+        return hits;
+    }
+private:
+    Output out_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::string written_;
+    int write_calls_ = 0;
+};
+
+struct WheelFixture {
+    std::unique_ptr<PtySession> session;
+    WheelMockPty* raw = nullptr;
+};
+
+WheelFixture wheel_fixture() {
+    auto mock = std::make_unique<WheelMockPty>();
+    auto* raw = mock.get();
+    auto session = std::make_unique<PtySession>(std::move(mock));
+    session->spawn({});
+    return {std::move(session), raw};
 }
+
+shellstead::Json wheel_args(int rows) {
+    return {{"rows", rows}, {"x", 0}, {"y", 0}, {"cellWidth", 8}, {"cellHeight", 18}};
+}
+shellstead::Json wheel_args(int rows, double x, double y, double cell_width, double cell_height,
+                            int mods = 0) {
+    return {{"rows", rows}, {"x", x}, {"y", y}, {"cellWidth", cell_width},
+            {"cellHeight", cell_height}, {"mods", mods}};
+}
+
+// Asserts one single write for a writing route and returns the exact bytes.
+std::string wheel_bytes(WheelFixture& f, const shellstead::Json& args, std::string_view route) {
+    const auto result = f.session->wheel_input(args);
+    require(result.ok && result.route == std::string(route), "unexpected wheel route: got " + result.route);
+    require(f.raw->wait_for("\x1b"), "wheel route produced no bytes");
+    require(f.raw->write_calls() == 1, "writing route must enqueue exactly one write");
+    return f.raw->bytes();
+}
+
+// Asserts a route that must not write any PTY input.
+void wheel_no_write(WheelFixture& f, const shellstead::Json& args, std::string_view route,
+                    bool pane_alive = true) {
+    const auto result = pane_alive ? f.session->wheel_input(args)
+                                   : f.session->wheel_input(args, false);
+    require(result.ok && result.route == std::string(route), "unexpected no-write route: got " + result.route);
+    require(f.raw->write_calls() == 0, "no-write route must not enqueue input");
+}
+
+void wheel_routing_vectors() {
+    // Direction-sign golden vectors (wheel-up is negative rows).
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        require(wheel_bytes(f, wheel_args(-1), "mouse") == "\x1b[<64;1;1M", "wheel-up SGR 64");
+    }
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        require(wheel_bytes(f, wheel_args(1), "mouse") == "\x1b[<65;1;1M", "wheel-down SGR 65");
+    }
+    // Tracking modes 1000/1002/1003 all report to the app.
+    for (const char* mode : {"1000", "1002", "1003"}) {
+        auto f = wheel_fixture();
+        f.raw->push(std::string("\x1b[?1049h\x1b[?") + mode + "h\x1b[?1006h");
+        require(wheel_bytes(f, wheel_args(-1), "mouse") == "\x1b[<64;1;1M",
+                std::string("tracking ") + mode + " SGR bytes");
+    }
+    // Mouse tracking on the primary screen still routes to the app.
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1000h\x1b[?1006h");
+        require(wheel_bytes(f, wheel_args(-1), "mouse") == "\x1b[<64;1;1M", "primary tracking SGR");
+    }
+    // Exact format vectors.
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1000h");
+        require(wheel_bytes(f, wheel_args(-1), "mouse") == "\x1b[M`!!", "X10 wheel-up bytes");
+    }
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1000h");
+        require(wheel_bytes(f, wheel_args(1), "mouse") == "\x1b[Ma!!", "X10 wheel-down bytes");
+    }
+    {
+        auto f = wheel_fixture();
+        f.session->resize(120, 30);
+        f.raw->push("\x1b[?1000h\x1b[?1005h");
+        require(wheel_bytes(f, wheel_args(-1, 800, 0, 8, 18), "mouse") == "\x1b[M`\xC2\x85!",
+                "1005 UTF-8 multi-byte coordinates");
+    }
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1000h\x1b[?1015h");
+        require(wheel_bytes(f, wheel_args(-1), "mouse") == "\x1b[96;1;1M", "1015 URXVT bytes");
+    }
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1000h\x1b[?1015h");
+        require(wheel_bytes(f, wheel_args(1), "mouse") == "\x1b[97;1;1M", "1015 wheel-down bytes");
+    }
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1000h\x1b[?1016h");
+        require(wheel_bytes(f, wheel_args(-1, 16, 36, 8, 18), "mouse") == "\x1b[<64;16;36M",
+                "1016 SGR-Pixels device pixels");
+    }
+    // Alt screen 1047/1049 + 1007 default -> arrows; DECCKM changes the sequence.
+    for (const char* alt : {"1047", "1049"}) {
+        auto f = wheel_fixture();
+        f.raw->push(std::string("\x1b[?") + alt + "h");
+        require(wheel_bytes(f, wheel_args(-1), "alt_scroll") == "\x1b[A", "normal cursor up");
+    }
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?1h");
+        require(wheel_bytes(f, wheel_args(-1), "alt_scroll") == "\x1bOA", "DECCKM wheel-up");
+    }
+    // Ctrl/Alt/Super must not alter the plain alt-scroll arrow (Ghostty parity).
+    for (int mods : {2, 4, 8}) {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h");
+        require(wheel_bytes(f, wheel_args(-1, 0, 0, 8, 18, mods), "alt_scroll") == "\x1b[A",
+                "modifier must not alter alt-scroll arrow");
+    }
+    // Kitty keyboard flags keep the daemon key-encoder path but still emit the arrow.
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[>1u");
+        require(wheel_bytes(f, wheel_args(-1), "alt_scroll") == "\x1b[A", "Kitty alt-scroll bytes");
+    }
+    // Shift override -> viewport with no input on primary/alt/mouse tracking.
+    for (const char* modes : {"", "\x1b[?1049h", "\x1b[?1049h\x1b[?1000h\x1b[?1006h"}) {
+        auto f = wheel_fixture();
+        if (*modes) f.raw->push(modes);
+        wheel_no_write(f, wheel_args(-1, 0, 0, 8, 18, 1), "viewport");
+    }
+    // rows 0 -> none; primary screen and 1007-off -> viewport.
+    {
+        auto f = wheel_fixture();
+        wheel_no_write(f, {{"rows", 0}}, "none");
+        wheel_no_write(f, {{"rows", -1}}, "viewport");
+        f.raw->push("\x1b[?1049h\x1b[?1007l");
+        wheel_no_write(f, {{"rows", -1}}, "viewport");
+    }
+    // X10 tracking cannot report wheel buttons: clean fallthrough, not encoding_failed.
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?9h");
+        wheel_no_write(f, wheel_args(-1), "viewport");
+    }
+    {
+        // X10 reports no wheel-button state; the route must fall through cleanly
+        // (viewport or alt_scroll) instead of surfacing encoding_failed.
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?9h");
+        const auto result = f.session->wheel_input(wheel_args(-1));
+        require(result.ok && result.code.empty() && result.route != "mouse",
+                "?9h wheel must fall through, not mouse/encoding_failed");
+        require(result.route == "viewport" || result.route == "alt_scroll",
+                "?9h fallthrough must be viewport or alt_scroll");
+        if (result.route == "viewport") require(f.raw->write_calls() == 0, "?9h viewport must not write");
+        else require(f.raw->write_calls() == 1, "?9h alt_scroll must write once");
+    }
+    // Missing geometry under mouse tracking is a domain error, not a mis-encode.
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        const auto result = f.session->wheel_input({{"rows", -1}});
+        require(!result.ok && result.code == "geometry_required", "geometry_required");
+        require(f.raw->write_calls() == 0, "geometry_required must not write");
+    }
+    // Missing geometry is fine on non-encoding routes.
+    {
+        auto f = wheel_fixture();
+        require(f.session->wheel_input({{"rows", -1}}).route == "viewport", "viewport no geometry");
+        f.raw->push("\x1b[?1049h");
+        require(f.session->wheel_input({{"rows", -1}}).route == "alt_scroll", "alt_scroll no geometry");
+    }
+    // Burst: rows -3 is three reports in exactly one write.
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        const auto result = f.session->wheel_input(wheel_args(-3));
+        require(result.ok && result.route == "mouse" && result.rows == -3, "burst route/rows");
+        require(f.raw->wait_for("\x1b[<64;"), "burst produced no bytes");
+        require(f.raw->write_calls() == 1, "burst must be one write");
+        require(f.raw->occurrences("\x1b[<64;") == 3, "rows -3 must emit three reports");
+    }
+    // Accepted bounds: rows 256 in one write; mods 63 (includes Shift) -> viewport;
+    // mods 62 (all non-Shift bits) still routes to the mouse encoder.
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        const auto result = f.session->wheel_input(wheel_args(256));
+        require(result.ok && result.route == "mouse" && result.rows == 256, "rows 256");
+        require(f.raw->wait_for("\x1b[<65;"), "rows 256 produced no bytes");
+        require(f.raw->write_calls() == 1, "rows 256 must be one write");
+        require(f.raw->occurrences("\x1b[<65;") == 256, "rows 256 must emit 256 reports");
+    }
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        const auto result = f.session->wheel_input(wheel_args(-256));
+        require(result.ok && result.route == "mouse" && result.rows == -256, "rows -256");
+        require(f.raw->wait_for("\x1b[<64;"), "rows -256 produced no bytes");
+        require(f.raw->write_calls() == 1, "rows -256 must be one write");
+        require(f.raw->occurrences("\x1b[<64;") == 256, "rows -256 must emit 256 reports");
+    }
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        wheel_no_write(f, wheel_args(-1, 0, 0, 8, 18, 63), "viewport");
+        const auto result = f.session->wheel_input(wheel_args(-1, 0, 0, 8, 18, 62));
+        require(result.ok && result.route == "mouse", "mods 62 accepted");
+        require(f.raw->wait_for("\x1b[<"), "mods 62 produced no bytes");
+    }
+    // Fractional DPR: cell formats clamp inside the grid; 1016 keeps raw pixels.
+    for (double cell_width : {9.4, 11.25}) {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1000h\x1b[?1006h");
+        const auto result = f.session->wheel_input(wheel_args(-1, 751, 18, cell_width, 18.0));
+        require(result.ok && result.route == "mouse", "fractional SGR route");
+        require(f.raw->wait_for("\x1b[<64;"), "fractional SGR produced no bytes");
+        const auto bytes = f.raw->bytes();
+        const auto marker = bytes.find("64;");
+        require(marker != std::string::npos, "fractional SGR framing");
+        const int column = std::stoi(bytes.substr(marker + 3));
+        require(column >= 1 && column <= 80, "fractional SGR column must stay within 80");
+    }
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1000h\x1b[?1016h");
+        require(wheel_bytes(f, wheel_args(-1, 751, 18, 9.4, 18.0), "mouse") == "\x1b[<64;751;18M",
+                "1016 fractional must keep raw device pixels");
+    }
+    // C-2 exited-pane split: viewport stays available; PTY-write routes do not.
+    {
+        auto f = wheel_fixture();
+        wheel_no_write(f, {{"rows", -1}}, "viewport", false);
+        wheel_no_write(f, {{"rows", 0}}, "none", false);
+        f.raw->push("\x1b[?1049h");
+        const auto alt = f.session->wheel_input({{"rows", -1}}, false);
+        require(!alt.ok && alt.code == "pane_unavailable", "exited alt_scroll pane_unavailable");
+        require(f.raw->write_calls() == 0, "exited alt_scroll must not write");
+    }
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        const auto mouse = f.session->wheel_input(wheel_args(-1), false);
+        require(!mouse.ok && mouse.code == "pane_unavailable", "exited mouse pane_unavailable");
+        require(f.raw->write_calls() == 0, "exited mouse must not write");
+    }
+    // write_input failure (stopped writer) -> pane_unavailable, no bytes.
+    {
+        auto f = wheel_fixture();
+        f.raw->push("\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        f.session->stop();
+        const auto result = f.session->wheel_input(wheel_args(-1));
+        require(!result.ok && result.code == "pane_unavailable", "stopped session pane_unavailable");
+        require(f.raw->write_calls() == 0, "stopped session must not write");
+    }
+}
+}
+
 
 int main(int argc, char** argv) {
     const std::span<char*> args(argv, static_cast<std::size_t>(argc));
@@ -470,6 +776,7 @@ int main(int argc, char** argv) {
 #endif
         cancellation_precedes_join(); lifecycle_serializes_resize_stop(); backpressure_timeout_recovers();
         spawn_validation_and_failed_queue_reset();
+        wheel_routing_vectors();
 #ifndef _WIN32
         const auto executable = std::filesystem::absolute(args[0]).string();
         owned_foreground_cleanup(executable, "foreground");
