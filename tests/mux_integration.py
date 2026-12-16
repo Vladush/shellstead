@@ -93,6 +93,118 @@ class Host:
         self.log.close()
 
 
+def wheel_routing(host):
+    """End-to-end daemon routing for Amended Approach A (POSIX VT fixtures)."""
+    if os.name == 'nt':
+        return  # Windows ConPTY SGR passthrough is a documented manual gate.
+    def child(code, name):
+        sid = host.command('session', 'new', '--command',
+                           shlex.join([sys.executable, '-u', '-c', code]), '--name', name)['result']['id']
+        eventually(lambda: 'READY' in host.text(sid))
+        pane = next(s for s in host.sessions() if s['id'] == sid)['surfaces'][0]['paneID']
+        return sid, pane
+    def hex_for(sid):
+        return eventually(lambda: (lambda m: m.group(1) if m else None)(
+            re.search(r'WHEEL=([0-9a-f]+)', host.text(sid))))
+    mouse_code = ("import os,tty;tty.setraw(0);"
+                  "os.write(1,b'\\x1b[?1049h\\x1b[?1000h\\x1b[?1006hREADY');"
+                  "d=os.read(0,64);os.write(1,b'\\r\\nWHEEL='+d.hex().encode()+b'\\r\\n');os.read(0,1)")
+    # SGR mouse tracking: wheel-up is button 64 (negative rows).
+    msid, mpane = child(mouse_code, 'wheel-mouse')
+    routed = host.rpc('shellstead.wheel', {'rows': -1, 'x': 0, 'y': 0, 'cellWidth': 8, 'cellHeight': 18}, mpane)
+    assert routed['route'] == 'mouse' and routed['rows'] == -1, routed
+    assert hex_for(msid).startswith('1b5b3c3634'), hex_for(msid)  # ESC [ < 6 4
+    host.command('session', 'close', '--target', msid)
+    # Alternate screen + 1007 (default on): up is ESC [ A; DECCKM gives ESC O A.
+    normal_code = ("import os,tty;tty.setraw(0);os.write(1,b'\\x1b[?1049hREADY');"
+                   "d=os.read(0,8);os.write(1,b'\\r\\nWHEEL='+d.hex().encode()+b'\\r\\n');os.read(0,1)")
+    nsid, npane = child(normal_code, 'wheel-alt')
+    routed = host.rpc('shellstead.wheel', {'rows': -1}, npane)
+    assert routed['route'] == 'alt_scroll', routed
+    assert '1b5b41' in hex_for(nsid), hex_for(nsid)  # ESC [ A
+    host.command('session', 'close', '--target', nsid)
+    app_code = ("import os,tty;tty.setraw(0);os.write(1,b'\\x1b[?1049h\\x1b[?1hREADY');"
+                "d=os.read(0,8);os.write(1,b'\\r\\nWHEEL='+d.hex().encode()+b'\\r\\n');os.read(0,1)")
+    asid, apane = child(app_code, 'wheel-decckm')
+    routed = host.rpc('shellstead.wheel', {'rows': -1}, apane)
+    assert routed['route'] == 'alt_scroll', routed
+    assert '1b4f41' in hex_for(asid), hex_for(asid)  # ESC O A
+    host.command('session', 'close', '--target', asid)
+    # Shift+wheel forces viewport even while mouse tracking is active: no app bytes.
+    ssid, spane = child(mouse_code, 'wheel-shift')
+    routed = host.rpc('shellstead.wheel', {'rows': -1, 'mods': 1, 'x': 0, 'y': 0,
+                                           'cellWidth': 8, 'cellHeight': 18}, spane)
+    assert routed['route'] == 'viewport', routed
+    time.sleep(.15)
+    assert 'WHEEL=' not in host.text(ssid), 'Shift override must not deliver mouse input'
+    host.command('session', 'close', '--target', ssid)
+    # Missing geometry under mouse tracking is a domain error.
+    gsid, gpane = child(mouse_code, 'wheel-geometry')
+    missing = host.rpc('shellstead.wheel', {'rows': -1}, gpane, ok=False)
+    assert missing.get('code') == 'geometry_required', missing
+    host.command('session', 'close', '--target', gsid)
+    # Modifiers on alt-scroll must not change the plain arrow bytes.
+    modsid, modpane = child(normal_code, 'wheel-alt-mods')
+    routed = host.rpc('shellstead.wheel', {'rows': -1, 'mods': 2}, modpane)
+    assert routed['route'] == 'alt_scroll', routed
+    assert '1b5b41' in hex_for(modsid), hex_for(modsid)  # Ctrl+wheel must stay ESC [ A
+    host.command('session', 'close', '--target', modsid)
+    # Concurrent close/resize safety: record real routes; do not swallow errors.
+    csid, cpane = child(mouse_code, 'wheel-race')
+    pre = host.rpc('shellstead.wheel', {'rows': -1, 'x': 0, 'y': 0, 'cellWidth': 8, 'cellHeight': 18}, cpane)
+    assert pre['route'] == 'mouse', pre
+    results, unexpected = [], []
+    def wheel_raw(args):
+        with host.connect('shellstead.wheel', args, cpane) as connection:
+            return json.loads(connection.makefile('rb').readline())
+    def hammer():
+        for index in range(24):
+            try:
+                results.append(wheel_raw({'rows': -1 if index % 2 == 0 else 1,
+                                          'x': 0, 'y': 0, 'cellWidth': 8, 'cellHeight': 18}))
+            except Exception as error:
+                unexpected.append(repr(error))
+    worker = threading.Thread(target=hammer)
+    worker.start()
+    host.rpc('shellstead.resize', {'cols': 100, 'rows': 30}, cpane)
+    host.command('session', 'close', '--target', csid)
+    worker.join(timeout=5)
+    assert not worker.is_alive(), 'wheel burst did not finish during pane close'
+    assert not unexpected, unexpected
+    successes = [reply for reply in results if reply.get('ok')]
+    failures = [reply for reply in results if not reply.get('ok')]
+    assert successes, results
+    assert all(reply.get('code') == 'pane_unavailable' for reply in failures), failures
+    after = wheel_raw({'rows': -1, 'x': 0, 'y': 0, 'cellWidth': 8, 'cellHeight': 18})
+    assert after.get('ok') is False and after.get('code') == 'pane_unavailable', after
+    assert host.rpc('tree'), 'daemon must stay responsive after concurrent wheel/close'
+    # Missing panes carry the stable pane_unavailable code.
+    absent = host.rpc('shellstead.wheel', {'rows': -1}, 'no-such-pane', ok=False)
+    assert absent.get('code') == 'pane_unavailable', absent
+    # Exited pane: viewport scroll stays available (scrollback review).
+    esid = host.command('session', 'new', '--command', 'exit 0', '--name', 'wheel-exited',
+                        '--no-select')['result']['id']
+    def surface_exited(session_id):
+        node = next((s for s in host.sessions() if s['id'] == session_id), None)
+        return bool(node and node['surfaces'] and node['surfaces'][0]['exited'])
+    eventually(lambda: surface_exited(esid))
+    epane = next(s for s in host.sessions() if s['id'] == esid)['surfaces'][0]['paneID']
+    exited_view = host.rpc('shellstead.wheel', {'rows': -1}, epane)
+    assert exited_view['route'] == 'viewport' and exited_view['rows'] == -1, exited_view
+    host.command('session', 'close', '--target', esid)
+    # Exited pane with retained mouse tracking: PTY-write routes are pane_unavailable.
+    track_exit = ("import os,tty,time;tty.setraw(0);"
+                  "os.write(1,b'\\x1b[?1049h\\x1b[?1000h\\x1b[?1006hREADY');time.sleep(0.2)")
+    tsid, tpane = child(track_exit, 'wheel-exited-tracking')
+    eventually(lambda: surface_exited(tsid))
+    exited_mouse = host.rpc('shellstead.wheel', {'rows': -1, 'x': 0, 'y': 0,
+                                                 'cellWidth': 8, 'cellHeight': 18}, tpane, ok=False)
+    assert exited_mouse.get('code') == 'pane_unavailable', exited_mouse
+    host.command('session', 'close', '--target', tsid)
+    print('PASS: shellstead.wheel daemon routing (SGR, alt+1007/DECCKM, modifiers, Shift, '
+          'geometry, exited/missing pane, race)')
+
+
 def run(opts):
     with tempfile.TemporaryDirectory(prefix='shellstead-mux-', ignore_cleanup_errors=True) as d:
         host = Host(opts.daemon, opts.cli, d, opts.tcp_only)
@@ -222,6 +334,7 @@ def run(opts):
                 host.command('session','close','--target',plain_sid)
             else:
                 client=host.rpc('shellstead.attach')['client']
+            wheel_routing(host)
             host.command('session','select','--target',sid)
             events=host.command('events','read','--run',anchor['run'],'--after',str(anchor['next']))['result']['events']
             again=host.command('events','read','--run',anchor['run'],'--after',str(anchor['next']))['result']['events']
