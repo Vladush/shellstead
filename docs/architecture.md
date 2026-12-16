@@ -59,8 +59,15 @@ do not establish a general performance guarantee or a 16-pane 60 Hz result.
 
 Keyboard events are encoded inside the daemon using Ghostty's current application
 cursor/keypad/Kitty state. Clipboard paste uses Ghostty's bracketed-paste encoder.
+Wheel gestures route the same way: `shellstead.wheel` reads tracking, screen,
+alt-scroll and SGR-pixels state under the VT mutex at apply time, then encodes mouse
+reports or DECCKM-correct alternate-scroll arrows with the pinned Ghostty encoders,
+or scrolls the viewport. State-read and mouse-encode failures degrade to viewport
+scroll, and the byte-identical legacy `shellstead.scroll` path remains the fallback
+when the `semantic-wheel` capability is absent. An unmodified app-routed wheel
+clears the local selection.
 Qt provides font fallback, DPI metrics and committed IME text. The current surface
-has basic selection/copy and wheel scrolling; full IME preedit decoration, mouse
+has basic selection/copy; IME preedit decoration, pointer click/drag/motion
 reporting, hyperlinks, accessibility text exposure, color emoji, and all VT text
 style variants remain incomplete. Kitty graphics is disabled. These are explicit
 release gaps, not substitutes for the implemented QRhi terminal surface.
@@ -96,7 +103,7 @@ mismatch in **About Shellstead**), and advertises `webengine: true` in `shellste
 which enables the `html-overlay` capability (`html` and `url` overlays) in `shellstead-muxd`
 without linking Chromium or Qt WebEngine into the base `shellstead` binary.
 Internal commands include attach/detach, snapshot, raw input, key, paste, resize,
-scroll, answer, wait/cancel, overlay result and shutdown. Snapshot requests contain up to
+scroll, wheel, answer, wait/cancel, overlay result and shutdown. Snapshot requests contain up to
 32 `{id,since}` entries and return changed frames plus model/dialog metadata when
 required by the negotiated metadata cursor.
 

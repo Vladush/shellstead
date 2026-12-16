@@ -305,6 +305,7 @@ classDiagram
 - The Ghostty handles below are external C API types, not C++ classes introduced by this project.
 - Both backends use independent output readers and exit observers. POSIX retains a waitable direct child to pin session identity until teardown; Windows pipes use overlapped I/O.
 - The exit callback captures only shared ExitState, preventing the last Pane owner from destroying its own reader/waiter thread.
+- wheel_input routes wheel gestures through the Ghostty mouse/key encoders using live terminal modes (mouse tracking, active screen, 1007/1016); exited panes keep viewport scrolling but reject app-routed wheel with pane_unavailable.
 
 **Source:** [include/shellstead/pty_session.hpp](../../include/shellstead/pty_session.hpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/pty_frame.cpp](../../src/pty_frame.cpp), [src/pty_input.cpp](../../src/pty_input.cpp), [src/pty_posix.cpp](../../src/pty_posix.cpp), [src/pty_windows.cpp](../../src/pty_windows.cpp)
 

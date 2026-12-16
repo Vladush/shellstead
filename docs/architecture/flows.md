@@ -89,6 +89,7 @@ sequenceDiagram
 
 - Each Bridge command and each snapshot are separate request/response connections. Queue admission is the control acknowledgment; it does not mean the child has consumed input.
 - CLI session.type replaces LF with Return. GUI paste instead uses Ghostty's bracketed-paste encoder. Dashboard views send neither input nor resize commands.
+- Mouse-wheel gestures ride the same pipeline: TerminalItem::wheelEvent sends shellstead.wheel when the daemon advertises semantic-wheel (falling back to shellstead.scroll otherwise), and the Bridge coalesces same-signature wheel commands before dispatch. PtySession::wheel_input consults live Ghostty modes — mouse tracking, active screen, alternate scroll (1007), SGR-pixels (1016) — to encode mouse reports or arrow keys (rejecting app-routed wheel on exited panes with pane_unavailable), and scrolls the viewport when no app route applies (Shift override, primary viewport including exited panes, or a mouse mode/format that declines wheel reporting such as X10).
 
 **Source:** [src/gui/terminal_item.cpp](../../src/gui/terminal_item.cpp), [src/gui/bridge.cpp](../../src/gui/bridge.cpp), [src/pty_input.cpp](../../src/pty_input.cpp), [src/pty_session.cpp](../../src/pty_session.cpp), [src/mux.cpp](../../src/mux.cpp), [src/pane_operations.cpp](../../src/pane_operations.cpp)
 

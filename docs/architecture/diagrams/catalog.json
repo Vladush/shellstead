@@ -168,7 +168,8 @@
       "notes": [
         "The Ghostty handles below are external C API types, not C++ classes introduced by this project.",
         "Both backends use independent output readers and exit observers. POSIX retains a waitable direct child to pin session identity until teardown; Windows pipes use overlapped I/O.",
-        "The exit callback captures only shared ExitState, preventing the last Pane owner from destroying its own reader/waiter thread."
+        "The exit callback captures only shared ExitState, preventing the last Pane owner from destroying its own reader/waiter thread.",
+        "wheel_input routes wheel gestures through the Ghostty mouse/key encoders using live terminal modes (mouse tracking, active screen, 1007/1016); exited panes keep viewport scrolling but reject app-routed wheel with pane_unavailable."
       ],
       "sources": [
         "include/shellstead/pty_session.hpp",
@@ -281,7 +282,8 @@
       "summary": "Keyboard and paste encoding happens next to Ghostty VT state in the daemon, so application-mode decisions use the current terminal modes.",
       "notes": [
         "Each Bridge command and each snapshot are separate request/response connections. Queue admission is the control acknowledgment; it does not mean the child has consumed input.",
-        "CLI session.type replaces LF with Return. GUI paste instead uses Ghostty's bracketed-paste encoder. Dashboard views send neither input nor resize commands."
+        "CLI session.type replaces LF with Return. GUI paste instead uses Ghostty's bracketed-paste encoder. Dashboard views send neither input nor resize commands.",
+        "Mouse-wheel gestures ride the same pipeline: TerminalItem::wheelEvent sends shellstead.wheel when the daemon advertises semantic-wheel (falling back to shellstead.scroll otherwise), and the Bridge coalesces same-signature wheel commands before dispatch. PtySession::wheel_input consults live Ghostty modes — mouse tracking, active screen, alternate scroll (1007), SGR-pixels (1016) — to encode mouse reports or arrow keys (rejecting app-routed wheel on exited panes with pane_unavailable), and scrolls the viewport when no app route applies (Shift override, primary viewport including exited panes, or a mouse mode/format that declines wheel reporting such as X10)."
       ],
       "sources": [
         "src/gui/terminal_item.cpp",
