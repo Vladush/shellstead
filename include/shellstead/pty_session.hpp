@@ -31,6 +31,13 @@ struct PtyWriteResult {
     PtyWriteStatus status = PtyWriteStatus::Closed;
     std::size_t written = 0;
 };
+struct WheelResult {
+    std::string route;
+    int rows = 0;
+    bool ok = true;
+    std::string error;
+    std::string code;
+};
 class IPtyProcess {
 public:
     using Output = std::function<void(std::string_view)>;
@@ -85,6 +92,7 @@ public:
     [[nodiscard]] bool write_input(std::string_view);
     [[nodiscard]] bool key_input(const Json&);
     [[nodiscard]] bool paste_input(std::string_view);
+    [[nodiscard]] WheelResult wheel_input(const Json& args, bool pane_alive = true);
     [[nodiscard]] std::string dump_text(bool all = false) const;
     [[nodiscard]] std::uint64_t revision() const noexcept;
     [[nodiscard]] Json frame(std::uint64_t since = 0, FrameFormat format = FrameFormat::Cells);
