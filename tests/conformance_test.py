@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import statistics
 import sys
@@ -270,6 +271,39 @@ def run(opts):
             call('shellstead.paste',{'text':'hello'},p)
             call('shellstead.key',{'key':'Enter','mods':0,'consumed':0,'action':1},p)
             call('shellstead.scroll',{'rows':-1},p)
+            # Amended Approach A: semantic wheel schema, capability and routing.
+            assert 'semantic-wheel' in call('version')['capabilities'], 'semantic-wheel capability missing'
+            assert call('shellstead.scroll',{'rows':-1},p) == {}, 'legacy scroll result must stay empty'
+            none_route = call('shellstead.wheel',{'rows':0},p)
+            assert none_route['route']=='none' and none_route['rows']==0, none_route
+            viewport = call('shellstead.wheel',{'rows':-1},p)
+            assert viewport['route']=='viewport' and viewport['rows']==-1, viewport
+            geometry = {'rows':-1,'x':12.0,'y':20.0,'cellWidth':8.0,'cellHeight':18.0}
+            assert call('shellstead.wheel',geometry,p)['route']=='viewport'
+            # Accepted bounds: schema maximum rows both signs and the full modifier mask.
+            assert call('shellstead.wheel',{'rows':256},p)['route']=='viewport'
+            assert call('shellstead.wheel',{'rows':-256},p)['route']=='viewport'
+            assert call('shellstead.wheel',{'rows':-1,'mods':63},p)['route']=='viewport'
+            # Partial geometry violates the all-or-none schema, out-of-range rows/mods fail.
+            assert host.rpc('shellstead.wheel',{'rows':-1,'x':1},p,ok=False)['code']==-32602
+            assert host.rpc('shellstead.wheel',{'rows':-1,'x':1,'y':1,'cellWidth':8},p,ok=False)['code']==-32602
+            assert host.rpc('shellstead.wheel',{'rows':257},p,ok=False)['code']==-32602
+            assert host.rpc('shellstead.wheel',{'rows':-1,'mods':64},p,ok=False)['code']==-32602
+            # Missing panes carry the stable pane_unavailable code, not a bare string.
+            assert host.rpc('shellstead.wheel',{'rows':-1},'no-such-pane',ok=False)['code']=='pane_unavailable'
+            if os.name!='nt':
+                # Mouse tracking without geometry is a domain error, not a mis-encode.
+                wheel_code=("import os,tty;tty.setraw(0);"
+                            "os.write(1,b'\\x1b[?1049h\\x1b[?1000h\\x1b[?1006hREADY');os.read(0,1)")
+                wheel_sid=call('session.new',{'command':shlex.join([sys.executable,'-u','-c',wheel_code]),
+                                              'name':'wheel-modes'})['id']
+                eventually(lambda:'READY' in host.text(wheel_sid))
+                wheel_pane=next(s for s in host.sessions() if s['id']==wheel_sid)['surfaces'][0]['paneID']
+                no_geom=host.rpc('shellstead.wheel',{'rows':-1},wheel_pane,ok=False)
+                assert no_geom.get('code')=='geometry_required', no_geom
+                mouse=call('shellstead.wheel',{'rows':-1,'x':0,'y':0,'cellWidth':8,'cellHeight':18},wheel_pane)
+                assert mouse['route']=='mouse' and mouse['rows']==-1, mouse
+                call('session.close',{},wheel_sid)
             call('session.status',{'pane':'right','status':'blocked'},sid)
             call('session.split.close',{},sid)
             assert next(item for item in host.rpc('session.list')['sessions'] if item['id']==sid)['status']=='idle'
