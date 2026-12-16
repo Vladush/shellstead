@@ -6,7 +6,21 @@ Create a build watcher as a companion of the current explicit session:
 shellsteadctl session companion new --target "$SHELLSTEAD_SESSION_ID" --name watcher --command 'make watch' --no-select
 ```
 
-Use `tree` to obtain the companion's primary pane token. For fast synchronous 1:1 Q&A with an agent that has lifecycle hooks, prefer `send_and_read` with `status: "completed"` and `paneID`. For queued async coordination, deliver a message with `msg.send`, targeting the recipient session and passing `paneID` and `text` (include `fromSession` and `fromPane` when the recipient needs to reply); read and acknowledge in one call with `msg.read` (`"ack": true`), or read with `msg.read` and pass handled IDs to `msg.ack`.
+Use `tree` to obtain the companion's primary pane token. For fast synchronous 1:1 Q&A with an agent that has lifecycle hooks, prefer `send_and_read` with `status: "completed"` and `paneID`.
+
+For queued async coordination, deliver a message with `msg.send`, targeting the recipient session and passing `paneID` and `text` (include `fromSession` and `fromPane` when the recipient needs to reply). Block for the next message with `msg.wait` (`timeoutMs`, `limit`, `ack`, `replyTo`) instead of polling `msg.read`; it returns the moment a matching message arrives, and `replyTo` correlates a reply with its request. Announce to many peers in one call with `msg.broadcast` rather than an N-iteration `msg.send` loop.
+
+Read-then-ack: call `msg.read` without `ack` and capture the text, then acknowledge handled IDs with `msg.ack` (or re-read with `"ack": true`). Consuming in the same call as reading is faster but loses the text if the process dies in between. To see which panes owe you attention, read the per-pane `unreadMessages` field from one `tree` poll.
+
+Unsandboxed shells can skip raw `rpc` invocations: `shellsteadctl msg send|read|broadcast` fills the target and endpoint from the environment (`SHELLSTEAD_SESSION_ID`, `SHELLSTEAD_SOCKET`, `SHELLSTEAD_TOKEN_FILE`).
+
+```sh
+shellsteadctl msg send --text 'ready for review'
+shellsteadctl msg read
+shellsteadctl msg broadcast --text 'checkpoint in 5 minutes'
+```
+
+Type into a peer PTY only deliberately: pass `bracketed: true` for multi-line text so it lands as one paste, and `guardActive: true` so `session.type` fails with `pane_busy` instead of interrupting a pane whose status is `active`.
 
 To wait for an agent with lifecycle hooks, call `session.wait` with its session ID, optional `pane` or `paneID`, desired `status`, and `timeoutMs` (or use MCP `send_and_read` with `status: "completed"` and `paneID`). A disconnect removes only the waiter. Keep the parent and its companions together when moving them to another workspace.
 

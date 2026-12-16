@@ -26,6 +26,12 @@ namespace shellstead {
 namespace {
 using Clock = std::chrono::steady_clock;
 
+// Pane inboxes are bounded per pane and by a shared safety ceiling so one
+// undrained recipient cannot starve the rest of the daemon.
+constexpr std::size_t inbox_pane_capacity = 256;
+constexpr std::size_t inbox_global_capacity = 2048;
+constexpr std::size_t message_waiter_limit = 64;
+
 enum class PaneStatus : std::uint8_t { idle, completed, active, blocked };
 enum class SplitAxis : std::uint8_t { vertical, horizontal };
 enum class CreationRole : std::uint8_t { none, session, quick, split, scratch, overlay, image, config };
@@ -297,7 +303,8 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
     };
 
     struct MessageWaiter {
-        std::string id = uuid(), session, pane_id, reply_to;
+        std::string id = uuid(), session, pane_id, reply_to, from_session;
+        std::uint64_t seq = 0;
         std::size_t limit = 100;
         bool ack = false;
         Clock::time_point deadline = Clock::time_point::max();
@@ -315,6 +322,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
     std::map<std::string, std::shared_ptr<Waiter>, std::less<>> waiters;
     std::map<std::string, std::shared_ptr<MessageWaiter>, std::less<>> msg_waiters;
     std::map<std::string, std::deque<Json>, std::less<>> inboxes;
+    std::uint64_t message_waiter_seq = 0;
     std::deque<Json> notifications;
     std::deque<Json> recent;
     bool tree_dirty = false;
@@ -613,30 +621,55 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         }
     }
 
+    static std::int64_t message_timestamp_ms() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    static bool message_field_equals(const Json& message, const char* key, std::string_view value) {
+        const auto it = message.find(key);
+        return it != message.end() && it->is_string() && it->get_ref<const std::string&>() == value;
+    }
+
+    static Json make_message(const std::string& session_id, const std::string& pane_id, const std::string& text,
+                             const std::string& from_session, const std::string& from_pane,
+                             const std::string& reply_to) {
+        Json message = {{"id", uuid()}, {"session", session_id}, {"paneID", pane_id}, {"text", text},
+            {"fromSession", from_session}, {"fromPane", from_pane}, {"ts", message_timestamp_ms()}};
+        if (!reply_to.empty()) message["replyTo"] = reply_to;
+        return message;
+    }
+
+    [[nodiscard]] std::size_t unread_messages(const std::string& pane_id) const {
+        const auto it = inboxes.find(pane_id);
+        return it == inboxes.end() ? 0UZ : it->second.size();
+    }
+
+    [[nodiscard]] std::size_t total_inbox_messages() const {
+        return std::ranges::fold_left(
+            inboxes | std::views::values | std::views::transform([](const auto& q) { return q.size(); }),
+            0UZ, std::plus<>{});
+    }
+
     static std::pair<Json, std::size_t> take_inbox_messages(
-        std::deque<Json>& inbox, std::size_t limit, bool ack, std::string_view reply_to) {
+        std::deque<Json>& inbox, std::size_t limit, bool ack, std::string_view reply_to,
+        std::string_view from_session) {
         Json messages = Json::array();
-        if (reply_to.empty()) {
-            for (const auto& message : inbox) {
-                messages.push_back(message);
-                if (messages.size() >= limit) break;
-            }
-            const std::size_t count = messages.size();
-            if (ack && count > 0) {
-                inbox.erase(inbox.begin(), inbox.begin() + static_cast<std::ptrdiff_t>(count));
-            }
-            return {std::move(messages), ack ? count : 0UZ};
-        }
         std::size_t matched = 0;
         for (auto it = inbox.begin(); it != inbox.end() && matched < limit;) {
-            const auto rt = it->find("replyTo");
-            if (rt != it->end() && rt->is_string() && rt->get_ref<const std::string&>() == reply_to) {
-                messages.push_back(*it);
-                ++matched;
-                if (ack) {
-                    it = inbox.erase(it);
-                    continue;
-                }
+            if (!reply_to.empty() && !message_field_equals(*it, "replyTo", reply_to)) {
+                ++it;
+                continue;
+            }
+            if (!from_session.empty() && !message_field_equals(*it, "fromSession", from_session)) {
+                ++it;
+                continue;
+            }
+            messages.push_back(*it);
+            ++matched;
+            if (ack) {
+                it = inbox.erase(it);
+                continue;
             }
             ++it;
         }
@@ -655,27 +688,43 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
     }
 
     void check_msg_waiters() {
-        std::erase_if(msg_waiters, [&](const auto& entry) {
-            const auto& waiter = entry.second;
+        // Serve waiters in arrival order rather than UUID order. A single
+        // shared sequence makes FIFO explicit across panes and dispatch paths.
+        std::vector<std::shared_ptr<MessageWaiter>> ordered;
+        ordered.reserve(msg_waiters.size());
+        for (const auto& entry : msg_waiters) ordered.push_back(entry.second);
+        std::ranges::sort(ordered, {}, &MessageWaiter::seq);
+        for (const auto& waiter : ordered) {
             if (!pane_exists(waiter->session, waiter->pane_id)) {
-                waiter->promise.set_value(failure("pane closed"));
-                return true;
+                waiter->promise.set_value(failure("pane closed", "pane_closed"));
+                msg_waiters.erase(waiter->id);
+                continue;
             }
-            if (const auto inbox_it = inboxes.find(waiter->pane_id); inbox_it != inboxes.end()) {
-                auto [msgs, acked] = take_inbox_messages(inbox_it->second, waiter->limit, waiter->ack, waiter->reply_to);
+            auto inbox_it = inboxes.find(waiter->pane_id);
+            if (inbox_it != inboxes.end()) {
+                auto [msgs, acked] = take_inbox_messages(inbox_it->second, waiter->limit, waiter->ack,
+                                                         waiter->reply_to, waiter->from_session);
                 if (!msgs.empty()) {
+                    const auto remaining = inbox_it->second.size();
+                    if (acked > 0) {
+                        if (inbox_it->second.empty()) inboxes.erase(inbox_it);
+                        changed();
+                    }
                     waiter->promise.set_value(success({{"messages", std::move(msgs)},
-                        {"paneID", waiter->pane_id}, {"acknowledged", acked}, {"timedOut", false}}));
-                    return true;
+                        {"paneID", waiter->pane_id}, {"acknowledged", acked}, {"timedOut", false},
+                        {"remaining", remaining}}));
+                    msg_waiters.erase(waiter->id);
+                    continue;
                 }
             }
             if (Clock::now() >= waiter->deadline) {
+                const auto remaining = inbox_it != inboxes.end() ? inbox_it->second.size() : 0UZ;
                 waiter->promise.set_value(success({{"messages", Json::array()},
-                    {"paneID", waiter->pane_id}, {"acknowledged", 0}, {"timedOut", true}}));
-                return true;
+                    {"paneID", waiter->pane_id}, {"acknowledged", 0}, {"timedOut", true},
+                    {"remaining", remaining}}));
+                msg_waiters.erase(waiter->id);
             }
-            return false;
-        });
+        }
     }
 
     void check_waiters() {
@@ -708,10 +757,10 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 : (found ? std::optional<PaneStatus>(found->status) : std::nullopt);
             if (closed || current == waiter->status || Clock::now() >= waiter->deadline) {
                 waiter->promise.set_value(closed
-                    ? failure(!found ? "session closed" : "pane closed")
+                    ? failure(!found ? "session closed" : "pane closed", "pane_closed")
                     : (current == waiter->status
                         ? success({{"id", found->id}, {"status", status_name(*current)}})
-                        : failure("session wait timed out")));
+                        : failure("session wait timed out", "timeout")));
                 return true;
             }
             return false;
@@ -1139,13 +1188,16 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
 
     Json session_json(const std::shared_ptr<Session>& s, const Window& w) const {
         Json surfaces = Json::array();
+        std::size_t unread_total = 0;
         for (const auto& p : {s->primary, s->split, s->scratch}) {
             if (!p) continue;
             const bool visible = p == s->scratch ? s->scratch_visible : !s->scratch_visible && (p == s->primary || s->split_visible);
+            const auto unread = unread_messages(p->id);
+            unread_total += unread;
             surfaces.push_back({{"id", s->id + ":" + p->role}, {"paneID", p->id},
                 {"kind", p->role == "left" ? "primary" : p->role},
                 {"role", p->role}, {"position", pane_position(s->axis, p->role)},
-                {"status", status_name(p->status)}, {"statusColor", p->color},
+                {"status", status_name(p->status)}, {"statusColor", p->color}, {"unreadMessages", unread},
                 {"active", visible && (p == s->scratch || (p == s->split) == s->split_focused)}, {"visible", visible},
                 // Publish exit metadata with tick's model revision, never directly
                 // from the process callback between two equal-revision snapshots.
@@ -1163,6 +1215,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         Json node = {{"id", s->id}, {"name", s->name}, {"cwd", s->cwd}, {"active", s->id == w.selected},
             {"status", status_name(s->status)}, {"statusColor", s->color}, {"flagged", s->flagged},
             {"tint", s->tint}, {"context", s->context}, {"info", s->info}, {"hud", {{"open", s->hud_open}, {"text", s->hud}}},
+            {"unreadMessages", unread_total},
             {"split", s->split_visible}, {"splitAxis", axis_name(s->axis)}, {"splitRatio", s->ratio},
             {"splitFocused", s->split_focused}, {"scratch", s->scratch_visible},
             {"overlay", !overlays.empty()}, {"overlays", std::move(overlays)}, {"surfaces", std::move(surfaces)}};
@@ -1192,18 +1245,22 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         return {{"workspaces", std::move(spaces)}};
     }
 
-    static Json compact_session_json(const std::shared_ptr<Session>& s, const Window& w) {
+    Json compact_session_json(const std::shared_ptr<Session>& s, const Window& w) const {
         Json panes = Json::array();
+        std::size_t unread_total = 0;
         for (const auto& p : {s->primary, s->split, s->scratch}) {
-            if (p) panes.push_back({{"id", p->id}, {"role", p->role}});
+            if (!p) continue;
+            const auto unread = unread_messages(p->id);
+            unread_total += unread;
+            panes.push_back({{"id", p->id}, {"role", p->role}, {"unreadMessages", unread}});
         }
         Json node = {{"id", s->id}, {"name", s->name}, {"status", status_name(s->status)},
-            {"active", s->id == w.selected}, {"panes", std::move(panes)}};
+            {"active", s->id == w.selected}, {"unreadMessages", unread_total}, {"panes", std::move(panes)}};
         if (!s->parent.empty()) node["parentID"] = s->parent;
         return node;
     }
 
-    static Json compact_tree(const Window& w) {
+    Json compact_tree(const Window& w) const {
         Json spaces = Json::array();
         for (const auto& ws : w.workspaces) {
             Json sessions = Json::array();
@@ -1760,6 +1817,17 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             auto creation_status = creation_queue.status();
             creation_status["pendingRequests"] = pending_requests.size();
             auto capabilities = command_registry().at("capabilities");
+            auto advertise = [&](std::string_view capability) {
+                if (std::ranges::none_of(capabilities, [&](const Json& item) {
+                    return item.is_string() && item.get_ref<const std::string&>() == capability;
+                })) {
+                    capabilities.push_back(std::string(capability));
+                }
+            };
+            // Additive wire features: clients probe these before using atomic
+            // guardActive/bracketed session.type and msg.broadcast.
+            advertise("msg-broadcast");
+            advertise("session-type-guards");
             if (webengine_available()) capabilities.push_back("html-overlay");
 #ifdef SHELLSTEAD_GUI_CONTROL
             capabilities.push_back("window-resize");
@@ -2649,32 +2717,148 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             return success({{"id", s->id}, {"workspace", to.id}, {"window", destination.id}});
         }
         if (cmd.starts_with("msg.")) {
-            Json recipient = args;
-            if (!recipient.contains("pane") && !recipient.contains("paneID")) recipient["pane"] = "left";
-            auto p = pane(s, recipient, target);
-            auto& inbox = inboxes[p->id];
-            if (cmd == "msg.send") {
-                const auto count = std::ranges::fold_left(
-                    inboxes | std::views::values | std::views::transform([](const auto& q) { return q.size(); }),
-                    0UZ, std::plus<>{});
-                if (count >= 1024) return failure("message capacity reached; acknowledge messages before sending more");
+            if (cmd == "msg.broadcast") {
+                // Resolve the recipient set relative to the target session (or
+                // active session) before writing one bounded message per pane.
+                std::vector<std::shared_ptr<Session>> candidates;
+                Json skipped = Json::array();
+                if (args.contains("targets")) {
+                    for (const auto& item : args.at("targets")) {
+                        const auto& reference = item.get_ref<const std::string&>();
+                        std::shared_ptr<Session> match;
+                        std::size_t matches = 0;
+                        for (const auto& candidate : all_sessions(windows)) {
+                            if (candidate->id == reference ||
+                                (!reference.empty() && candidate->id.starts_with(reference))) {
+                                match = candidate;
+                                ++matches;
+                            }
+                        }
+                        if (matches == 0) {
+                            skipped.push_back({{"session", reference}, {"reason", "session_not_found"}});
+                        } else if (matches > 1) {
+                            skipped.push_back({{"session", reference}, {"reason", "ambiguous_session"}});
+                        } else {
+                            candidates.push_back(std::move(match));
+                        }
+                    }
+                } else {
+                    const auto scope = args.value("scope", std::string("workspace"));
+                    if (scope == "companions") {
+                        const auto parent_id = s->parent.empty() ? s->id : s->parent;
+                        const auto* anchor_ws = find_session_workspace(w, s);
+                        if (anchor_ws) {
+                            for (const auto& item : anchor_ws->sessions) {
+                                if (item->id == parent_id) candidates.push_back(item);
+                            }
+                            for (const auto& item : anchor_ws->sessions) {
+                                if (item->parent == parent_id) candidates.push_back(item);
+                            }
+                        } else {
+                            for (const auto& ws : w.workspaces) {
+                                for (const auto& item : ws.sessions) {
+                                    if (item->id == parent_id || item->parent == parent_id) {
+                                        candidates.push_back(item);
+                                    }
+                                }
+                            }
+                        }
+                    } else if (scope == "window") {
+                        for (const auto& ws : w.workspaces) {
+                            for (const auto& item : ws.sessions) candidates.push_back(item);
+                        }
+                    } else if (const auto* anchor_ws = find_session_workspace(w, s)) {
+                        for (const auto& item : anchor_ws->sessions) candidates.push_back(item);
+                    }
+                }
+                const auto text = args.at("text").get<std::string>();
                 const auto from_session = bounded_line_field(args, "fromSession", 256);
                 const auto from_pane = bounded_line_field(args, "fromPane", 256);
                 const auto reply_to = bounded_line_field(args, "replyTo", 128);
-                Json message = {{"id", uuid()}, {"session", s->id}, {"paneID", p->id}, {"text", args.at("text")},
-                    {"fromSession", from_session}, {"fromPane", from_pane}};
-                if (!reply_to.empty()) message["replyTo"] = reply_to;
-                inbox.push_back(message);
+                const bool exclude_sender = args.value("excludeSender", true);
+                auto delivery_args = args;
+                if (!delivery_args.contains("pane")) delivery_args["pane"] = "left";
+                auto total = total_inbox_messages();
+                Json delivered = Json::array();
+                std::set<std::string, std::less<>> seen;
+                for (const auto& recipient : candidates) {
+                    if (!seen.insert(recipient->id).second) {
+                        skipped.push_back({{"session", recipient->id}, {"reason", "duplicate"}});
+                        continue;
+                    }
+                    if (exclude_sender && !from_session.empty() && recipient->id == from_session) {
+                        skipped.push_back({{"session", recipient->id}, {"reason", "sender"}});
+                        continue;
+                    }
+                    std::shared_ptr<Pane> target_pane;
+                    try {
+                        target_pane = pane(recipient, delivery_args, {});
+                    } catch (const std::exception&) {
+                        skipped.push_back({{"session", recipient->id}, {"reason", "pane_unavailable"}});
+                        continue;
+                    }
+                    if (unread_messages(target_pane->id) >= inbox_pane_capacity || total >= inbox_global_capacity) {
+                        skipped.push_back({{"session", recipient->id}, {"reason", "inbox_full"}});
+                        continue;
+                    }
+                    auto message = make_message(recipient->id, target_pane->id, text,
+                                                from_session, from_pane, reply_to);
+                    inboxes[target_pane->id].push_back(message);
+                    ++total;
+                    delivered.push_back({{"id", message.at("id")}, {"session", recipient->id},
+                        {"paneID", target_pane->id}});
+                    events.publish("message", recipient->id, message);
+                }
+                const auto count = delivered.size();
+                if (count > 0) {
+                    check_msg_waiters();
+                    changed();
+                }
+                return success({{"delivered", std::move(delivered)}, {"skipped", std::move(skipped)},
+                    {"count", count}});
+            }
+            Json recipient = args;
+            if (!recipient.contains("pane") && !recipient.contains("paneID")) recipient["pane"] = "left";
+            auto p = pane(s, recipient, target);
+            if (cmd == "msg.send") {
+                if (unread_messages(p->id) >= inbox_pane_capacity) {
+                    return failure("pane inbox is full; acknowledge messages before sending more", "inbox_full");
+                }
+                if (total_inbox_messages() >= inbox_global_capacity) {
+                    return failure("message capacity reached; acknowledge messages before sending more", "inbox_full");
+                }
+                const auto from_session = bounded_line_field(args, "fromSession", 256);
+                const auto from_pane = bounded_line_field(args, "fromPane", 256);
+                const auto reply_to = bounded_line_field(args, "replyTo", 128);
+                auto message = make_message(s->id, p->id, args.at("text").get_ref<const std::string&>(),
+                                            from_session, from_pane, reply_to);
+                inboxes[p->id].push_back(message);
                 events.publish("message", s->id, message);
                 check_msg_waiters();
+                changed();
                 return success(std::move(message));
             }
             if (cmd == "msg.read") {
                 const auto limit = static_cast<std::size_t>(std::max(1, args.value("limit", 100)));
                 const bool ack = args.value("ack", false);
-                auto [messages, acked] = take_inbox_messages(inbox, limit, ack, {});
-                Json reply = {{"messages", std::move(messages)}, {"paneID", p->id}};
-                if (ack) reply["acknowledged"] = acked;
+                const auto from_session = bounded_line_field(args, "fromSession", 256);
+                const auto reply_to = bounded_line_field(args, "replyTo", 128);
+                Json messages = Json::array();
+                std::size_t acknowledged = 0;
+                std::size_t remaining = 0;
+                if (const auto inbox_it = inboxes.find(p->id); inbox_it != inboxes.end()) {
+                    auto [selected, acked] = take_inbox_messages(inbox_it->second, limit, ack,
+                                                                 reply_to, from_session);
+                    messages = std::move(selected);
+                    acknowledged = acked;
+                    remaining = inbox_it->second.size();
+                    if (acked > 0) {
+                        if (inbox_it->second.empty()) inboxes.erase(inbox_it);
+                        changed();
+                    }
+                }
+                Json reply = {{"messages", std::move(messages)}, {"paneID", p->id}, {"remaining", remaining}};
+                if (ack) reply["acknowledged"] = acknowledged;
                 return success(std::move(reply));
             }
             if (cmd == "msg.wait") {
@@ -2682,16 +2866,29 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 const auto limit = static_cast<std::size_t>(std::max(1, args.value("limit", 100)));
                 const bool ack = args.value("ack", false);
                 const auto reply_to = bounded_line_field(args, "replyTo", 128);
-                auto [messages, acked] = take_inbox_messages(inbox, limit, ack, reply_to);
-                if (!messages.empty()) {
-                    return success({{"messages", std::move(messages)}, {"paneID", p->id},
-                        {"acknowledged", acked}, {"timedOut", false}});
+                const auto from_session = bounded_line_field(args, "fromSession", 256);
+                if (const auto inbox_it = inboxes.find(p->id); inbox_it != inboxes.end()) {
+                    auto [messages, acked] = take_inbox_messages(inbox_it->second, limit, ack,
+                                                                 reply_to, from_session);
+                    if (!messages.empty()) {
+                        const auto remaining = inbox_it->second.size();
+                        if (acked > 0) {
+                            if (inbox_it->second.empty()) inboxes.erase(inbox_it);
+                            changed();
+                        }
+                        return success({{"messages", std::move(messages)}, {"paneID", p->id},
+                            {"acknowledged", acked}, {"timedOut", false}, {"remaining", remaining}});
+                    }
                 }
-                if (msg_waiters.size() >= 64) return failure("message waiter limit reached");
+                if (msg_waiters.size() >= message_waiter_limit) {
+                    return failure("message waiter limit reached", "waiter_limit");
+                }
                 auto waiter = std::make_shared<MessageWaiter>();
                 waiter->session = s->id;
                 waiter->pane_id = p->id;
                 waiter->reply_to = reply_to;
+                waiter->from_session = from_session;
+                waiter->seq = ++message_waiter_seq;
                 waiter->limit = limit;
                 waiter->ack = ack;
                 if (args.contains("timeoutMs")) {
@@ -2702,10 +2899,23 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     if (const auto self = weak.lock()) self->cancel_msg_waiter(id);
                 });
             }
-            const auto& ids = args.at("ids");
-            const auto before = inbox.size();
-            std::erase_if(inbox, [&](const auto& message) { return std::ranges::contains(ids, message.at("id")); });
-            return success({{"acknowledged", before - inbox.size()}});
+            if (cmd == "msg.ack") {
+                const auto& ids = args.at("ids");
+                std::size_t acknowledged = 0;
+                if (const auto inbox_it = inboxes.find(p->id); inbox_it != inboxes.end()) {
+                    const auto before = inbox_it->second.size();
+                    std::erase_if(inbox_it->second, [&](const auto& message) {
+                        return std::ranges::contains(ids, message.at("id"));
+                    });
+                    acknowledged = before - inbox_it->second.size();
+                    if (acknowledged > 0) {
+                        if (inbox_it->second.empty()) inboxes.erase(inbox_it);
+                        changed();
+                    }
+                }
+                return success({{"acknowledged", acknowledged}});
+            }
+            return failure("unsupported command: " + cmd);
         }
         if (cmd == "session.flag" || cmd == "session.tint" || cmd == "session.context" || cmd == "session.info") {
             if (cmd == "session.flag") s->flagged = args.at("value");
@@ -3081,9 +3291,11 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             if (cmd == "session.text") {
                 return operate({p}, "text", [p, sid = s->id, axis = s->axis, args] {
                     const auto rev = p->terminal.revision();
+                    const auto status = status_name(p->status);
                     if (args.contains("afterRevision") && args.at("afterRevision").get<std::uint64_t>() == rev) {
                         return success({{"id", sid}, {"pane", p->role}, {"position", pane_position(axis, p->role)}, {"paneID", p->id},
-                            {"revision", rev}, {"unchanged", true}, {"text", ""}});
+                            {"revision", rev}, {"unchanged", true}, {"text", ""},
+                            {"status", status}, {"paneStatus", status}});
                     }
                     auto text = p->terminal.dump_text(args.value("all", false) || args.contains("lines"));
                     if (args.contains("lines")) {
@@ -3103,14 +3315,39 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                         if (cut) text.erase(0, cut);
                     }
                     return success({{"id", sid}, {"pane", p->role}, {"position", pane_position(axis, p->role)}, {"paneID", p->id},
-                        {"revision", rev}, {"unchanged", false}, {"text", std::move(text)}});
+                        {"revision", rev}, {"unchanged", false}, {"text", std::move(text)},
+                        {"status", status}, {"paneStatus", status}});
                 });
+            }
+            if (args.value("guardActive", false) && p->status == PaneStatus::active) {
+                return failure("pane is active", "pane_busy");
             }
             auto text = args.at("text").get<std::string>();
             if (contains_nul(text)) return failure("text must not contain NUL bytes");
-            std::ranges::replace(text, '\n', '\r');
-            auto reply = operate({p}, "input", [p, sid = s->id, axis = s->axis, text = std::move(text)] {
-                if (p->exited() || !p->terminal.write_input(text)) return failure("pane unavailable");
+            const bool bracketed = args.value("bracketed", false);
+            bool submit = false;
+            if (bracketed) {
+                // Paste framing belongs to the terminal (live DECSET 2004);
+                // preserve body newlines and submit with a separate CR.
+                if (text.ends_with("\r\n")) {
+                    text.resize(text.size() - 2);
+                    submit = true;
+                } else if (!text.empty() && (text.back() == '\r' || text.back() == '\n')) {
+                    text.pop_back();
+                    submit = true;
+                }
+            } else {
+                std::ranges::replace(text, '\n', '\r');
+            }
+            auto reply = operate({p}, "input", [p, sid = s->id, axis = s->axis, text = std::move(text),
+                                               bracketed, submit] {
+                if (p->exited()) return failure("pane unavailable");
+                if (bracketed) {
+                    if (!text.empty() && !p->terminal.paste_input(text)) return failure("pane unavailable");
+                    if (submit && !p->terminal.write_input("\r")) return failure("pane unavailable");
+                } else if (!p->terminal.write_input(text)) {
+                    return failure("pane unavailable");
+                }
                 return success({{"id", sid}, {"pane", p->role}, {"position", pane_position(axis, p->role)}});
             }, false);
             if (args.value("select", false)) select(w, s);

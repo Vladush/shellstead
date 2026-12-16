@@ -7,7 +7,10 @@
 #include <cstdint>
 #include <iostream>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <ranges>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -94,12 +97,14 @@ Json make_tools(std::string_view profile) {
     tools.push_back({{"name", "send_and_read"},
         {"description", compact
             ? "Send text to pane and wait for status or settled output."
-            : "Send text to a pane and read output after a requested session status or changing output settles. Settling does not prove command completion."},
+            : "Send text to a pane and read output after a requested session status or changing output settles. Settling does not prove command completion. bracketedPaste wraps the body in ESC[200~..ESC[201~ and submits with a separate CR; guardActive refuses to type into a pane whose status is active."},
         {"inputSchema", {{"type", "object"}, {"properties", {
             {"text", {{"type", "string"}}}, {"target", {{"type", "string"}}},
             {"pane", {{"type", "string"}, {"enum", {"left", "right", "scratch"}}}}, {"paneID", {{"type", "string"}}},
             {"submit", {{"type", "boolean"}, {"default", true}}}, {"lines", {{"type", "integer"}, {"minimum", 1}, {"maximum", 2147483647}}},
             {"status", {{"type", "string"}, {"enum", {"idle", "active", "blocked", "completed"}}}},
+            {"bracketedPaste", {{"type", "boolean"}, {"default", false}}},
+            {"guardActive", {{"type", "boolean"}, {"default", false}}},
             {"timeoutMs", {{"type", "integer"}, {"minimum", 1}, {"maximum", 86400000}, {"default", 30000}}},
             {"settleMs", {{"type", "integer"}, {"minimum", 1}, {"maximum", 60000}, {"default", 300}}}}},
             {"required", {"text"}}, {"additionalProperties", false}}},
@@ -134,24 +139,39 @@ std::size_t estimate_json_bytes(const Json& root, std::size_t cap) {
     return std::min(total, cap);
 }
 
-std::string compact_result_text(const Json& response, bool is_error) {
+std::string compact_result_text(const Json& response, bool is_error, std::size_t limit) {
     if (is_error) {
-        return "error: " + response.value("error", std::string("failed"));
+        const auto message = response.value("error", std::string("failed"));
+        const auto code = response.find("code");
+        if (code != response.end() && code->is_string()) {
+            return "error [" + code->get<std::string>() + "]: " + message;
+        }
+        return "error: " + message;
     }
     const auto res_it = response.find("result");
     if (res_it == response.end() || !res_it->is_object()) return "ok";
     const auto& res = *res_it;
-    if (res.value("unchanged", false)) return "ok: unchanged";
-    if (res.contains("messages") && res.at("messages").is_array()) {
-        return "ok: " + std::to_string(res.at("messages").size()) + " message(s)";
+    std::string summary;
+    if (res.value("unchanged", false)) summary = "ok: unchanged";
+    else if (res.contains("messages") && res.at("messages").is_array()) {
+        summary = "ok: " + std::to_string(res.at("messages").size()) + " message(s)";
+    } else if (res.contains("text") && res.at("text").is_string()) {
+        summary = "ok: " + std::to_string(res.at("text").get_ref<const std::string&>().size()) + " bytes";
+    } else if (res.contains("id") && res.at("id").is_string()) {
+        summary = "ok: " + res.at("id").get_ref<const std::string&>();
+    } else {
+        summary = "ok";
     }
-    if (res.contains("text") && res.at("text").is_string()) {
-        return "ok: " + std::to_string(res.at("text").get_ref<const std::string&>().size()) + " bytes";
-    }
-    if (res.contains("id") && res.at("id").is_string()) {
-        return "ok: " + res.at("id").get_ref<const std::string&>();
-    }
-    return "ok";
+    // Keep the historical content[0].text prefix for backward compatibility, but
+    // append the compact JSON payload so clients that only surface text still see
+    // the data they asked for (messages, tree, session text, ids, ...).
+    std::string payload = res.dump(-1, ' ', false, Json::error_handler_t::replace);
+    constexpr std::string_view separator = "\n";
+    if (summary.size() + separator.size() > limit) return summary;
+    // Fall back to the legacy summary-only form when the payload cannot fit the
+    // response budget instead of emitting invalid truncated JSON.
+    if (payload.size() > limit - summary.size() - separator.size()) return summary;
+    return summary + std::string(separator) + std::move(payload);
 }
 
 Json tool_result(Json response, bool compact_text, std::atomic<std::size_t>& inflight_bytes, std::size_t& reserved_cost) {
@@ -183,7 +203,7 @@ Json tool_result(Json response, bool compact_text, std::atomic<std::size_t>& inf
     reserved_cost = est_cost;
 
     if (compact_text) {
-        return {{"content", Json::array({{{"type", "text"}, {"text", compact_result_text(response, is_error)}}})},
+        return {{"content", Json::array({{{"type", "text"}, {"text", compact_result_text(response, is_error, max_single_bytes)}}})},
             {"structuredContent", std::move(response)}, {"isError", is_error}};
     }
 
@@ -261,6 +281,26 @@ int run_mcp_server(const McpOptions& options) {
             return failure(e.what());
         }
     };
+    // Daemon capabilities are immutable for the lifetime of this MCP process;
+    // read them once, lazily, and prefer wire-level guards/paste when offered.
+    std::mutex capabilities_mutex;
+    std::optional<std::set<std::string>> capabilities_cache;
+    auto daemon_capabilities = [&]() -> std::set<std::string> {
+        std::scoped_lock lock(capabilities_mutex);
+        if (capabilities_cache) return *capabilities_cache;
+        std::set<std::string> capabilities;
+        auto version = send({{"cmd", "version"}});
+        if (version.value("ok", false)) {
+            const auto& result = version.at("result");
+            if (result.contains("capabilities") && result.at("capabilities").is_array()) {
+                for (const auto& capability : result.at("capabilities")) {
+                    if (capability.is_string()) capabilities.insert(capability.get<std::string>());
+                }
+            }
+        }
+        capabilities_cache = capabilities;
+        return capabilities;
+    };
     auto invoke = [&](std::string_view name, Json args, std::stop_token cancel) -> Json {
         if (name == "raw_rpc") {
             if (args.contains("cmd") && args.at("cmd").is_string() && internal(args.at("cmd").get_ref<const std::string&>())) {
@@ -288,22 +328,121 @@ int run_mcp_server(const McpOptions& options) {
         if (!before.value("ok", false)) return before;
         // Pin active to the resolved ID so a concurrent UI selection cannot redirect the input.
         const auto pinned = before.at("result").at("id");
+        const auto pinned_pane = before.at("result").at("paneID");
+        const auto& pinned_id = pinned.get_ref<const std::string&>();
+        const auto& pinned_pane_id = pinned_pane.get_ref<const std::string&>();
         read_args.erase("pane");
-        read_args["paneID"] = before.at("result").at("paneID");
+        read_args["paneID"] = pinned_pane;
+        // guardActive refuses to type into a pane that is already working. New
+        // daemons enforce this atomically inside session.type; older daemons need a
+        // pre-check here (with the small TOCTOU window that implies).
+        const bool guard_active = args.value("guardActive", false);
+        const bool bracketed_paste = args.value("bracketedPaste", false);
+        const bool submit = args.value("submit", true);
+        const bool wants_status = args.contains("status");
+        const std::string requested_status = args.value("status", std::string{});
+        std::set<std::string> capabilities;
+        if (guard_active || bracketed_paste) capabilities = daemon_capabilities();
+        const bool wire_guards = capabilities.contains("session-type-guards");
+        if (guard_active && !wire_guards) {
+            std::string status = before.at("result").value("status", std::string{});
+            if (status.empty()) {
+                auto tree = send({{"cmd", "tree"}}, cancel);
+                if (tree.value("ok", false)) {
+                    auto surface_status = [&](const Json& session) -> std::string {
+                        if (session.contains("surfaces") && session.at("surfaces").is_array()) {
+                            for (const auto& surface : session.at("surfaces")) {
+                                if (surface.value("paneID", std::string{}) == pinned_pane_id) {
+                                    return surface.value("status", std::string{});
+                                }
+                            }
+                        }
+                        return session.value("status", std::string{});
+                    };
+                    const auto& spaces = tree.at("result").at("tree").at("workspaces");
+                    for (const auto& space : spaces) {
+                        if (status.empty() && space.contains("sessions")) {
+                            for (const auto& session : space.at("sessions")) {
+                                if (session.value("id", std::string{}) == pinned_id) {
+                                    status = surface_status(session);
+                                } else if (session.contains("companions")) {
+                                    for (const auto& companion : session.at("companions")) {
+                                        if (companion.value("id", std::string{}) == pinned_id) {
+                                            status = surface_status(companion);
+                                        }
+                                    }
+                                }
+                                if (!status.empty()) break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (status == "active") {
+                auto busy = failure("pane_busy");
+                busy["code"] = "pane_busy";
+                return busy;
+            }
+        }
         Json type_args = read_args;
         type_args.erase("lines");
+        // Only the status-reset path can lie about a pane's real state; remember the
+        // prior status so a failed wait can put it back if nothing else changed it.
+        const std::string prior_status = before.at("result").value("status", std::string{});
+        const bool reset_idle = wants_status && requested_status != "idle" && !guard_active;
+        auto restore_prior_status = [&] {
+            if (!reset_idle || prior_status.empty()) return;
+            auto current = send({{"cmd", "session.text"}, {"target", pinned},
+                {"args", {{"paneID", read_args.at("paneID")}, {"lines", 1}}}}, cancel);
+            if (!current.value("ok", false)) return;
+            if (current.at("result").value("status", std::string{}) != "idle") return;
+            send({{"cmd", "session.status"}, {"target", pinned},
+                {"args", {{"paneID", read_args.at("paneID")}, {"status", prior_status}}}}, cancel);
+        };
         auto text = args.at("text").get<std::string>();
-        if (args.value("submit", true)) text += '\r';
-        type_args["text"] = std::move(text);
-        if (args.contains("status") && args.at("status") != "idle") {
+        if (bracketed_paste) {
+            if (wire_guards) {
+                // The daemon owns paste framing: it knows the live DECSET 2004 state
+                // and can preserve embedded newlines via paste_input().
+                type_args["text"] = text;
+                type_args["bracketed"] = true;
+            } else {
+                // Explicit paste framing: applications treat the body as data, so the
+                // CR that submits stays outside the ESC[200~..ESC[201~ guard and is
+                // sent as its own write. Refuse a body that closes the guard early.
+                if (text.find("\x1b[201~") != std::string::npos) {
+                    return failure("text must not contain the bracketed paste terminator");
+                }
+                type_args["text"] = std::string("\x1b[200~") + text + "\x1b[201~";
+            }
+        } else {
+            if (submit) text += '\r';
+            type_args["text"] = std::move(text);
+        }
+        if (guard_active && wire_guards) type_args["guardActive"] = true;
+        if (reset_idle) {
             send({{"cmd", "session.status"}, {"target", pinned}, {"args", {{"paneID", read_args.at("paneID")}, {"status", "idle"}}}}, cancel);
         }
         auto written = send({{"cmd", "session.type"}, {"target", pinned}, {"args", std::move(type_args)}}, cancel);
-        if (!written.value("ok", false)) return written;
-        if (args.contains("status")) {
+        if (!written.value("ok", false)) {
+            restore_prior_status();
+            return written;
+        }
+        if (bracketed_paste && submit) {
+            auto submitted = send({{"cmd", "session.type"}, {"target", pinned},
+                {"args", {{"paneID", read_args.at("paneID")}, {"text", "\r"}}}}, cancel);
+            if (!submitted.value("ok", false)) {
+                restore_prior_status();
+                return submitted;
+            }
+        }
+        if (wants_status) {
             auto waited = send({{"cmd", "session.wait"}, {"target", pinned},
-                {"args", {{"paneID", read_args.at("paneID")}, {"status", args.at("status")}, {"timeoutMs", args.value("timeoutMs", 30000)}}}}, cancel);
-            if (!waited.value("ok", false)) return waited;
+                {"args", {{"paneID", read_args.at("paneID")}, {"status", requested_status}, {"timeoutMs", args.value("timeoutMs", 30000)}}}}, cancel);
+            if (!waited.value("ok", false)) {
+                restore_prior_status();
+                return waited;
+            }
             return send({{"cmd", "session.text"}, {"target", pinned}, {"args", std::move(read_args)}}, cancel);
         }
         using Clock = std::chrono::steady_clock;

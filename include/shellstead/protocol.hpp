@@ -97,7 +97,11 @@ inline constexpr int max_json_depth = 64;
 }
 
 inline Json success(Json result = Json::object()) { return {{"ok", true}, {"result", std::move(result)}}; }
-inline Json failure(std::string error) { return {{"ok", false}, {"error", std::move(error)}}; }
+inline Json failure(std::string error, std::string_view code = {}) {
+    Json reply = {{"ok", false}, {"error", std::move(error)}};
+    if (!code.empty()) reply["code"] = std::string(code);
+    return reply;
+}
 std::string random_hex(std::size_t bytes);
 std::string uuid();
 std::string environment_value(const char* key);

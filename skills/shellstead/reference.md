@@ -466,6 +466,11 @@ Mutates state: false.
                                 "position": {
                                   "type": "string",
                                   "description": "Current visual position (left/right/top/bottom)"
+                                },
+                                "unreadMessages": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "description": "Unacknowledged messages addressed to this surface"
                                 }
                               },
                               "required": [
@@ -477,7 +482,8 @@ Mutates state: false.
                                 "visible",
                                 "active",
                                 "exited",
-                                "exitCode"
+                                "exitCode",
+                                "unreadMessages"
                               ]
                             }
                           },
@@ -548,6 +554,11 @@ Mutates state: false.
                                       "position": {
                                         "type": "string",
                                         "description": "Current visual position (left/right/top/bottom)"
+                                      },
+                                      "unreadMessages": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "description": "Unacknowledged messages addressed to this surface"
                                       }
                                     },
                                     "required": [
@@ -559,7 +570,8 @@ Mutates state: false.
                                       "visible",
                                       "active",
                                       "exited",
-                                      "exitCode"
+                                      "exitCode",
+                                      "unreadMessages"
                                     ]
                                   }
                                 },
@@ -577,6 +589,11 @@ Mutates state: false.
                                     "open",
                                     "text"
                                   ]
+                                },
+                                "unreadMessages": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "description": "Total unacknowledged messages across this session's panes"
                                 }
                               },
                               "required": [
@@ -585,9 +602,15 @@ Mutates state: false.
                                 "cwd",
                                 "status",
                                 "surfaces",
-                                "hud"
+                                "hud",
+                                "unreadMessages"
                               ]
                             }
+                          },
+                          "unreadMessages": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Total unacknowledged messages across this session's panes"
                           }
                         },
                         "required": [
@@ -597,7 +620,8 @@ Mutates state: false.
                           "status",
                           "surfaces",
                           "hud",
-                          "companions"
+                          "companions",
+                          "unreadMessages"
                         ]
                       }
                     }
@@ -690,6 +714,11 @@ Mutates state: false.
                                       "position": {
                                         "type": "string",
                                         "description": "Current visual position (left/right/top/bottom)"
+                                      },
+                                      "unreadMessages": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "description": "Unacknowledged messages addressed to this surface"
                                       }
                                     },
                                     "required": [
@@ -701,7 +730,8 @@ Mutates state: false.
                                       "visible",
                                       "active",
                                       "exited",
-                                      "exitCode"
+                                      "exitCode",
+                                      "unreadMessages"
                                     ]
                                   }
                                 },
@@ -772,6 +802,11 @@ Mutates state: false.
                                             "position": {
                                               "type": "string",
                                               "description": "Current visual position (left/right/top/bottom)"
+                                            },
+                                            "unreadMessages": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "description": "Unacknowledged messages addressed to this surface"
                                             }
                                           },
                                           "required": [
@@ -783,7 +818,8 @@ Mutates state: false.
                                             "visible",
                                             "active",
                                             "exited",
-                                            "exitCode"
+                                            "exitCode",
+                                            "unreadMessages"
                                           ]
                                         }
                                       },
@@ -801,6 +837,11 @@ Mutates state: false.
                                           "open",
                                           "text"
                                         ]
+                                      },
+                                      "unreadMessages": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "description": "Total unacknowledged messages across this session's panes"
                                       }
                                     },
                                     "required": [
@@ -809,9 +850,15 @@ Mutates state: false.
                                       "cwd",
                                       "status",
                                       "surfaces",
-                                      "hud"
+                                      "hud",
+                                      "unreadMessages"
                                     ]
                                   }
+                                },
+                                "unreadMessages": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "description": "Total unacknowledged messages across this session's panes"
                                 }
                               },
                               "required": [
@@ -821,7 +868,8 @@ Mutates state: false.
                                 "status",
                                 "surfaces",
                                 "hud",
-                                "companions"
+                                "companions",
+                                "unreadMessages"
                               ]
                             }
                           }
@@ -901,11 +949,17 @@ Mutates state: false.
                                 },
                                 "role": {
                                   "type": "string"
+                                },
+                                "unreadMessages": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "description": "Unacknowledged messages addressed to this pane"
                                 }
                               },
                               "required": [
                                 "id",
-                                "role"
+                                "role",
+                                "unreadMessages"
                               ]
                             }
                           },
@@ -939,13 +993,24 @@ Mutates state: false.
                                       },
                                       "role": {
                                         "type": "string"
+                                      },
+                                      "unreadMessages": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "description": "Unacknowledged messages addressed to this pane"
                                       }
                                     },
                                     "required": [
                                       "id",
-                                      "role"
+                                      "role",
+                                      "unreadMessages"
                                     ]
                                   }
+                                },
+                                "unreadMessages": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "description": "Total unacknowledged messages across this session's panes"
                                 }
                               },
                               "required": [
@@ -953,9 +1018,15 @@ Mutates state: false.
                                 "name",
                                 "status",
                                 "active",
-                                "panes"
+                                "panes",
+                                "unreadMessages"
                               ]
                             }
+                          },
+                          "unreadMessages": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Total unacknowledged messages across this session's panes"
                           }
                         },
                         "required": [
@@ -963,7 +1034,8 @@ Mutates state: false.
                           "name",
                           "status",
                           "active",
-                          "panes"
+                          "panes",
+                          "unreadMessages"
                         ]
                       }
                     }
@@ -2223,6 +2295,16 @@ Mutates state: true.
     "window": {
       "type": "string",
       "description": "Target window ID or 'active'"
+    },
+    "bracketed": {
+      "type": "boolean",
+      "default": false,
+      "description": "Wrap text as a bracketed-paste sequence; a trailing CR/LF submits after the closing marker"
+    },
+    "guardActive": {
+      "type": "boolean",
+      "default": false,
+      "description": "Reject the write with code pane_busy when the target pane status is active"
     }
   },
   "result": {
@@ -2248,7 +2330,8 @@ Mutates state: true.
     "-32600": "invalid request",
     "-32601": "unsupported command",
     "-32602": "invalid argument: <name>",
-    "domain": "ok=false with an explicit operation failure"
+    "domain": "ok=false with an explicit operation failure",
+    "pane_busy": "target pane is active"
   },
   "exclusive": [
     [
@@ -2334,12 +2417,22 @@ Mutates state: false.
       "position": {
         "type": "string",
         "description": "Current visual position (left/right/top/bottom)"
+      },
+      "status": {
+        "type": "string",
+        "description": "Target pane status (same as paneStatus)"
+      },
+      "paneStatus": {
+        "type": "string",
+        "description": "Target pane status (same as status)"
       }
     },
     "required": [
       "id",
       "pane",
-      "text"
+      "text",
+      "status",
+      "paneStatus"
     ]
   },
   "errors": {
@@ -4069,6 +4162,11 @@ Mutates state: true.
       },
       "replyTo": {
         "type": "string"
+      },
+      "ts": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Creation timestamp in epoch milliseconds"
       }
     },
     "required": [
@@ -4077,7 +4175,8 @@ Mutates state: true.
       "paneID",
       "text",
       "fromSession",
-      "fromPane"
+      "fromPane",
+      "ts"
     ]
   },
   "errors": {
@@ -4095,7 +4194,7 @@ Mutates state: true.
 }
 ```
 
-Events: message.
+Events: message, tree.changed.
 
 ## `msg.read`
 
@@ -4133,6 +4232,17 @@ Mutates state: false.
     },
     "ack": {
       "type": "boolean"
+    },
+    "fromSession": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Only return messages sent by this session ID"
+    },
+    "replyTo": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Only return messages replying to this message ID"
     }
   },
   "result": {
@@ -4169,6 +4279,11 @@ Mutates state: false.
             },
             "replyTo": {
               "type": "string"
+            },
+            "ts": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Creation timestamp in epoch milliseconds"
             }
           },
           "required": [
@@ -4177,14 +4292,21 @@ Mutates state: false.
             "paneID",
             "text",
             "fromSession",
-            "fromPane"
+            "fromPane",
+            "ts"
           ]
         }
+      },
+      "remaining": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Messages left in the pane inbox after this read/ack"
       }
     },
     "required": [
       "paneID",
-      "messages"
+      "messages",
+      "remaining"
     ]
   },
   "errors": {
@@ -4201,6 +4323,8 @@ Mutates state: false.
   ]
 }
 ```
+
+Events: tree.changed.
 
 ## `msg.wait`
 
@@ -4249,6 +4373,11 @@ Mutates state: true.
       "type": "integer",
       "minimum": 1,
       "maximum": 86400000
+    },
+    "fromSession": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Only return messages sent by this session ID"
     }
   },
   "result": {
@@ -4288,6 +4417,11 @@ Mutates state: true.
             },
             "replyTo": {
               "type": "string"
+            },
+            "ts": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Creation timestamp in epoch milliseconds"
             }
           },
           "required": [
@@ -4296,16 +4430,23 @@ Mutates state: true.
             "paneID",
             "text",
             "fromSession",
-            "fromPane"
+            "fromPane",
+            "ts"
           ]
         }
+      },
+      "remaining": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Messages left in the pane inbox after this wait"
       }
     },
     "required": [
       "paneID",
       "acknowledged",
       "timedOut",
-      "messages"
+      "messages",
+      "remaining"
     ]
   },
   "errors": {
@@ -4322,6 +4463,8 @@ Mutates state: true.
   ]
 }
 ```
+
+Events: tree.changed.
 
 ## `msg.ack`
 
@@ -4388,6 +4531,8 @@ Mutates state: true.
   ]
 }
 ```
+
+Events: tree.changed.
 
 ## `notify`
 
@@ -5600,3 +5745,159 @@ Mutates state: true.
 ```
 
 Events: tree.changed.
+
+## `msg.broadcast`
+
+Deliver a message to multiple session pane inboxes selected by companion, workspace, window, or explicit targets
+
+Target: session (optional).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "text": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 65536,
+      "description": "Message text"
+    },
+    "scope": {
+      "type": "string",
+      "enum": [
+        "companions",
+        "workspace",
+        "window"
+      ],
+      "default": "workspace",
+      "description": "Recipient scope relative to the target session; companions selects the parent and its children (or the target and its children)"
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "description": "Explicit recipient session IDs or unambiguous prefixes; exclusive with scope"
+    },
+    "pane": {
+      "type": "string",
+      "enum": [
+        "left",
+        "right",
+        "scratch",
+        "top",
+        "bottom",
+        "quick"
+      ],
+      "default": "left",
+      "description": "Target pane in each recipient session"
+    },
+    "fromSession": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Sender session ID used for replies and excludeSender"
+    },
+    "fromPane": {
+      "type": "string",
+      "maxLength": 256,
+      "description": "Sender pane role used for replies"
+    },
+    "replyTo": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Optional message ID this message replies to"
+    },
+    "excludeSender": {
+      "type": "boolean",
+      "default": true,
+      "description": "Skip the session named by fromSession"
+    },
+    "window": {
+      "type": "string"
+    }
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "delivered": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            },
+            "paneID": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "session",
+            "paneID"
+          ]
+        }
+      },
+      "skipped": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "sender",
+                "duplicate",
+                "session_not_found",
+                "ambiguous_session",
+                "pane_unavailable",
+                "inbox_full"
+              ]
+            }
+          },
+          "required": [
+            "session",
+            "reason"
+          ]
+        }
+      },
+      "count": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Number of messages delivered"
+      }
+    },
+    "required": [
+      "delivered",
+      "skipped",
+      "count"
+    ]
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "domain": "ok=false with an explicit operation failure"
+  },
+  "exclusive": [
+    [
+      "scope",
+      "targets"
+    ]
+  ]
+}
+```
+
+Events: message, tree.changed.

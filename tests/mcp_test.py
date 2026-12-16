@@ -29,11 +29,21 @@ async def sdk(opts,host):
             for tool in tools.tools:Draft202012Validator.check_schema(tool.input_schema)
             send_tool=next(tool for tool in tools.tools if tool.name=='send_and_read')
             assert send_tool.annotations.destructive_hint is False and send_tool.annotations.read_only_hint is False
+            version_info=await client.call_tool('shellstead_inspect',{'operation':'version'})
+            assert not version_info.is_error,version_info
+            capabilities=set(version_info.structured_content['result']['capabilities'])
+            assert {'session-type-guards','msg-broadcast'}<=capabilities,capabilities
+            wire_guards='session-type-guards' in capabilities
             response=await client.call_tool('shellstead_inspect',{'operation':'tree'})
             assert not response.is_error,response
             assert response.structured_content['ok']
             response=await client.call_tool('shellstead_session',{'operation':'session.new','name':'SDK agent'})
             sid=response.structured_content['result']['id']
+            if version=='2026-07-28':
+                # Modern clients get compact text; it must still carry the payload.
+                payload=await client.call_tool('shellstead_inspect',{'operation':'tree'})
+                assert not payload.is_error,payload
+                assert sid in payload.content[0].text and 'SDK agent' in payload.content[0].text,payload.content[0].text[:200]
             response=await client.call_tool('shellstead_surface',{'operation':'session.split','target':sid,'mode':'on'})
             assert not response.is_error
             response=await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'pane':'left','status':'active'})
@@ -48,6 +58,51 @@ async def sdk(opts,host):
                 cmd=f'printf "SEND_READ_%s\\n" "OK" && sleep 0.05 && {shlex.quote(opts.cli)} session status completed --target "$SHELLSTEAD_SESSION_ID" --pane-id "$SHELLSTEAD_PANE_ID"'
                 response=await client.call_tool('send_and_read',{'target':sid,'pane':'right','text':cmd,'submit':True,'status':'completed','lines':20,'timeoutMs':5000})
                 assert not response.is_error and 'SEND_READ_OK' in response.structured_content['result']['text'],response
+                # guardActive refuses to type into a pane that is already working.
+                await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'pane':'right','status':'active'})
+                response=await client.call_tool('send_and_read',{'target':sid,'pane':'right','text':'echo MUST_NOT_RUN','guardActive':True,'lines':20,'timeoutMs':2000})
+                assert response.is_error,response
+                assert response.structured_content.get('code')=='pane_busy',response.structured_content
+                assert 'pane_busy' in response.content[0].text or 'pane is active' in response.content[0].text,response.content[0].text
+                if version=='2026-07-28':
+                    assert response.content[0].text.startswith('error [pane_busy]'),response.content[0].text
+                current=await client.call_tool('shellstead_inspect',{'operation':'session.text','target':sid,'pane':'right','lines':20})
+                assert 'MUST_NOT_RUN' not in current.structured_content['result']['text']
+                # An idle pane still accepts input with the guard enabled.
+                await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'pane':'right','status':'idle'})
+                response=await client.call_tool('send_and_read',{'target':sid,'pane':'right','text':'echo GUARD_OK','guardActive':True,'lines':20,'timeoutMs':5000})
+                assert not response.is_error and 'GUARD_OK' in response.structured_content['result']['text'],response
+                # A failed status wait restores the prior pane status when it is still idle.
+                await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'pane':'right','status':'blocked'})
+                response=await client.call_tool('send_and_read',{'target':sid,'pane':'right','text':'sleep 0.5','status':'completed','lines':20,'timeoutMs':300})
+                assert response.is_error,response
+                restored=await client.call_tool('shellstead_inspect',{'operation':'session.text','target':sid,'pane':'right','lines':1})
+                assert restored.structured_content['result']['status']=='blocked',restored.structured_content
+                await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'pane':'right','status':'idle'})
+                # bracketedPaste: with a capability-aware daemon the wire owns framing;
+                # otherwise MCP wraps client-side. Probe framing with a canonical-mode
+                # process (no line editor) so it does not depend on shell paste support.
+                probe=await client.call_tool('shellstead_session',{'operation':'session.new','name':'paste probe','command':'sleep 30'})
+                assert not probe.is_error,probe
+                probe_id=probe.structured_content['result']['id']
+                try:
+                    response=await client.call_tool('send_and_read',{'target':probe_id,'text':'paste-body','bracketedPaste':True,'submit':False,'lines':20,'timeoutMs':5000})
+                    if wire_guards:
+                        # Wire path may reject non-bracketed targets (preferred) or send
+                        # the body unframed; either way the body must not be double-wrapped.
+                        if response.is_error:
+                            assert 'paste' in response.content[0].text.lower(),response
+                        else:
+                            echoed=response.structured_content['result']['text']
+                            assert 'paste-body' in echoed and echoed.count('[200~')<=1,echoed
+                    else:
+                        assert not response.is_error,response
+                        echoed=response.structured_content['result']['text']
+                        opened=echoed.find('[200~')
+                        closed=echoed.find('[201~')
+                        assert opened!=-1 and closed!=-1 and opened<echoed.find('paste-body')<closed,echoed
+                finally:
+                    await client.call_tool('raw_rpc',{'cmd':'session.close','target':probe_id})
             response=await client.call_tool('shellstead_message',{'operation':'msg.send','target':sid,'pane':'right','fromSession':sid,'fromPane':'left','text':'mcp-ack-test'})
             assert not response.is_error
             sent_id=response.structured_content['result']['id']
@@ -56,8 +111,24 @@ async def sdk(opts,host):
             assert response.structured_content['result']['acknowledged']==1
             if version=='2026-07-28':
                 assert response.content and response.content[0].text.startswith('ok: 1 message')
+                assert 'mcp-ack-test' in response.content[0].text,response.content[0].text
             response=await client.call_tool('shellstead_message',{'operation':'msg.read','target':sid,'pane':'right','ack':True})
             assert not response.is_error and response.structured_content['result']['messages']==[] and response.structured_content['result']['acknowledged']==0
+            # msg.broadcast fans out to the workspace and reports deliveries per target.
+            bcast=await client.call_tool('shellstead_session',{'operation':'session.companion.new','target':sid,'name':'broadcast peer'})
+            assert not bcast.is_error,bcast
+            peer=bcast.structured_content['result']['id']
+            response=await client.call_tool('shellstead_message',{'operation':'msg.broadcast','target':sid,'text':'swarm-broadcast','fromSession':sid,'fromPane':'left'})
+            assert not response.is_error,response
+            delivered=response.structured_content['result']['delivered']
+            assert isinstance(delivered,list) and response.structured_content['result']['count']>=1,delivered
+            assert any(m['session']==peer for m in delivered),delivered
+            response=await client.call_tool('shellstead_message',{'operation':'msg.read','target':peer,'pane':'left','ack':True})
+            assert not response.is_error,response
+            inbox=response.structured_content['result']['messages']
+            assert any(m['text']=='swarm-broadcast' and m['fromSession']==sid for m in inbox),inbox
+            if version=='2026-07-28':
+                assert 'swarm-broadcast' in response.content[0].text,response.content[0].text
             ctree=await client.call_tool('shellstead_inspect',{'operation':'tree','compact':True})
             assert not ctree.is_error and 'windows' not in ctree.structured_content['result']['tree']
             tx1=await client.call_tool('shellstead_inspect',{'operation':'session.text','target':sid,'lines':20})

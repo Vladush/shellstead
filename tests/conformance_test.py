@@ -93,7 +93,12 @@ def run(opts):
             call('session.go',{'pane':'left'},sid)
             call('session.type',{'text':'echo probe_ok\r\n' if os.name=='nt' else 'printf "probe_%s\\n" "ok"\n','pane':'left'},sid)
             eventually(lambda:'probe_ok' in host.text(sid,'left'))
-            call('session.text',{'lines':10,'pane':'left'},sid)
+            text_probe = call('session.text',{'lines':10,'pane':'left'},sid)
+            assert text_probe['status'] == text_probe['paneStatus']
+            call('session.status',{'status':'active','pane':'left'},sid)
+            guarded = host.rpc('session.type',{'text':'echo guard_should_not_run\n','pane':'left','guardActive':True},sid,ok=False)
+            assert guarded.get('code')=='pane_busy', guarded
+            call('session.status',{'status':'idle','pane':'left'},sid)
             assert call('session.search',{'query':'probe_ok','pane':'left'},sid)['matches']
             for cmd,args in [('session.flag',{'value':True}),('session.tint',{'color':'#123abc'}),('session.context',{'text':'repo'}),('session.info',{'text':'task'})]: call(cmd,args,sid)
             for verb in ('open','update','close'): call('session.hud.'+verb,{} if verb=='close' else {'text':verb},sid)
@@ -105,6 +110,8 @@ def run(opts):
             complete(wait);covered.add('session.wait')
             call('session.wait',{'status':'completed'},sid)
             waiting=host.connect('session.wait',{'status':'blocked','timeoutMs':3000},sid);waiting.close()
+            timed_wait=host.rpc('session.wait',{'status':'blocked','timeoutMs':25},sid,ok=False)
+            assert timed_wait.get('code')=='timeout', timed_wait
             message=call('msg.send',{'text':'hello','paneID':right,'fromSession':sid,'fromPane':pane_id},sid)
             inbox=call('msg.read',{'paneID':right},sid)['messages'];assert inbox[0]['id']==message['id']
             call('msg.ack',{'paneID':right,'ids':[message['id']]},sid)
@@ -117,7 +124,37 @@ def run(opts):
             assert [m['id'] for m in popped2['messages']]==[message3['id']] and popped2['acknowledged']==1
             empty_ack=call('msg.read',{'paneID':right,'ack':True},sid)
             assert empty_ack['messages']==[] and empty_ack['acknowledged']==0
-            # Blocking msg.wait + replyTo correlation + immediate hit + timeout.
+            # msg.broadcast: explicit targets, sender exclusion, unknown target, unread metadata.
+            bc=call('msg.broadcast',{'text':'broadcast-one','targets':[sid],'pane':'right','fromSession':sid,'fromPane':pane_id,'excludeSender':False},sid)
+            assert bc['count']==1 and bc['delivered'][0]['session']==sid and bc['delivered'][0]['paneID']==right and bc['skipped']==[], bc
+            node=next(item for item in host.sessions() if item['id']==sid)
+            assert node['unreadMessages']>=1
+            assert next(s for s in node['surfaces'] if s['paneID']==right)['unreadMessages']==1
+            read=call('msg.read',{'paneID':right,'ack':True},sid)
+            assert [m['id'] for m in read['messages']]==[bc['delivered'][0]['id']] and read['remaining']==0
+            excluded=call('msg.broadcast',{'text':'broadcast-skip','targets':[sid],'pane':'right','fromSession':sid},sid)
+            assert excluded['count']==0 and excluded['skipped']==[{'session':sid,'reason':'sender'}], excluded
+            missing=call('msg.broadcast',{'text':'broadcast-missing','targets':['missing-session'],'fromSession':sid,'excludeSender':False},sid)
+            assert missing['count']==0 and missing['skipped'][0]['reason']=='session_not_found', missing
+            scoped=call('msg.broadcast',{'text':'broadcast-workspace','pane':'right','fromSession':sid,'excludeSender':False},sid)
+            assert scoped['count']>=1 and any(d['session']==sid for d in scoped['delivered']), scoped
+            call('msg.read',{'paneID':right,'ack':True},sid)
+            # msg.read fromSession/replyTo filters, timestamps, and per-pane capacity.
+            filtered_a=call('msg.send',{'text':'filter-a','paneID':right,'fromSession':'session-a','fromPane':'left'},sid)
+            filtered_b=call('msg.send',{'text':'filter-b','paneID':right,'fromSession':'session-b','fromPane':'left','replyTo':filtered_a['id']},sid)
+            assert isinstance(filtered_a['ts'],int) and filtered_a['ts']>0
+            by_sender=call('msg.read',{'paneID':right,'fromSession':'session-a'},sid)
+            assert [m['id'] for m in by_sender['messages']]==[filtered_a['id']] and by_sender['remaining']==2
+            by_reply=call('msg.read',{'paneID':right,'replyTo':filtered_a['id']},sid)
+            assert [m['id'] for m in by_reply['messages']]==[filtered_b['id']]
+            drained=call('msg.read',{'paneID':right,'ack':True,'limit':1000},sid)
+            assert len(drained['messages'])==2 and drained['remaining']==0
+            for i in range(256): call('msg.send',{'text':f'cap-{i}','paneID':right},sid)
+            overflow=host.rpc('msg.send',{'text':'cap-overflow','paneID':right},sid,ok=False)
+            assert overflow.get('code')=='inbox_full', overflow
+            capped=call('msg.read',{'paneID':right,'ack':True,'limit':1000},sid)
+            assert len(capped['messages'])==256 and capped['remaining']==0
+            # Blocking msg.wait + replyTo correlation + fromSession filter + timeout.
             correlated_id = message['id']
             wait_msg = host.connect('msg.wait',{'paneID':right,'replyTo':correlated_id,'ack':True,'timeoutMs':3000},sid)
             noise = call('msg.send',{'text':'unrelated','paneID':right,'fromSession':sid,'fromPane':pane_id},sid)
@@ -126,10 +163,18 @@ def run(opts):
             assert [m['id'] for m in wres['messages']]==[corr['id']] and wres['acknowledged']==1 and not wres['timedOut']
             leftover = call('msg.read',{'paneID':right,'ack':True},sid)
             assert [m['id'] for m in leftover['messages']]==[noise['id']]
+            wait_filtered = host.connect('msg.wait',{'paneID':right,'fromSession':'waiter-src','ack':True,'timeoutMs':3000},sid)
+            call('msg.send',{'text':'wait-other','paneID':right,'fromSession':'other','fromPane':'left'},sid)
+            call('msg.send',{'text':'wait-match','paneID':right,'fromSession':'waiter-src','fromPane':'left'},sid)
+            filtered_wait = complete(wait_filtered)
+            assert [m['text'] for m in filtered_wait['messages']]==['wait-match'] and filtered_wait['remaining']==1
+            call('msg.read',{'paneID':right,'ack':True},sid)
             timed = call('msg.wait',{'paneID':right,'timeoutMs':25},sid)
-            assert timed['timedOut'] is True and timed['messages']==[]
+            assert timed['timedOut'] is True and timed['messages']==[] and timed['remaining']==0
             compact_tree = call('tree',{'compact':True})['tree']
-            assert 'windows' not in compact_tree and compact_tree['workspaces'][0]['sessions'][0]['panes']
+            compact_session = compact_tree['workspaces'][0]['sessions'][0]
+            assert 'windows' not in compact_tree and compact_session['panes']
+            assert 'unreadMessages' in compact_session and all('unreadMessages' in pane for pane in compact_session['panes'])
             first_txt = call('session.text',{'lines':20},sid)
             delta_txt = call('session.text',{'lines':20,'afterRevision':first_txt['revision']},sid)
             assert delta_txt['unchanged'] is True and delta_txt['text']=='' and delta_txt['revision']==first_txt['revision']

@@ -17,12 +17,13 @@
 
 namespace {
 std::optional<int> generated_command_cli(int argc, char** argv) {
-    static constexpr std::array<std::string_view, 29> convenience{
+    static constexpr std::array<std::string_view, 35> convenience{
         "tree", "events", "events.read", "quick", "quick.type", "quick.text", "window.new", "workspace.new",
         "session.new", "session.companion.new", "session.select", "session.rename", "session.close",
         "session.split", "session.split.close", "session.scratch", "session.focus", "session.resize",
-        "session.type", "session.text", "session.status", "session.overlay.open", "session.overlay.close",
-        "pick.open", "pick.result", "pick.cancel", "ask.open", "ask.result", "ask.cancel"};
+        "session.type", "session.text", "session.status", "session.wait", "session.overlay.open",
+        "session.overlay.close", "pick.open", "pick.result", "pick.cancel", "ask.open", "ask.result",
+        "ask.cancel", "msg.send", "msg.broadcast", "msg.read", "msg.ack", "msg.wait"};
     const auto& registry = shellstead::command_registry().at("commands");
     const auto initial_args = std::span<char*>(argv, static_cast<std::size_t>(argc));
     std::string prefix, command;
