@@ -5901,3 +5901,90 @@ Mutates state: true.
 ```
 
 Events: message, tree.changed.
+
+## `shellstead.wheel`
+
+Internal GUI command: route a mouse-wheel gesture for a pane using the terminal's current mouse/alternate-screen state
+
+Target: pane (required).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "rows": {
+      "type": "integer",
+      "required": true,
+      "minimum": -256,
+      "maximum": 256,
+      "description": "Signed wheel rows; negative is wheel-up, positive is wheel-down, zero is a no-op"
+    },
+    "x": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Wheel position x in device pixels (required with y, cellWidth, cellHeight when mouse tracking is active)"
+    },
+    "y": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Wheel position y in device pixels (required with x, cellWidth, cellHeight when mouse tracking is active)"
+    },
+    "cellWidth": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 512,
+      "description": "Cell width in device pixels"
+    },
+    "cellHeight": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 512,
+      "description": "Cell height in device pixels"
+    },
+    "mods": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 63,
+      "default": 0,
+      "description": "Ghostty modifier bitmask: 1 Shift, 2 Ctrl, 4 Alt, 8 Super; Shift forces viewport scrolling"
+    }
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "route": {
+        "type": "string",
+        "enum": [
+          "mouse",
+          "alt_scroll",
+          "viewport",
+          "none"
+        ]
+      },
+      "rows": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "route",
+      "rows"
+    ]
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "geometry_required": "mouse tracking is active but x/y/cellWidth/cellHeight were omitted",
+    "encoding_failed": "the terminal encoder could not allocate or encode wheel input",
+    "pane_unavailable": "the pane is missing, exited (for app-routed wheel), or its input queue is unavailable"
+  },
+  "together": [
+    [
+      "x",
+      "y",
+      "cellWidth",
+      "cellHeight"
+    ]
+  ]
+}
+```
