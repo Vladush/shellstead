@@ -2569,6 +2569,13 @@ ApplicationWindow {
                     }
                 }
             }
+            Label {
+                objectName: "aboutAuthorLabel"
+                text: "© 2026 Vladimir Orlinski · MIT License"
+                font.pixelSize: 12
+                color: app.mutedColor
+                Layout.fillWidth: true
+            }
         }
     }
     Dialog {

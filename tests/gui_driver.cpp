@@ -619,6 +619,9 @@ int main(int argc,char**argv) {
                     find("aboutVersionLabel")->property("text").toString() ==
                         QStringLiteral("v") + QStringLiteral(SHELLSTEAD_FULL_VERSION),
                     "about dialog missing complete application version");
+            require(find("aboutAuthorLabel") &&
+                    find("aboutAuthorLabel")->property("text").toString().contains(QStringLiteral("Vladimir Orlinski")),
+                    "about dialog missing author attribution");
             require(find("aboutWebEngineLabel") &&
                     find("aboutWebEngineLabel")->property("text").toString() == webenginePlugin.summary,
                     "about dialog missing expected WebEngine status");
