@@ -152,6 +152,30 @@ async def sdk(opts,host):
                     assert len(ctools.tools)==5
                     for t in ctools.tools: Draft202012Validator.check_schema(t.input_schema)
                     assert len(json.dumps([t.model_dump(by_alias=True,exclude_none=True) for t in ctools.tools])) < 10000
+                # Verify --profile minimal: 4 tools without --allow-raw-rpc, <4500 bytes, digest tree + delta + help + exec wake.
+                mparams=StdioServerParameters(command=opts.cli,args=['mcp','--profile','minimal','--compact-replies','--socket',host.endpoint,'--token-file',str(host.token_path)])
+                async with Client(mparams,mode='auto') as mclient:
+                    mtools=await mclient.list_tools()
+                    mnames=[t.name for t in mtools.tools]
+                    assert mnames==['inspect','msg','pane','exec'], mnames
+                    for t in mtools.tools: Draft202012Validator.check_schema(t.input_schema)
+                    msize=len(json.dumps([t.model_dump(by_alias=True,exclude_none=True) for t in mtools.tools]))
+                    assert msize < 4500, msize
+                    hlp=await mclient.call_tool('inspect',{'op':'help'})
+                    assert not hlp.is_error and hlp.structured_content['result']['profile']=='minimal'
+                    tr1=await mclient.call_tool('inspect',{'op':'tree','format':'digest'})
+                    assert not tr1.is_error and tr1.structured_content['result']['unchanged'] is False
+                    pane0=tr1.structured_content['result']['tree']['workspaces'][0]['sessions'][0]['panes'][0]
+                    assert pane0['cols']>0 and pane0['rows']>0 and pane0['gen']>=1
+                    tr2=await mclient.call_tool('inspect',{'op':'tree','delta':True})
+                    assert not tr2.is_error and tr2.structured_content['result']['unchanged'] is True
+                    wake=await mclient.call_tool('exec',{'targets':[sid],'text':'echo minimal_wake','guardActive':False})
+                    assert not wake.is_error and sid in wake.structured_content['result']['woken']
+                # Startup-only --allow-raw-rpc adds raw_rpc as 5th tool in minimal profile.
+                mrparams=StdioServerParameters(command=opts.cli,args=['mcp','--profile','minimal','--allow-raw-rpc','--socket',host.endpoint,'--token-file',str(host.token_path)])
+                async with Client(mrparams,mode='auto') as mrclient:
+                    mrtools=await mrclient.list_tools()
+                    assert [t.name for t in mrtools.tools]==['inspect','msg','pane','exec','raw_rpc']
             response=await client.call_tool('shellstead_status',{'operation':'session.status','target':sid,'status':'completed'})
             assert not response.is_error
             response=await client.call_tool('raw_rpc',{'cmd':'session.close','target':sid})
@@ -226,7 +250,31 @@ def run(opts):
             assert json.loads(overflow_line)['error']['code']==-32600
             proc.wait(timeout=3);assert proc.returncode==0
             proc.stdin.close()
-            print('PASS: official MCP SDK legacy/modern clients, grouped schemas, malformed input, metadata, concurrent ping and cancellation')
+            # --external-peer opt-in MCP lifecycle: joins on startup, appears in tree externalPeers, leaves cleanly on EOF.
+            ext_env = os.environ.copy()
+            ext_env.pop('SHELLSTEAD_PANE_TOKEN_FILE', None)
+            ext_env['SHELLSTEAD_EXTERNAL_NAME'] = 'mcp-ext-test'
+            ext_proc = subprocess.Popen(
+                [opts.cli,'mcp','--socket',host.endpoint,'--token-file',str(host.token_path),'--profile','minimal','--external-peer'],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=ext_env)
+            try:
+                ext_proc.stdin.write(json.dumps({'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'ext-test','version':'1'}}})+'\n')
+                ext_proc.stdin.flush()
+                assert 'result' in json.loads(ext_proc.stdout.readline())
+                ext_proc.stdin.write(json.dumps({'jsonrpc':'2.0','method':'notifications/initialized'})+'\n')
+                ext_proc.stdin.write(json.dumps({'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'inspect','arguments':{'op':'version'}}})+'\n')
+                ext_proc.stdin.flush()
+                ver_resp = json.loads(ext_proc.stdout.readline())['result']['structuredContent']
+                assert ver_resp['ok'] and ver_resp['result']['identity']['origin'] == 'external', ver_resp
+                ext_peer_id = ver_resp['result']['identity']['peerID']
+                assert any(p['id'] == ext_peer_id for p in host.rpc('tree')['tree']['externalPeers'])
+                ext_proc.stdin.close()
+                ext_proc.wait(timeout=5)
+                assert ext_proc.returncode == 0
+                assert all(p['id'] != ext_peer_id for p in host.rpc('tree')['tree']['externalPeers'])
+            finally:
+                if ext_proc.poll() is None: ext_proc.kill(); ext_proc.wait()
+            print('PASS: official MCP SDK legacy/modern clients, grouped schemas, malformed input, metadata, concurrent ping, cancellation, and --external-peer')
         finally:
             if proc and proc.poll() is None:proc.kill();proc.wait()
             host.stop()

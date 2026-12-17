@@ -27,11 +27,19 @@ struct ServerOptions {
     std::string token_path;
     bool unix_enabled = true; // Explicit TCP-only testing/embedding mode; never an automatic fallback.
     std::size_t max_deferred_requests = 64; // Shared by every deferred reply type.
+    std::size_t max_keepalive_connections = 64; // Idle persistent connections parked outside worker pool.
+    int keepalive_idle_ms = 60000; // Idle eviction timeout for parked keep-alive sockets.
+};
+struct PeerCredentials {
+    int pid = -1;
+    bool is_tcp = false;
 };
 class ControlServer {
 public:
     using Handler = std::function<ControlReply(const Json&)>;
+    using ContextHandler = std::function<ControlReply(const Json&, const PeerCredentials&)>;
     ControlServer(ServerOptions, Handler);
+    ControlServer(ServerOptions, ContextHandler);
     ~ControlServer();
     ControlServer(const ControlServer&) = delete;
     ControlServer& operator=(const ControlServer&) = delete;
@@ -47,4 +55,23 @@ private:
 };
 // A tcp://127.0.0.1:PORT endpoint is a loopback TCP transport for platforms without AF_UNIX.
 [[nodiscard]] std::string rpc(std::string_view endpoint, const Json& request, int timeout_seconds = 5, std::stop_token cancel = {});
+
+// Persistent NDJSON fast-lane client with reconnect-on-EOF.
+// Thread-safe (internal leaf mutex); intended for non-blocking RPCs.
+class KeepAliveClient {
+public:
+    explicit KeepAliveClient(std::string endpoint);
+    ~KeepAliveClient() noexcept;
+    KeepAliveClient(const KeepAliveClient&) = delete;
+    KeepAliveClient& operator=(const KeepAliveClient&) = delete;
+    KeepAliveClient(KeepAliveClient&&) = delete;
+    KeepAliveClient& operator=(KeepAliveClient&&) = delete;
+
+    [[nodiscard]] std::string rpc(const Json& request, int timeout_seconds = 5, std::stop_token cancel = {});
+    void close() noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 }

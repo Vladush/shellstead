@@ -90,6 +90,8 @@ ApplicationWindow {
     onSidebarPreferredWidthChanged: app.scheduleGuiLayoutSave()
     property string lastMultiPanelSwarmMode: "main-stack"
     onLastMultiPanelSwarmModeChanged: app.scheduleGuiLayoutSave()
+    property string titleMode: "smart"
+    onTitleModeChanged: app.scheduleGuiLayoutSave()
     property var savedGuiLayout: ({})
     property bool guiLayoutReady: false
     property bool swarmsHydrated: false
@@ -117,6 +119,7 @@ ApplicationWindow {
         const saved = controller.loadGuiLayout() || ({})
         app.savedGuiLayout = saved
         if (saved.lastMultiPanelSwarmMode) app.lastMultiPanelSwarmMode = saved.lastMultiPanelSwarmMode
+        if (saved.titleMode === "smart" || saved.titleMode === "name-only") app.titleMode = saved.titleMode
         if (saved.sidebarVisible !== undefined) app.sidebarVisible = !!saved.sidebarVisible
         if (saved.sidebarPreferredWidth !== undefined) app.sidebarPreferredWidth = Math.round(saved.sidebarPreferredWidth)
         if (saved.window) {
@@ -364,6 +367,7 @@ ApplicationWindow {
             sidebarVisible: !!app.sidebarVisible,
             sidebarPreferredWidth: Math.round(app.sidebarPreferredWidth),
             lastMultiPanelSwarmMode: app.lastMultiPanelSwarmMode || "main-stack",
+            titleMode: app.titleMode === "name-only" ? "name-only" : "smart",
             swarms: swarms
         }
     }
@@ -1149,6 +1153,51 @@ ApplicationWindow {
         workspaceMenu.workspaceFlagged = !!ws.flagged
         workspaceMenu.popup(sourceItem, x, y)
     }
+    function sessionById(sessionId) {
+        if (!sessionId) return null
+        const spaces = controller.workspaces || []
+        for (let wi = 0; wi < spaces.length; ++wi) {
+            const sessions = spaces[wi].sessions || []
+            for (let ri = 0; ri < sessions.length; ++ri) {
+                const s = sessions[ri]
+                if (!s) continue
+                if (s.id === sessionId) return s
+                const comps = s.companions || []
+                for (let ci = 0; ci < comps.length; ++ci) {
+                    if (comps[ci] && comps[ci].id === sessionId) return comps[ci]
+                }
+            }
+        }
+        return null
+    }
+    function closureUnreadCount(sessionObj) {
+        if (!sessionObj) return 0
+        let total = controller.sessionUnreadCount(sessionObj)
+        const comps = sessionObj.companions || []
+        for (let i = 0; i < comps.length; ++i) {
+            total += controller.sessionUnreadCount(comps[i] || ({}))
+        }
+        return total
+    }
+    function requestCloseSession(sessionObj, fallbackId) {
+        const targetId = (sessionObj && sessionObj.id) ? sessionObj.id : (fallbackId || "")
+        if (!targetId) return
+        const resolved = (sessionObj && sessionObj.id) ? sessionObj : app.sessionById(targetId)
+        const unread = app.closureUnreadCount(resolved)
+        if (unread > 0) {
+            closeUnreadDialog.openFor(targetId, (resolved && resolved.name) ? resolved.name : "session", unread)
+            return
+        }
+        controller.command("session.close", {}, targetId)
+    }
+    function externalPeerAgentChip(peer) {
+        if (!peer || app.titleMode === "name-only") return ""
+        const agent = peer.agent
+        if (!agent) return ""
+        if (agent.role) return String(agent.role)
+        if (agent.harness && agent.model) return String(agent.harness) + "·" + String(agent.model)
+        return String(agent.harness || agent.model || "")
+    }
     function openSessionMenu(session, workspaceId, sourceItem, x, y) {
         if (!session) return
         sessionMenu.sessionId = session.id || ""
@@ -1160,6 +1209,7 @@ ApplicationWindow {
         sessionMenu.splitAxis = session.splitAxis || "vertical"
         sessionMenu.isScratch = !!session.scratch
         sessionMenu.isFlagged = !!session.flagged
+        sessionMenu.isNameLocked = !!session.nameLocked
         sessionMenu.popup(sourceItem, x, y)
     }
     Connections {
@@ -1464,11 +1514,13 @@ ApplicationWindow {
                                         width: parent.width; spacing: 2
                                         ItemDelegate {
                                             id: sessionEntry
+                                            readonly property bool isExited: controller.isSessionExited(modelData)
                                             objectName: "sessionEntry-" + modelData.id
                                             width: parent.width; highlighted: modelData.active
                                             leftPadding: (modelData.tint && modelData.tint.length > 0) ? 14 : 10
-                                            text: (modelData.flagged ? "⚑ " : "") + app.statusGlyph(modelData) + "   " + modelData.name
-                                            palette.text: app.statusColor(modelData)
+                                            rightPadding: controller.sessionUnreadCount(modelData) > 0 ? 34 : 10
+                                            text: (modelData.flagged ? "⚑ " : "") + (isExited ? "○" : app.statusGlyph(modelData)) + "   " + modelData.name + (isExited ? " (exited)" : "")
+                                            palette.text: isExited ? app.mutedColor : app.statusColor(modelData)
                                             onClicked: app.selectSession(modelData.id)
                                             ToolTip.visible: hovered; ToolTip.text: app.sessionTooltip(modelData)
                                             Rectangle {
@@ -1476,6 +1528,24 @@ ApplicationWindow {
                                                 anchors { left: parent.left; top: parent.top; bottom: parent.bottom; leftMargin: 4; topMargin: 4; bottomMargin: 4 }
                                                 width: 3; radius: 1.5
                                                 color: (modelData.tint && modelData.tint.length > 0) ? modelData.tint : "transparent"
+                                            }
+                                            Rectangle {
+                                                id: sessionUnreadBadge
+                                                objectName: "sidebarUnread-" + modelData.id
+                                                readonly property int unreadCount: controller.sessionUnreadCount(modelData)
+                                                visible: unreadCount > 0
+                                                opacity: 1.0
+                                                anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+                                                height: 16; width: Math.max(18, sessionUnreadText.implicitWidth + 8); radius: 8
+                                                color: app.brandColor
+                                                Label {
+                                                    id: sessionUnreadText
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: controller.formatUnreadBadge(sessionUnreadBadge.unreadCount)
+                                                    font.pixelSize: 10; font.bold: true
+                                                    color: app.isLight ? "#ffffff" : "#0b121b"
+                                                }
                                             }
                                             MouseArea {
                                                 anchors.fill: parent
@@ -1488,11 +1558,13 @@ ApplicationWindow {
                                             delegate: ItemDelegate {
                                                 id: companionEntry
                                                 required property var modelData
+                                                readonly property bool isExited: controller.isSessionExited(modelData)
                                                 objectName: "sessionEntry-" + modelData.id
                                                 x: 17; width: parent.width - 17; highlighted: modelData.active
                                                 leftPadding: (modelData.tint && modelData.tint.length > 0) ? 14 : 10
-                                                text: (modelData.flagged ? "⚑ " : "") + app.statusGlyph(modelData) + "   " + modelData.name
-                                                palette.text: app.statusColor(modelData)
+                                                rightPadding: controller.sessionUnreadCount(modelData) > 0 ? 34 : 10
+                                                text: (modelData.flagged ? "⚑ " : "") + (isExited ? "○" : app.statusGlyph(modelData)) + "   " + modelData.name + (isExited ? " (exited)" : "")
+                                                palette.text: isExited ? app.mutedColor : app.statusColor(modelData)
                                                 onClicked: app.selectSession(modelData.id)
                                                 ToolTip.visible: hovered; ToolTip.text: app.sessionTooltip(modelData)
                                                 Rectangle {
@@ -1500,6 +1572,24 @@ ApplicationWindow {
                                                     anchors { left: parent.left; top: parent.top; bottom: parent.bottom; leftMargin: 4; topMargin: 4; bottomMargin: 4 }
                                                     width: 3; radius: 1.5
                                                     color: (modelData.tint && modelData.tint.length > 0) ? modelData.tint : "transparent"
+                                                }
+                                                Rectangle {
+                                                    id: companionUnreadBadge
+                                                    objectName: "sidebarUnread-" + modelData.id
+                                                    readonly property int unreadCount: controller.sessionUnreadCount(modelData)
+                                                    visible: unreadCount > 0
+                                                    opacity: 1.0
+                                                    anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+                                                    height: 16; width: Math.max(18, companionUnreadText.implicitWidth + 8); radius: 8
+                                                    color: app.brandColor
+                                                    Label {
+                                                        id: companionUnreadText
+                                                        anchors.centerIn: parent
+                                                        textFormat: Text.PlainText
+                                                        text: controller.formatUnreadBadge(companionUnreadBadge.unreadCount)
+                                                        font.pixelSize: 10; font.bold: true
+                                                        color: app.isLight ? "#ffffff" : "#0b121b"
+                                                    }
                                                 }
                                                 MouseArea {
                                                     anchors.fill: parent
@@ -1512,10 +1602,114 @@ ApplicationWindow {
                                 }
                             }
                         }
+                        Column {
+                            id: externalPeersSection
+                            objectName: "externalPeersSection"
+                            width: parent.width
+                            spacing: 4
+                            visible: (controller.externalPeers || []).length > 0
+                            Rectangle { width: parent.width; height: 1; color: app.borderColor }
+                            Label {
+                                text: "EXTERNAL"
+                                font.pixelSize: 11
+                                font.letterSpacing: 1.2
+                                color: app.mutedColor
+                                topPadding: 4
+                            }
+                            Repeater {
+                                model: controller.externalPeers || []
+                                delegate: Rectangle {
+                                    id: externalPeerRow
+                                    required property var modelData
+                                    readonly property int peerUnread: Number(modelData.unreadMessages || 0)
+                                    readonly property string peerChip: app.externalPeerAgentChip(modelData)
+                                    objectName: "externalPeerEntry-" + (modelData.id || "")
+                                    width: parent.width
+                                    height: 30
+                                    radius: 4
+                                    color: extPeerMouse.containsMouse ? app.cardHoverColor : "transparent"
+                                    border.color: app.borderColor
+                                    border.width: 1
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8; anchors.rightMargin: 8
+                                        spacing: 6
+                                        Label {
+                                            textFormat: Text.PlainText
+                                            text: "⇄"
+                                            font.pixelSize: 12
+                                            color: app.brandColor
+                                        }
+                                        Rectangle {
+                                            height: 15
+                                            implicitWidth: extTagLabel.implicitWidth + 6
+                                            radius: 3
+                                            color: app.isLight ? "#dbeafe" : "#1f324d"
+                                            Label {
+                                                id: extTagLabel
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: "EXT"
+                                                font.pixelSize: 9
+                                                font.bold: true
+                                                color: app.isLight ? "#1d4ed8" : "#93c5fd"
+                                            }
+                                        }
+                                        Label {
+                                            textFormat: Text.PlainText
+                                            text: modelData.name || modelData.id || "external"
+                                            font.pixelSize: 12
+                                            color: app.textColor
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                        Label {
+                                            visible: externalPeerRow.peerChip.length > 0 && externalPeerRow.width >= 200
+                                            textFormat: Text.PlainText
+                                            text: externalPeerRow.peerChip
+                                            font.pixelSize: 10
+                                            color: app.mutedColor
+                                            elide: Text.ElideRight
+                                            Layout.maximumWidth: 72
+                                        }
+                                        Rectangle {
+                                            objectName: "externalUnread-" + (modelData.id || "")
+                                            visible: externalPeerRow.peerUnread > 0
+                                            height: 16
+                                            implicitWidth: Math.max(18, extUnreadLabel.implicitWidth + 8)
+                                            radius: 8
+                                            color: app.brandColor
+                                            Label {
+                                                id: extUnreadLabel
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: controller.formatUnreadBadge(externalPeerRow.peerUnread)
+                                                font.pixelSize: 10
+                                                font.bold: true
+                                                color: app.isLight ? "#ffffff" : "#0b121b"
+                                            }
+                                        }
+                                    }
+                                    ToolTip.visible: extPeerMouse.containsMouse
+                                    ToolTip.text: (modelData.name || "external") + " (" + (modelData.id || "") + ") — connected" + (externalPeerRow.peerUnread > 0 ? (" · " + externalPeerRow.peerUnread + " unread") : "")
+                                    MouseArea {
+                                        id: extPeerMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        acceptedButtons: Qt.RightButton
+                                        onClicked: function(mouse) {
+                                            externalPeerMenu.peerId = modelData.id || ""
+                                            externalPeerMenu.peerName = modelData.name || modelData.id || "external"
+                                            externalPeerMenu.popup(externalPeerRow, mouse.x, mouse.y)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Button { text: "+ Companion"; Layout.fillWidth: true; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.companion.new", {name: "companion"}) }
-                Button { text: controller.selectedSession.parentID ? "Close panel" : "Close session"; Layout.fillWidth: true; enabled: !!controller.selectedSession.id; onClicked: controller.command("session.close", {}) }
+                Button { text: controller.selectedSession.parentID ? "Close panel" : "Close session"; Layout.fillWidth: true; enabled: !!controller.selectedSession.id; onClicked: app.requestCloseSession(controller.selectedSession, controller.selectedSession.id) }
                 Label { text: controller.connected ? "● Connected" : "○ Reconnecting…"; color: controller.connected ? app.brandColor : (app.isLight ? "#b45309" : "#f5b861"); font.pixelSize: 11 }
             }
         }
@@ -1573,9 +1767,10 @@ ApplicationWindow {
                     readonly property int tileTotal: parent ? parent.tileTotal : 0
                     readonly property string rootId: parent ? parent.rootId : ""
                     readonly property bool tileActive: !!tileSession.active || (controller.selectedSession.id === tileSession.id)
+                    readonly property bool tileExited: controller.isSessionExited(tileSession)
                     objectName: "swarmTile-" + (tileSession.id || "")
-                    color: app.cardColor
-                    border.color: tileActive ? app.brandColor : app.borderColor
+                    color: tileExited ? (app.isLight ? "#eef2f6" : "#131922") : app.cardColor
+                    border.color: tileActive ? app.brandColor : (tileExited ? (app.isLight ? "#a3b1c2" : "#384457") : app.borderColor)
                     border.width: tileActive ? 2 : 1
                     radius: 4
                     ColumnLayout {
@@ -1584,6 +1779,8 @@ ApplicationWindow {
                         spacing: 4
                         RowLayout {
                             id: tileBar
+                            readonly property string chipText: controller.agentChipText(tileSession, app.titleMode)
+                            readonly property int unreadCount: controller.sessionUnreadCount(tileSession)
                             Layout.fillWidth: true
                             spacing: 4
                             Rectangle {
@@ -1595,13 +1792,75 @@ ApplicationWindow {
                             }
                             Label {
                                 textFormat: Text.PlainText
-                                text: (tileSession.flagged ? "⚑ " : "") + app.statusGlyph(tileSession) + " " + (tileSession.name || "panel")
-                                color: app.statusColor(tileSession)
+                                text: (tileSession.flagged ? "⚑ " : "") + (tileCard.tileExited ? "○" : app.statusGlyph(tileSession)) + " " + (tileSession.name || "panel")
+                                color: tileCard.tileExited ? app.mutedColor : app.statusColor(tileSession)
+                                opacity: tileCard.tileExited ? 0.72 : 1.0
                                 font.pixelSize: 12
                                 font.bold: tileActive
                                 elide: Text.ElideRight
-                                Layout.minimumWidth: 20
+                                Layout.minimumWidth: 40
                                 Layout.fillWidth: true
+                            }
+                            Rectangle {
+                                id: tileExitedBadge
+                                objectName: "tileExitedBadge-" + (tileSession.id || "")
+                                visible: tileCard.tileExited
+                                height: 16
+                                implicitWidth: tileExitedLabel.implicitWidth + 8
+                                radius: 3
+                                color: "transparent"
+                                border.color: app.mutedColor
+                                border.width: 1
+                                Label {
+                                    id: tileExitedLabel
+                                    anchors.centerIn: parent
+                                    textFormat: Text.PlainText
+                                    text: "EXITED"
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                    color: app.mutedColor
+                                }
+                            }
+                            Rectangle {
+                                id: tileAgentChip
+                                objectName: "tileAgentChip-" + (tileSession.id || "")
+                                visible: !tileCard.tileExited && tileBar.chipText.length > 0 && tileBar.width >= 260
+                                height: 18
+                                Layout.maximumWidth: Math.max(60, Math.round(tileBar.width * 0.28))
+                                implicitWidth: Math.min(Layout.maximumWidth, tileAgentChipLabel.implicitWidth + 10)
+                                radius: 4
+                                color: app.isLight ? "#e6ecf4" : "#222d3d"
+                                border.color: app.borderColor
+                                border.width: 1
+                                Label {
+                                    id: tileAgentChipLabel
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 5; anchors.rightMargin: 5
+                                    verticalAlignment: Text.AlignVCenter
+                                    textFormat: Text.PlainText
+                                    text: tileBar.chipText
+                                    font.pixelSize: 10
+                                    color: app.mutedColor
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            Rectangle {
+                                id: tileUnreadBadge
+                                objectName: "tileUnread-" + (tileSession.id || "")
+                                visible: tileBar.unreadCount > 0
+                                height: 16
+                                implicitWidth: Math.max(18, tileUnreadLabel.implicitWidth + 8)
+                                radius: 8
+                                color: app.brandColor
+                                Label {
+                                    id: tileUnreadLabel
+                                    anchors.centerIn: parent
+                                    textFormat: Text.PlainText
+                                    text: controller.formatUnreadBadge(tileBar.unreadCount)
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    color: app.isLight ? "#ffffff" : "#0b121b"
+                                }
                             }
                             Label {
                                 visible: tileIndex === 0
@@ -1663,12 +1922,13 @@ ApplicationWindow {
                                 palette.buttonText: hovered ? "#ff8b8b" : app.mutedColor
                                 ToolTip.visible: hovered
                                 ToolTip.text: tileSession.parentID ? "Close panel" : "Close session"
-                                onClicked: controller.command("session.close", {}, tileSession.id)
+                                onClicked: app.requestCloseSession(tileSession, tileSession.id)
                             }
                         }
                         SessionView {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            opacity: tileCard.tileExited ? 0.65 : 1.0
                             session: tileCard.tileSession
                             isActiveTile: tileCard.tileActive
                             overlayOwner: app
@@ -2130,7 +2390,7 @@ ApplicationWindow {
                                                         palette.buttonText: hovered ? "#ff8b8b" : app.mutedColor
                                                         ToolTip.visible: hovered
                                                         ToolTip.text: dashTile.isPanel ? "Close panel" : "Close session"
-                                                        onClicked: controller.command("session.close", {}, dashTile.modelData.id)
+                                                        onClicked: app.requestCloseSession(dashTile.modelData, dashTile.modelData.id)
                                                     }
                                                 }
                                                 SessionView {
@@ -2300,6 +2560,12 @@ ApplicationWindow {
             enabled: app.hasHiddenCompanions(app.currentRootSession, app.swarmHidden)
             onTriggered: app.unhideAllTiles(app.currentRootSession)
         }
+        MenuSeparator {}
+        MenuItem {
+            objectName: "layoutMenuTitleMode"
+            text: app.titleMode === "name-only" ? "Title chips: Name only (switch to Smart)" : "Title chips: Smart (switch to Name only)"
+            onTriggered: app.titleMode = (app.titleMode === "name-only" ? "smart" : "name-only")
+        }
     }
     Menu {
         id: sessionMenu
@@ -2313,6 +2579,7 @@ ApplicationWindow {
         property string splitAxis: "vertical"
         property bool isScratch: false
         property bool isFlagged: false
+        property bool isNameLocked: false
         MenuItem {
             objectName: "sessionMenuSelect"
             text: "Activate"
@@ -2390,8 +2657,15 @@ ApplicationWindow {
         }
         MenuItem {
             objectName: "sessionMenuRename"
-            text: "Rename…"
+            text: sessionMenu.isNameLocked ? "Rename… (locked)" : "Rename…"
             onTriggered: renameDialog.openFor("session.rename", sessionMenu.sessionId, "Rename session", sessionMenu.sessionName)
+        }
+        MenuItem {
+            objectName: "sessionMenuUnlockName"
+            text: "Unlock name"
+            visible: sessionMenu.isNameLocked
+            height: visible ? implicitHeight : 0
+            onTriggered: controller.command("session.rename", {name: sessionMenu.sessionName, source: "gui", lock: false}, sessionMenu.sessionId)
         }
         MenuSeparator {}
         MenuItem {
@@ -2442,7 +2716,58 @@ ApplicationWindow {
         MenuItem {
             objectName: "sessionMenuClose"
             text: "Close session"
-            onTriggered: controller.command("session.close", {}, sessionMenu.sessionId)
+            onTriggered: app.requestCloseSession(null, sessionMenu.sessionId)
+        }
+    }
+    Menu {
+        id: externalPeerMenu
+        objectName: "externalPeerMenu"
+        property string peerId: ""
+        property string peerName: ""
+        MenuItem {
+            objectName: "externalPeerDisconnect"
+            text: "Disconnect external peer"
+            onTriggered: if (externalPeerMenu.peerId) controller.command("peer", {action: "leave", peerID: externalPeerMenu.peerId})
+        }
+    }
+    Dialog {
+        id: closeUnreadDialog
+        objectName: "closeUnreadDialog"
+        anchors.centerIn: parent
+        modal: true
+        title: "Unread inbox messages"
+        property string targetId: ""
+        property string sessionName: ""
+        property int unreadCount: 0
+        function openFor(targetId, sessionName, unreadCount) {
+            closeUnreadDialog.targetId = targetId
+            closeUnreadDialog.sessionName = sessionName
+            closeUnreadDialog.unreadCount = unreadCount
+            closeUnreadDialog.open()
+        }
+        standardButtons: Dialog.Cancel
+        footer: DialogButtonBox {
+            Button {
+                text: "Cancel"
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            Button {
+                objectName: "closeUnreadConfirmButton"
+                text: "Discard & Close"
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        Label {
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            width: 340
+            text: "\"" + closeUnreadDialog.sessionName + "\" has " + closeUnreadDialog.unreadCount +
+                  " unread inbox message(s). Close anyway and discard unread messages?"
+        }
+        onAccepted: {
+            if (closeUnreadDialog.targetId) {
+                controller.command("session.close", {guardUnread: true, force: true}, closeUnreadDialog.targetId)
+            }
         }
     }
     Dialog {
@@ -2481,7 +2806,10 @@ ApplicationWindow {
         onAccepted: {
             const clean = renameInput.text.replace(/[\x00-\x1f\x7f]+/g, " ").trim()
             if (clean && renameDialog.commandName && renameDialog.targetId) {
-                controller.command(renameDialog.commandName, {name: clean}, renameDialog.targetId)
+                const payload = renameDialog.commandName === "session.rename"
+                    ? {name: clean, source: "gui"}
+                    : {name: clean}
+                controller.command(renameDialog.commandName, payload, renameDialog.targetId)
             }
         }
     }

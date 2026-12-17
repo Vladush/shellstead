@@ -231,9 +231,10 @@ def blocked_input(fixture):
     sid = fixture.session('blocked-input')
     child, _ = fixture.foreground(sid, 'blocked-input')
     # Readiness is written after ICANON/ECHO are disabled. The child never
-    # reads stdin, so 800 kB cannot drain through the finite PTY input buffer.
+    # reads stdin, so 64 kB (the schema-max session.type text) cannot drain
+    # through the finite PTY input buffer.
     # The backend unit test supplies the exact blocked-write/cancel barrier.
-    host.rpc('session.type', {'text': 'x' * 800_000, 'pane': 'left'}, sid)
+    host.rpc('session.type', {'text': 'x' * 65536, 'pane': 'left'}, sid)
     assert_retired(host, 'blocked input / session.close',
                    lambda: host.rpc('session.close', target=sid), [child])
 
@@ -351,7 +352,7 @@ def shutdown(fixture):
     host = fixture.host
     sid = fixture.session('shutdown-input')
     child, _ = fixture.foreground(sid, 'shutdown-input')
-    host.rpc('session.type', {'text': 'x' * 800_000, 'pane': 'left'}, sid)
+    host.rpc('session.type', {'text': 'x' * 65536, 'pane': 'left'}, sid)
     begin = time.monotonic()
     host.shutdown()
     duration = time.monotonic() - begin

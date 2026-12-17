@@ -324,9 +324,16 @@ inline bool schema_matches_impl(const Json& value, const Json& schema, int depth
         return detail::validation_error("invalid request: expected object with string cmd", -32600);
     }
     for (auto it = request.begin(); it != request.end(); ++it) {
-        if (it.key() != "cmd" && it.key() != "target" && it.key() != "args" && it.key() != "token") {
+        if (it.key() != "cmd" && it.key() != "target" && it.key() != "args" &&
+            it.key() != "token" && it.key() != "paneToken" && it.key() != "keepAlive") {
             return detail::validation_error("invalid argument: " + it.key(), -32602);
         }
+    }
+    if (const auto pt = request.find("paneToken"); pt != request.end() && !pt->is_string()) {
+        return detail::validation_error("invalid argument: paneToken", -32602);
+    }
+    if (const auto ka = request.find("keepAlive"); ka != request.end() && !ka->is_boolean()) {
+        return detail::validation_error("invalid argument: keepAlive", -32602);
     }
     const std::string& raw = cmd_it->get_ref<const std::string&>();
     const auto& commands = command_registry().at("commands");

@@ -274,6 +274,10 @@ public:
         job_.reset();
     }
 
+    [[nodiscard]] int child_pid() const noexcept override {
+        return process_ ? static_cast<int>(GetProcessId(process_.get())) : -1;
+    }
+
 private:
     UniqueCHandle<HPCON, ClosePseudoConsole> pc_;
     win::Handle in_, out_, process_, job_, stop_read_, stop_write_, stop_wait_;

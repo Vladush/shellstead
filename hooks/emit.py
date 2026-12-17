@@ -82,6 +82,31 @@ def main():
                 argv += ['--pane-id', env('PANE_ID')]
             subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=1.5, check=False, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            # Optional structured PaneAgent reporting from hook CLI flags or SHELLSTEAD_AGENT_* env.
+            clear_agent = '--clear-agent' in sys.argv[1:]
+            def opt_value(flag, env_suffix):
+                if flag in sys.argv[1:]:
+                    idx = sys.argv.index(flag)
+                    if idx + 1 < len(sys.argv) and not sys.argv[idx + 1].startswith('--'):
+                        return sys.argv[idx + 1]
+                return env(env_suffix) or ''
+            harness = opt_value('--harness', 'AGENT_HARNESS')
+            model = opt_value('--model', 'AGENT_MODEL')
+            effort = opt_value('--effort', 'AGENT_EFFORT')
+            role = opt_value('--role', 'AGENT_ROLE')
+            if clear_agent or harness or model or effort or role:
+                agent_argv = [cli, 'session', 'agent', '--target', session, '--source', 'hook']
+                if env('PANE_ID'):
+                    agent_argv += ['--pane-id', env('PANE_ID')]
+                if clear_agent:
+                    agent_argv += ['--clear']
+                else:
+                    if harness: agent_argv += ['--harness', harness]
+                    if model: agent_argv += ['--model', model]
+                    if effort: agent_argv += ['--effort', effort]
+                    if role: agent_argv += ['--role', role]
+                subprocess.run(agent_argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=1.5, check=False, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             pass
     if antigravity:

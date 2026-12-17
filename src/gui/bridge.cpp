@@ -325,9 +325,20 @@ Bridge::Bridge(std::string endpoint, std::string token, std::string window,
         });
         trayRetryTimer_->start();
     }
+    metadataCoalesceTimer_ = std::make_unique<QTimer>(this);
+    metadataCoalesceTimer_->setSingleShot(true);
+    metadataCoalesceTimer_->setInterval(16);
+    connect(metadataCoalesceTimer_.get(), &QTimer::timeout, this, [this] {
+        lastMetadataEmit_ = std::chrono::steady_clock::now();
+        emit stateChanged();
+    });
     worker_ = std::jthread([this](std::stop_token stop) { loop(stop); });
 }
 Bridge::~Bridge() {
+    if (metadataCoalesceTimer_) {
+        metadataCoalesceTimer_->stop();
+        metadataCoalesceTimer_.reset();
+    }
     if (trayRetryTimer_) {
         trayRetryTimer_->stop();
         trayRetryTimer_.reset();
@@ -407,6 +418,67 @@ QVariantMap Bridge::loadGuiLayout() const {
 void Bridge::saveGuiLayout(const QVariantMap& state) {
     if (guiLayoutPath_.isEmpty()) return;
     shellstead::save_gui_layout(guiLayoutPath_, state);
+}
+QString Bridge::formatUnreadBadge(int count) {
+    if (count <= 0) return {};
+    if (count > 9) return QStringLiteral("9+");
+    return QString::number(count);
+}
+QString Bridge::agentChipText(const QVariantMap& session, const QString& titleMode) {
+    if (titleMode == QStringLiteral("name-only")) return {};
+    const auto surfaces = session.value(QStringLiteral("surfaces")).toList();
+    QString focusedKind = QStringLiteral("primary");
+    if (session.value(QStringLiteral("scratch")).toBool()) {
+        focusedKind = QStringLiteral("scratch");
+    } else if (session.value(QStringLiteral("split")).toBool() &&
+               session.value(QStringLiteral("splitFocused")).toBool()) {
+        focusedKind = QStringLiteral("right");
+    }
+    auto chipFromAgent = [](const QVariantMap& agent) -> QString {
+        const QString role = agent.value(QStringLiteral("role")).toString().trimmed();
+        if (!role.isEmpty()) return role;
+        const QString harness = agent.value(QStringLiteral("harness")).toString().trimmed();
+        const QString model = agent.value(QStringLiteral("model")).toString().trimmed();
+        if (!harness.isEmpty() && !model.isEmpty()) return harness + QStringLiteral("·") + model;
+        if (!harness.isEmpty()) return harness;
+        if (!model.isEmpty()) return model;
+        return {};
+    };
+    QString fallback;
+    for (const QVariant& item : surfaces) {
+        const QVariantMap surface = item.toMap();
+        const QVariantMap agent = surface.value(QStringLiteral("agent")).toMap();
+        if (agent.isEmpty()) continue;
+        const QString text = chipFromAgent(agent);
+        if (text.isEmpty()) continue;
+        const QString kind = surface.value(QStringLiteral("kind")).toString();
+        const QString role = surface.value(QStringLiteral("role")).toString();
+        if (kind == focusedKind || role == focusedKind || surface.value(QStringLiteral("active")).toBool()) {
+            return text;
+        }
+        if (fallback.isEmpty()) fallback = text;
+    }
+    return fallback;
+}
+bool Bridge::isSessionExited(const QVariantMap& session) {
+    const auto surfaces = session.value(QStringLiteral("surfaces")).toList();
+    if (surfaces.isEmpty()) return false;
+    bool sawVisible = false;
+    bool allVisibleExited = true;
+    for (const QVariant& item : surfaces) {
+        const QVariantMap surface = item.toMap();
+        if (!surface.value(QStringLiteral("visible"), true).toBool()) continue;
+        sawVisible = true;
+        if (!surface.value(QStringLiteral("exited")).toBool()) {
+            allVisibleExited = false;
+            break;
+        }
+    }
+    if (sawVisible) return allVisibleExited;
+    return surfaces.first().toMap().value(QStringLiteral("exited")).toBool();
+}
+int Bridge::sessionUnreadCount(const QVariantMap& session) {
+    return std::max(0, session.value(QStringLiteral("unreadMessages")).toInt());
 }
 QString Bridge::quickShortcutDisplay() const {
     if (!quickShortcutDisplay_.isEmpty()) return quickShortcutDisplay_;
@@ -554,7 +626,9 @@ void Bridge::trimCache() {
 }
 void Bridge::beginEpoch(std::uint64_t epoch) {
     if (epoch != epoch_) return;
-    stateRevision_ = 0; activation_ = 0; ownedPanes_.clear(); cache_.clear(); cacheBytes_ = 0;
+    if (metadataCoalesceTimer_) metadataCoalesceTimer_->stop();
+    stateRevision_ = 0; activation_ = 0; runId_.clear(); lastTotalUnread_ = 0;
+    externalPeers_.clear(); ownedPanes_.clear(); cache_.clear(); cacheBytes_ = 0;
     std::vector<QString> reset;
     {
         std::scoped_lock lock(mutex_);
@@ -692,7 +766,15 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
     const std::uint64_t revision = (data.contains("revision") && data["revision"].is_number_unsigned())
         ? data["revision"].get<std::uint64_t>()
         : stateRevision_;
-    if (metadataIncluded && revision != stateRevision_) {
+    const QString incomingRun = (data.contains("run") && data["run"].is_string())
+        ? QString::fromStdString(data["run"].get_ref<const std::string&>())
+        : QString{};
+    const bool runChanged = !incomingRun.isEmpty() && !runId_.isEmpty() && incomingRun != runId_;
+    if (runChanged) {
+        stateRevision_ = 0;
+        lastTotalUnread_ = 0;
+    }
+    if (metadataIncluded && (revision != stateRevision_ || runChanged)) {
         QSet<QString> owned;
         auto add = [&](const Json& id) {
             if (id.is_string() && !id.get_ref<const std::string&>().empty()) {
@@ -735,6 +817,7 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         } }
         for (const auto& id : retired) dropFrame(id, true);
         stateRevision_ = revision; const auto value = variant(data);
+        if (!incomingRun.isEmpty()) runId_ = incomingRun;
         const std::uint64_t activation = (data.contains("activation") && data["activation"].is_number_unsigned())
             ? data["activation"].get<std::uint64_t>()
             : 0;
@@ -742,7 +825,9 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         ui_ = value.value("ui").toMap(); geometry_ = value.value("geometry").toMap(); windowName_ = value.value("windowName").toString();
         if (tray_) tray_->setToolTip(windowName_.isEmpty() || windowName_ == QStringLiteral("shellstead")
             ? QStringLiteral("Shellstead") : QStringLiteral("Shellstead — ") + windowName_);
-        workspaces_ = value.value("tree").toMap().value("workspaces").toList();
+        const auto treeMap = value.value("tree").toMap();
+        workspaces_ = treeMap.value("workspaces").toList();
+        externalPeers_ = treeMap.value("externalPeers").toList();
         dialogs_ = value.value("dialogs").toList(); quickPane_ = value.value("quickPane").toString(); quickVisible_ = value.value("quickVisible").toBool();
         const QString prevShortcut = quickShortcutDisplay();
         QVariantMap mergedPrefs = defaultQuickPrefs();
@@ -756,6 +841,8 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         const QString incomingStatus = value.value(QStringLiteral("quickStatus")).toString();
         quickStatus_ = incomingStatus.isEmpty() ? QStringLiteral("idle") : incomingStatus;
         selected_.clear(); dashboard_.clear();
+        int totalUnread = 0;
+        for (const auto& ep : externalPeers_) totalUnread += ep.toMap().value(QStringLiteral("unreadMessages")).toInt();
         for (const auto& space : workspaces_) {
             const auto ws = space.toMap();
             const auto wsId = ws.value("id").toString();
@@ -770,18 +857,31 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
                 auto node = entry.toMap();
                 const auto rootName = node.value("name").toString();
                 attachWorkspace(node);
+                totalUnread += sessionUnreadCount(node);
                 if (dashboard_.size() < 16) dashboard_.push_back(node);
                 if (node.value("active").toBool()) selected_ = node;
                 for (const auto& companion : node.value("companions").toList()) {
                     auto child = companion.toMap();
                     attachWorkspace(child);
                     child.insert("parentName", rootName);
+                    totalUnread += sessionUnreadCount(child);
                     if (dashboard_.size() < 16) dashboard_.push_back(child);
                     if (child.value("active").toBool()) selected_ = child;
                 }
             }
         }
-        emit stateChanged();
+        const auto now = std::chrono::steady_clock::now();
+        const bool unreadChanged = totalUnread != lastTotalUnread_;
+        lastTotalUnread_ = totalUnread;
+        const bool elapsed = lastMetadataEmit_ == std::chrono::steady_clock::time_point{} ||
+            (now - lastMetadataEmit_) >= std::chrono::milliseconds(16);
+        if (unreadChanged || runChanged || elapsed || !metadataCoalesceTimer_) {
+            if (metadataCoalesceTimer_) metadataCoalesceTimer_->stop();
+            lastMetadataEmit_ = now;
+            emit stateChanged();
+        } else if (!metadataCoalesceTimer_->isActive()) {
+            metadataCoalesceTimer_->start();
+        }
         if (quickShortcutDisplay() != prevShortcut) emit quickShortcutChanged();
     }
     if (data.contains("quickActivationSeq") && data["quickActivationSeq"].is_number_unsigned()) {

@@ -1,15 +1,20 @@
 #include "shellstead/mcp_server.hpp"
+#include "shellstead/error_codes.hpp"
 #include "shellstead/ipc.hpp"
 #include "shellstead/protocol_schema.hpp"
 #include "shellstead/raii.hpp"
+#include "shellstead/token_registry.hpp"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <iostream>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <semaphore>
 #include <set>
 #include <thread>
 #include <vector>
@@ -38,7 +43,7 @@ std::string family(std::string_view cmd, const Json& spec) {
     if (cmd.starts_with("ask.") || cmd.starts_with("pick.")) return "shellstead_dialog";
     if (cmd.starts_with("shellstead.")) return "shellstead_daemon";
     if (cmd == "session.status" || cmd.starts_with("session.hud.")) return "shellstead_status";
-    if (cmd.starts_with("msg.")) return "shellstead_message";
+    if (cmd.starts_with("msg.") || cmd == "peer") return "shellstead_message";
     if (cmd == "session.type" || cmd == "quick.type") return "shellstead_input";
     if (cmd == "session.split" || cmd == "session.split.close" || cmd == "session.scratch" ||
         cmd == "session.focus" || cmd == "session.resize") {
@@ -55,11 +60,150 @@ std::string compact_family(std::string_view cmd) {
         cmd == "session.wait" || cmd == "session.status") {
         return "shellstead_session";
     }
-    if (cmd.starts_with("msg.")) return "shellstead_message";
+    if (cmd == "msg.send" || cmd == "msg.read" || cmd == "msg.ack") return "shellstead_message";
     return {};
 }
 
-Json make_tools(std::string_view profile) {
+Json make_minimal_tools(bool allow_raw_rpc) {
+    Json tools = Json::array();
+    tools.push_back({
+        {"name", "inspect"},
+        {"description", "Read daemon state: version, tree (digest/compact/full, delta), text (lines/sinceLine/grep), search, events, or help."},
+        {"inputSchema", {
+            {"type", "object"},
+            {"properties", {
+                {"op", {{"type", "string"}, {"enum", {"version", "tree", "text", "search", "events", "help"}}}},
+                {"target", {{"type", "string"}}},
+                {"pane", {{"type", "string"}}},
+                {"paneID", {{"type", "string"}}},
+                {"format", {{"type", "string"}, {"enum", {"full", "compact", "digest"}}}},
+                {"delta", {{"type", "boolean"}}},
+                {"sinceRevision", {{"type", "integer"}, {"minimum", 0}}},
+                {"lines", {{"type", "integer"}, {"minimum", 1}}},
+                {"sinceLine", {{"type", "integer"}, {"minimum", 0}}},
+                {"grep", {{"type", "string"}, {"minLength", 1}}},
+                {"query", {{"type", "string"}, {"minLength", 1}}},
+                {"afterRevision", {{"type", "integer"}, {"minimum", 0}}},
+                {"run", {{"type", "string"}}},
+                {"after", {{"type", "string"}}},
+                {"kinds", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}}},
+                {"topic", {{"type", "string"}}},
+            }},
+            {"required", {"op"}},
+            {"additionalProperties", false},
+        }},
+        {"annotations", {{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", false}}},
+    });
+    tools.push_back({
+        {"name", "msg"},
+        {"description", "Inter-agent inbox: send (target/targets/scope), read (wait/after/headersOnly/ack), ack (ids or upTo+expectedGeneration)."},
+        {"inputSchema", {
+            {"type", "object"},
+            {"properties", {
+                {"op", {{"type", "string"}, {"enum", {"send", "read", "ack"}}}},
+                {"target", {{"type", "string"}}},
+                {"targets", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                {"scope", {{"type", "string"}, {"enum", {"companions", "workspace", "window"}}}},
+                {"pane", {{"type", "string"}}},
+                {"paneID", {{"type", "string"}}},
+                {"text", {{"type", "string"}}},
+                {"replyTo", {{"type", "string"}}},
+                {"fromSession", {{"type", "string"}}},
+                {"fromPane", {{"type", "string"}}},
+                {"excludeSender", {{"type", "boolean"}}},
+                {"requireAgent", {{"type", "boolean"}}},
+                {"includeExternal", {{"type", "boolean"}}},
+                {"wait", {{"type", "boolean"}}},
+                {"timeoutMs", {{"type", "integer"}, {"minimum", 1}}},
+                {"after", {{"type", "integer"}, {"minimum", 0}}},
+                {"headersOnly", {{"type", "boolean"}}},
+                {"ack", {{"type", "boolean"}}},
+                {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}}},
+                {"ids", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                {"upTo", {{"type", "integer"}, {"minimum", 1}}},
+                {"expectedGeneration", {{"type", "integer"}, {"minimum", 1}}},
+            }},
+            {"required", {"op"}},
+            {"additionalProperties", false},
+        }},
+        {"annotations", {{"readOnlyHint", false}, {"destructiveHint", false}, {"openWorldHint", false}}},
+    });
+    tools.push_back({
+        {"name", "pane"},
+        {"description", "Manage panes/sessions: new, companion, close, rename, status, wait, agent, split, focus."},
+        {"inputSchema", {
+            {"type", "object"},
+            {"properties", {
+                {"op", {{"type", "string"}, {"enum", {"new", "companion", "close", "rename", "status", "wait", "agent", "split", "focus"}}}},
+                {"target", {{"type", "string"}}},
+                {"pane", {{"type", "string"}}},
+                {"paneID", {{"type", "string"}}},
+                {"name", {{"type", "string"}}},
+                {"cwd", {{"type", "string"}}},
+                {"command", {{"type", "string"}}},
+                {"workspace", {{"type", "string"}}},
+                {"status", {{"type", "string"}, {"enum", {"idle", "active", "blocked", "completed"}}}},
+                {"timeoutMs", {{"type", "integer"}, {"minimum", 1}}},
+                {"harness", {{"type", "string"}}},
+                {"model", {{"type", "string"}}},
+                {"effort", {{"type", "string"}}},
+                {"role", {{"type", "string"}}},
+                {"clear", {{"type", "boolean"}}},
+                {"pin", {{"type", "boolean"}}},
+                {"guardUnread", {{"type", "boolean"}}},
+                {"force", {{"type", "boolean"}}},
+                {"noSelect", {{"type", "boolean"}}},
+                {"axis", {{"type", "string"}, {"enum", {"vertical", "horizontal"}}}},
+                {"mode", {{"type", "string"}}},
+            }},
+            {"required", {"op"}},
+            {"additionalProperties", false},
+        }},
+        {"annotations", {{"readOnlyHint", false}, {"destructiveHint", true}, {"openWorldHint", false}}},
+    });
+    tools.push_back({
+        {"name", "exec"},
+        {"description", "Type into one pane and wait for status/settled text, or wake multiple targets with guardActive."},
+        {"inputSchema", {
+            {"type", "object"},
+            {"properties", {
+                {"text", {{"type", "string"}}},
+                {"target", {{"type", "string"}}},
+                {"targets", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                {"pane", {{"type", "string"}}},
+                {"paneID", {{"type", "string"}}},
+                {"submit", {{"type", "boolean"}}},
+                {"lines", {{"type", "integer"}, {"minimum", 1}}},
+                {"status", {{"type", "string"}, {"enum", {"idle", "active", "blocked", "completed"}}}},
+                {"bracketedPaste", {{"type", "boolean"}}},
+                {"guardActive", {{"type", "boolean"}}},
+                {"timeoutMs", {{"type", "integer"}, {"minimum", 1}}},
+                {"settleMs", {{"type", "integer"}, {"minimum", 1}}},
+            }},
+            {"required", {"text"}},
+            {"additionalProperties", false},
+        }},
+        {"annotations", {{"readOnlyHint", false}, {"destructiveHint", false}, {"openWorldHint", false}}},
+    });
+    if (allow_raw_rpc) {
+        tools.push_back({
+            {"name", "raw_rpc"},
+            {"description", "Run any validated non-internal Shellstead wire command."},
+            {"inputSchema", {
+                {"type", "object"},
+                {"properties", {{"cmd", {{"type", "string"}}}, {"target", {{"type", "string"}}}, {"args", {{"type", "object"}}}}},
+                {"required", {"cmd"}},
+                {"additionalProperties", false},
+            }},
+            {"annotations", {{"readOnlyHint", false}, {"destructiveHint", true}, {"openWorldHint", false}}},
+        });
+    }
+    return tools;
+}
+
+Json make_tools(std::string_view profile, bool allow_raw_rpc) {
+    if (profile == "minimal") return make_minimal_tools(allow_raw_rpc);
     const bool compact = profile == "compact";
     std::map<std::string, Json> groups;
     for (auto it = command_registry().at("commands").begin(); it != command_registry().at("commands").end(); ++it) {
@@ -139,12 +283,33 @@ std::size_t estimate_json_bytes(const Json& root, std::size_t cap) {
     return std::min(total, cap);
 }
 
+std::string_view error_hint_for_code(std::string_view code) noexcept {
+    if (code == error_code::stale_pane_token) return "hint: pane exited or daemon restarted; call version to check identity";
+    if (code == error_code::pane_exited) return "hint: target pane exited; drain inbox if needed and close";
+    if (code == error_code::unread_messages) return "hint: drain inbox with msg.read ack:true or pass force:true";
+    if (code == error_code::stale_generation) return "hint: re-read inbox for current lastGeneration before ack";
+    if (code == error_code::identity_mismatch) return "hint: pane tokens may only read/ack their own inbox or exited panes";
+    if (code == error_code::name_locked) return "hint: name locked by user; omit rename or ask user";
+    if (code == error_code::agent_pinned) return "hint: agent metadata is pinned by user override";
+    if (code == error_code::inbox_full) return "hint: target inbox full; acknowledge messages first";
+    if (code == error_code::external_to_external) return "hint: external peers can message Shellstead panes, not other external peers";
+    if (code == error_code::external_unregistered) return "hint: external peer lease expired or left; check tree externalPeers";
+    if (code == error_code::rate_limited) return "hint: rate limit exceeded; back off before retrying";
+    if (code == error_code::peer_limit_reached) return "hint: maximum external peers (64) reached";
+    if (code == "pane_busy") return "hint: target pane is active; wait for completed/idle before typing";
+    return {};
+}
+
 std::string compact_result_text(const Json& response, bool is_error, std::size_t limit) {
     if (is_error) {
         const auto message = response.value("error", std::string("failed"));
         const auto code = response.find("code");
         if (code != response.end() && code->is_string()) {
-            return "error [" + code->get<std::string>() + "]: " + message;
+            const auto code_str = code->get<std::string>();
+            const auto hint = error_hint_for_code(code_str);
+            std::string line = "error [" + code_str + "]: " + message;
+            if (!hint.empty()) line += " (" + std::string(hint) + ")";
+            return line;
         }
         return "error: " + message;
     }
@@ -161,6 +326,10 @@ std::string compact_result_text(const Json& response, bool is_error, std::size_t
         summary = "ok: " + res.at("id").get_ref<const std::string&>();
     } else {
         summary = "ok";
+    }
+    if (const auto u = response.find("unread"); u != response.end() && u->is_number_unsigned()) {
+        const auto n = u->get<std::uint64_t>();
+        if (n > 0) summary += " [unread:" + std::to_string(n) + "]";
     }
     // Keep the historical content[0].text prefix for backward compatibility, but
     // append the compact JSON payload so clients that only surface text still see
@@ -245,12 +414,30 @@ ReadLineStatus read_bounded_line(std::istream& in, std::string& line, std::size_
 } // namespace
 
 int run_mcp_server(const McpOptions& options) {
-    const auto mcp_tools = make_tools(options.profile);
+    const auto mcp_tools = make_tools(options.profile, options.allow_raw_rpc);
     const auto endpoint = options.socket.empty() ? default_client_endpoint() : options.socket;
     auto token_path = options.token_file;
     if (token_path.empty() && endpoint.starts_with("tcp://")) token_path = default_token_path();
+    const std::string pane_token_path = environment_value("SHELLSTEAD_PANE_TOKEN_FILE");
+    std::mutex pane_token_mutex;
+    std::string cached_pane_token;
+    const ScopeExit zero_cached_pane_token([&]() noexcept {
+        std::scoped_lock lock(pane_token_mutex);
+        secure_zero(std::as_writable_bytes(std::span<char>(cached_pane_token.data(), cached_pane_token.size())));
+        cached_pane_token.clear();
+    });
+    if (!pane_token_path.empty()) {
+        try { cached_pane_token = read_private_token_file(pane_token_path); } catch (const std::exception&) {}
+    }
     std::mutex output_mutex;
     std::atomic<std::size_t> inflight_reply_bytes{0};
+    std::atomic<std::int64_t> last_peer_activity_ms{0};
+    KeepAliveClient fast_client(endpoint);
+    std::counting_semaphore<16> blocking_lane_slots{16};
+    auto steady_now_ms = []() noexcept {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
 
     auto emit = [&](Json response) {
         std::scoped_lock lock(output_mutex);
@@ -272,11 +459,54 @@ int run_mcp_server(const McpOptions& options) {
         try {
             if (cancel.stop_requested()) return failure("request cancelled");
             if (!token_path.empty()) wire["token"] = read_token(token_path);
+            std::string sent_pane_token;
+            const ScopeExit zero_sent_token([&]() noexcept {
+                secure_zero(std::as_writable_bytes(std::span<char>(sent_pane_token.data(), sent_pane_token.size())));
+            });
+            if (!wire.contains("paneToken")) {
+                std::scoped_lock lock(pane_token_mutex);
+                if (!cached_pane_token.empty()) {
+                    sent_pane_token = cached_pane_token;
+                    wire["paneToken"] = sent_pane_token;
+                }
+            }
             const auto& args = detail::object_or_empty(wire, "args");
             const auto& cmd = wire.at("cmd").get_ref<const std::string&>();
             const bool blocking = args.value("block", false) || cmd == "session.wait" ||
-                cmd == "shellstead.wait" || cmd == "msg.wait";
-            return parse_json_bounded(rpc(endpoint, wire, blocking ? 0 : 10, cancel));
+                cmd == "shellstead.wait" || cmd == "msg.wait" || cmd == "batch" ||
+                (cmd == "msg.read" && args.value("wait", false));
+            auto invoke_transport = [&](const Json& req) -> Json {
+                if (blocking) {
+                    if (!blocking_lane_slots.try_acquire_for(std::chrono::seconds(5))) {
+                        return failure("blocking wait concurrency limit reached", "waiter_limit");
+                    }
+                    const ScopeExit release_slot([&blocking_lane_slots]() noexcept {
+                        blocking_lane_slots.release();
+                    });
+                    return parse_json_bounded(rpc(endpoint, req, cmd == "batch" ? 60 : 0, cancel));
+                }
+                return parse_json_bounded(fast_client.rpc(req, 10, cancel));
+            };
+            auto reply = invoke_transport(wire);
+            // IMP-1: generation-gated single retry when the pane token file rotated on respawn.
+            if (!reply.value("ok", false) &&
+                reply.value("code", std::string{}) == error_code::stale_pane_token &&
+                !pane_token_path.empty() && !cancel.stop_requested()) {
+                std::string fresh_token;
+                try { fresh_token = read_private_token_file(pane_token_path); } catch (const std::exception&) {}
+                if (!fresh_token.empty() && fresh_token != sent_pane_token) {
+                    {
+                        std::scoped_lock lock(pane_token_mutex);
+                        cached_pane_token = fresh_token;
+                    }
+                    wire["paneToken"] = std::move(fresh_token);
+                    reply = invoke_transport(wire);
+                }
+            }
+            if (reply.value("ok", false) && !sent_pane_token.empty()) {
+                last_peer_activity_ms.store(steady_now_ms(), std::memory_order_relaxed);
+            }
+            return reply;
         } catch (const std::exception& e) {
             return failure(e.what());
         }
@@ -301,14 +531,129 @@ int run_mcp_server(const McpOptions& options) {
         capabilities_cache = capabilities;
         return capabilities;
     };
+    std::mutex tree_cursor_mutex;
+    std::string last_tree_run;
+    std::uint64_t last_tree_revision = 0;
+    std::mutex client_info_mutex;
+    Json client_info = Json::object();
+
     auto invoke = [&](std::string_view name, Json args, std::stop_token cancel) -> Json {
+        if (name == "inspect") {
+            const auto op = args.at("op").get<std::string>();
+            args.erase("op");
+            if (op == "help") {
+                Json ci;
+                {
+                    std::scoped_lock lock(client_info_mutex);
+                    ci = client_info;
+                }
+                return success({
+                    {"profile", options.profile},
+                    {"clientInfo", std::move(ci)},
+                    {"tools", {
+                        {"inspect", "version | tree (format=digest|compact|full, delta=true) | text (lines/sinceLine/grep) | search | events | help"},
+                        {"msg", "send (target/targets/scope, requireAgent) | read (wait/after/headersOnly/ack) | ack (ids or upTo+expectedGeneration)"},
+                        {"pane", "new | companion | close (guardUnread/force) | rename | status | wait | agent | split | focus"},
+                        {"exec", "single-target send_and_read OR multi-target guarded wake (targets=[...], guardActive=true)"},
+                    }},
+                });
+            }
+            if (op == "version") return send({{"cmd", "version"}}, cancel);
+            if (op == "tree") {
+                Json wire_args = Json::object();
+                if (args.contains("format")) wire_args["format"] = args.at("format");
+                else wire_args["format"] = "digest";
+                const bool use_delta = args.value("delta", false);
+                if (args.contains("sinceRevision")) {
+                    wire_args["sinceRevision"] = args.at("sinceRevision");
+                } else if (use_delta) {
+                    std::scoped_lock lock(tree_cursor_mutex);
+                    if (last_tree_revision > 0) wire_args["sinceRevision"] = last_tree_revision;
+                }
+                auto resp = send({{"cmd", "tree"}, {"args", std::move(wire_args)}}, cancel);
+                if (resp.value("ok", false)) {
+                    const auto& res = resp.at("result");
+                    const auto run = res.value("run", std::string{});
+                    const auto rev = res.value("revision", std::uint64_t{0});
+                    std::scoped_lock lock(tree_cursor_mutex);
+                    if (!run.empty() && run != last_tree_run) {
+                        last_tree_run = run;
+                        last_tree_revision = rev;
+                    } else if (rev > 0) {
+                        last_tree_revision = rev;
+                    }
+                }
+                return resp;
+            }
+            std::string cmd = op == "text" ? "session.text"
+                            : op == "search" ? "session.search"
+                            : "events.read";
+            Json wire = {{"cmd", std::move(cmd)}};
+            if (args.contains("target")) {
+                wire["target"] = std::move(args.at("target"));
+                args.erase("target");
+            }
+            args.erase("topic");
+            args.erase("delta");
+            if (!args.empty()) wire["args"] = std::move(args);
+            return send(std::move(wire), cancel);
+        }
+        if (name == "msg") {
+            const auto op = args.at("op").get<std::string>();
+            args.erase("op");
+            Json wire = {{"cmd", "msg." + op}};
+            if (args.contains("target")) {
+                wire["target"] = std::move(args.at("target"));
+                args.erase("target");
+            }
+            if (!args.empty()) wire["args"] = std::move(args);
+            return send(std::move(wire), cancel);
+        }
+        if (name == "pane") {
+            const auto op = args.at("op").get<std::string>();
+            args.erase("op");
+            const std::string cmd = (op == "companion") ? "session.companion.new" : ("session." + op);
+            Json wire = {{"cmd", cmd}};
+            if (args.contains("target")) {
+                wire["target"] = std::move(args.at("target"));
+                args.erase("target");
+            }
+            if (!args.empty()) wire["args"] = std::move(args);
+            return send(std::move(wire), cancel);
+        }
+        if (name == "exec" && args.contains("targets")) {
+            const auto& text_val = args.at("text").get_ref<const std::string&>();
+            const bool bracketed = args.value("bracketedPaste", true);
+            const bool guard = args.value("guardActive", true);
+            const bool submit_flag = args.value("submit", true);
+            std::string payload = text_val;
+            if (submit_flag && (payload.empty() || (payload.back() != '\r' && payload.back() != '\n'))) {
+                payload.push_back('\n');
+            }
+            Json woken = Json::array();
+            Json skipped = Json::array();
+            for (const auto& t : args.at("targets")) {
+                if (!t.is_string()) continue;
+                const auto& tid = t.get_ref<const std::string&>();
+                Json type_args = {{"text", payload}, {"bracketed", bracketed}, {"guardActive", guard}};
+                if (args.contains("pane")) type_args["pane"] = args.at("pane");
+                auto res = send({{"cmd", "session.type"}, {"target", tid}, {"args", std::move(type_args)}}, cancel);
+                if (res.value("ok", false)) {
+                    woken.push_back(tid);
+                } else {
+                    skipped.push_back({{"target", tid}, {"code", res.value("code", std::string("error"))},
+                                       {"error", res.value("error", std::string("failed"))}});
+                }
+            }
+            return success({{"woken", std::move(woken)}, {"skipped", std::move(skipped)}});
+        }
         if (name == "raw_rpc") {
             if (args.contains("cmd") && args.at("cmd").is_string() && internal(args.at("cmd").get_ref<const std::string&>())) {
                 return failure("internal GUI presentation commands are not allowed via raw_rpc");
             }
             return send(std::move(args), cancel);
         }
-        if (name != "send_and_read") {
+        if (name != "send_and_read" && name != "exec") {
             auto cmd = args.at("operation").get<std::string>();
             args.erase("operation");
             Json wire = {{"cmd", std::move(cmd)}};
@@ -479,6 +824,68 @@ int run_mcp_server(const McpOptions& options) {
         return failure(cancel.stop_requested() ? "request cancelled" : "output did not settle before timeout");
     };
 
+    struct ExternalPeerSession {
+        std::string peer_id;
+        int ttl_ms = 60000;
+        std::mutex hb_mutex;
+        std::condition_variable_any hb_cv;
+        std::jthread heartbeat;
+        std::function<void(const std::string&)> on_leave;
+
+        ExternalPeerSession() = default;
+        ~ExternalPeerSession() noexcept {
+            if (heartbeat.joinable()) {
+                heartbeat.request_stop();
+                hb_cv.notify_all();
+                heartbeat.join();
+            }
+            if (!peer_id.empty() && on_leave) {
+                try { on_leave(peer_id); } catch (...) {}
+            }
+        }
+        ExternalPeerSession(const ExternalPeerSession&) = delete;
+        ExternalPeerSession& operator=(const ExternalPeerSession&) = delete;
+        ExternalPeerSession(ExternalPeerSession&&) = delete;
+        ExternalPeerSession& operator=(ExternalPeerSession&&) = delete;
+    } external_peer_session;
+
+    if (options.external_peer && pane_token_path.empty()) {
+        std::string peer_name = environment_value("SHELLSTEAD_EXTERNAL_NAME");
+        if (peer_name.empty()) peer_name = "external-mcp";
+        auto joined = send({{"cmd", "peer"}, {"args", {{"action", "join"}, {"name", peer_name}}}});
+        if (joined.value("ok", false)) {
+            const auto& res = joined.at("result");
+            external_peer_session.peer_id = res.value("peerID", std::string{});
+            external_peer_session.ttl_ms = res.value("ttlMs", 60000);
+            std::string ext_token = res.value("token", std::string{});
+            if (!external_peer_session.peer_id.empty() && !ext_token.empty()) {
+                {
+                    std::scoped_lock lock(pane_token_mutex);
+                    cached_pane_token = std::move(ext_token);
+                }
+                last_peer_activity_ms.store(steady_now_ms(), std::memory_order_relaxed);
+                external_peer_session.on_leave = [&](const std::string& id) {
+                    (void)send({{"cmd", "peer"}, {"args", {{"action", "leave"}, {"peerID", id}}}});
+                };
+                const auto interval_ms = std::clamp(external_peer_session.ttl_ms / 2, 500, 30000);
+                external_peer_session.heartbeat = std::jthread([&, interval_ms](std::stop_token stop) {
+                    while (!stop.stop_requested()) {
+                        std::unique_lock lock(external_peer_session.hb_mutex);
+                        external_peer_session.hb_cv.wait_for(
+                            lock, stop, std::chrono::milliseconds(interval_ms), [] { return false; });
+                        lock.unlock();
+                        if (stop.stop_requested()) break;
+                        const auto idle_for = steady_now_ms() - last_peer_activity_ms.load(std::memory_order_relaxed);
+                        if (idle_for >= interval_ms) {
+                            (void)send({{"cmd", "peer"},
+                                {"args", {{"action", "heartbeat"}, {"peerID", external_peer_session.peer_id}}}}, stop);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
     struct Call {
         std::stop_source stop;
         std::atomic<bool> done{false};
@@ -569,6 +976,11 @@ int run_mcp_server(const McpOptions& options) {
                 error(id, -32602, "Per-request clientCapabilities metadata is required");
                 continue;
             }
+            if (modern && meta.contains("io.modelcontextprotocol/clientInfo") &&
+                meta.at("io.modelcontextprotocol/clientInfo").is_object()) {
+                std::scoped_lock lock(client_info_mutex);
+                client_info = meta.at("io.modelcontextprotocol/clientInfo");
+            }
             auto result = [&](Json value) {
                 if (modern) value["resultType"] = "complete";
                 emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(value)}});
@@ -580,6 +992,10 @@ int run_mcp_server(const McpOptions& options) {
                     !params.contains("clientInfo") || !params.at("clientInfo").is_object()) {
                     error(id, -32602, "initialize requires protocolVersion, capabilities and clientInfo");
                     continue;
+                }
+                {
+                    std::scoped_lock lock(client_info_mutex);
+                    client_info = params.at("clientInfo");
                 }
                 initialized = true;
                 ready = false;

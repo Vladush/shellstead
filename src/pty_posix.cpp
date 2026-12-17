@@ -498,6 +498,8 @@ public:
         fd_.reset();
     }
 
+    [[nodiscard]] int child_pid() const noexcept override { return static_cast<int>(pid_); }
+
 private:
     UniqueFd fd_;
     pid_t pid_ = -1;

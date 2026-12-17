@@ -13,6 +13,11 @@ void check(GhosttyResult result, const char* operation) {
         throw std::runtime_error(std::string(operation) + ": " + std::to_string(std::to_underlying(result)));
     }
 }
+
+[[nodiscard]] std::int64_t steady_now_ms() noexcept {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 } // namespace
 
 PtySession::PtySession() : PtySession(make_pty_process()) {}
@@ -59,11 +64,14 @@ void PtySession::spawn(const SpawnOptions& options, IPtyProcess::Exit on_exit) {
             bracketed_paste_ = options.bracketed_paste;
             resized_ = ++revision_;
         }
+        last_output_ms_.store(steady_now_ms(), std::memory_order_relaxed);
         process_->spawn(options, [this](std::string_view data) {
+            last_output_ms_.store(steady_now_ms(), std::memory_order_relaxed);
             std::scoped_lock lock(vt_mutex_);
             ghostty_terminal_vt_write(vt_.get(), as_u8_ptr(data.data()), data.size());
             ++revision_;
         }, std::move(on_exit));
+        child_pid_.store(process_->child_pid(), std::memory_order_release);
         writer_ = std::jthread([this] {
             for (;;) {
                 std::unique_lock lock(queue_mutex_);
@@ -117,6 +125,18 @@ bool PtySession::write_input(std::string_view bytes) {
 std::uint64_t PtySession::revision() const noexcept {
     std::scoped_lock lock(vt_mutex_);
     return revision_;
+}
+
+std::uint64_t PtySession::idle_ms() const noexcept {
+    const auto last = last_output_ms_.load(std::memory_order_relaxed);
+    if (last <= 0) return 0;
+    const auto now = steady_now_ms();
+    return now > last ? static_cast<std::uint64_t>(now - last) : 0ULL;
+}
+
+std::pair<std::uint16_t, std::uint16_t> PtySession::size() const noexcept {
+    std::scoped_lock lock(vt_mutex_);
+    return {cols_, rows_};
 }
 
 std::string PtySession::dump_text(bool all) const {

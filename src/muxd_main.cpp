@@ -11,6 +11,7 @@ int main(int argc, char** argv) {
     shellstead::MuxOptions options;
     shellstead::ServerOptions server_options;
     std::string ready_file;
+    std::string strict_ancestry = "off";
     bool tcp_only = false;
     int tcp_port = -1;
     app.add_option("--socket", options.socket);
@@ -21,9 +22,16 @@ int main(int argc, char** argv) {
     app.add_option("--cwd", options.cwd);
     app.add_option("--layout-file", options.layout_file);
     auto* restore_option = app.add_option("--restore-mode", options.restore_mode)->check(CLI::IsMember({"layout", "commands"}));
+    app.add_flag("--compat-legacy-env", options.compat_legacy_env,
+                 "Accept legacy tokenless env identity for known live panes");
+    app.add_option("--strict-ancestry", strict_ancestry,
+                   "Require OS process ancestry verification for pane-authenticated RPCs (off|writes|all)")
+        ->check(CLI::IsMember({"off", "writes", "all"}));
     app.add_option("shell", options.shell)->expected(-1);
     CLI11_PARSE(app, argc, argv);
     options.restore_mode_explicit = restore_option->count() != 0;
+    if (strict_ancestry == "writes") options.strict_ancestry = shellstead::StrictAncestryMode::writes;
+    else if (strict_ancestry == "all") options.strict_ancestry = shellstead::StrictAncestryMode::all;
     try {
         if (options.socket.empty()) options.socket = shellstead::default_socket();
         if (options.cwd.empty()) options.cwd = shellstead::fs_string(std::filesystem::current_path());
@@ -49,16 +57,17 @@ int main(int argc, char** argv) {
         }
         std::unique_ptr<shellstead::MuxState> state;
         std::atomic<bool> ready{false};
-        shellstead::ControlServer server(server_options, [&](const shellstead::Json& request) -> shellstead::ControlReply {
-            if (!ready) return shellstead::failure("daemon is starting");
-            auto reply = state->dispatch(request);
-            if (request.value("cmd", shellstead::Json{}) == "version" && !reply.completion.valid() && reply.response.value("ok", false)) {
-                reply.response["result"]["transport"] = {
-                    {"deferred", server.deferred_requests()},
-                    {"deferredLimit", server_options.max_deferred_requests}};
-            }
-            return reply;
-        });
+        shellstead::ControlServer server(server_options,
+            [&](const shellstead::Json& request, const shellstead::PeerCredentials& peer) -> shellstead::ControlReply {
+                if (!ready) return shellstead::failure("daemon is starting");
+                auto reply = state->dispatch(request, peer);
+                if (request.value("cmd", shellstead::Json{}) == "version" && !reply.completion.valid() && reply.response.value("ok", false)) {
+                    reply.response["result"]["transport"] = {
+                        {"deferred", server.deferred_requests()},
+                        {"deferredLimit", server_options.max_deferred_requests}};
+                }
+                return reply;
+            });
         shellstead::install_termination_handlers();
 #ifndef _WIN32
         std::signal(SIGHUP, SIG_IGN);

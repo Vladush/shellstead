@@ -39,6 +39,67 @@ Mutates state: false.
       "pid": {
         "type": "integer"
       },
+      "identity": {
+        "type": "object",
+        "description": "Authenticated caller identity and stale-token status",
+        "properties": {
+          "origin": {
+            "type": "string",
+            "enum": [
+              "daemon",
+              "pane",
+              "external",
+              "legacy_env"
+            ]
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "staleReason": {
+            "type": "string"
+          },
+          "sessionID": {
+            "type": "string"
+          },
+          "paneID": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ownGeneration": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "currentGeneration": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "peerID": {
+            "type": "string"
+          },
+          "ancestry": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "detached",
+              "unavailable"
+            ]
+          },
+          "ancestryVerified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "origin",
+          "stale"
+        ]
+      },
       "modelLock": {
         "type": "object",
         "properties": {
@@ -371,7 +432,7 @@ Aliases: shutdown, daemon.stop.
 
 ## `tree`
 
-Return the complete hierarchy of windows, workspaces, sessions, companions, and panes
+Return the hierarchy of windows, workspaces, sessions, companions, and panes (full, compact, or digest; supports sinceRevision delta)
 
 Target: none (optional).
 Mutates state: false.
@@ -386,19 +447,55 @@ Mutates state: false.
     "compact": {
       "type": "boolean",
       "default": false,
-      "description": "Return minimal window, workspace, session, and pane IDs without UI metadata or duplicated windows"
+      "description": "Legacy alias for format='compact'"
+    },
+    "format": {
+      "type": "string",
+      "enum": [
+        "full",
+        "compact",
+        "digest"
+      ],
+      "description": "Payload format: full (default), compact, or digest (minimal with pane cols/rows)"
+    },
+    "sinceRevision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Return unchanged:true without tree payload when metadata revision matches"
+    },
+    "sinceRun": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Optional daemon run UUID paired with sinceRevision to prevent post-restart collisions"
     }
   },
   "result": {
     "type": "object",
     "properties": {
+      "unchanged": {
+        "type": "boolean"
+      },
+      "revision": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "run": {
+        "type": "string"
+      },
       "tree": {
-        "oneOf": [
+        "anyOf": [
           {
             "type": "object",
             "properties": {
               "window": {
                 "type": "string"
+              },
+              "externalPeers": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
               },
               "workspaces": {
                 "type": "array",
@@ -905,6 +1002,12 @@ Mutates state: false.
               "window": {
                 "type": "string"
               },
+              "externalPeers": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
               "workspaces": {
                 "type": "array",
                 "items": {
@@ -954,6 +1057,10 @@ Mutates state: false.
                                   "type": "integer",
                                   "minimum": 0,
                                   "description": "Unacknowledged messages addressed to this pane"
+                                },
+                                "generation": {
+                                  "type": "integer",
+                                  "minimum": 1
                                 }
                               },
                               "required": [
@@ -1053,12 +1160,135 @@ Mutates state: false.
               "window",
               "workspaces"
             ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "window": {
+                "type": "string"
+              },
+              "externalPeers": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "workspaces": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "sessions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "active": {
+                            "type": "boolean"
+                          },
+                          "unread": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "panes": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "role": {
+                                  "type": "string"
+                                },
+                                "cols": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "rows": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "unread": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "gen": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "exited": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "role",
+                                "cols",
+                                "rows",
+                                "unread",
+                                "gen"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "status",
+                          "active",
+                          "unread",
+                          "panes"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "active",
+                    "sessions"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "window",
+              "workspaces"
+            ]
           }
         ]
       }
     },
-    "required": [
-      "tree"
+    "anyOf": [
+      {
+        "required": [
+          "tree"
+        ]
+      },
+      {
+        "required": [
+          "unchanged"
+        ]
+      }
     ]
   },
   "errors": {
@@ -1066,7 +1296,13 @@ Mutates state: false.
     "-32601": "unsupported command",
     "-32602": "invalid argument: <name>",
     "domain": "ok=false with an explicit operation failure"
-  }
+  },
+  "exclusive": [
+    [
+      "compact",
+      "format"
+    ]
+  ]
 }
 ```
 
@@ -1097,6 +1333,7 @@ Mutates state: false.
     },
     "kinds": {
       "type": "array",
+      "maxItems": 32,
       "items": {
         "type": "string"
       },
@@ -1276,6 +1513,16 @@ Mutates state: true.
     "window": {
       "type": "string",
       "description": "Target window ID"
+    },
+    "guardUnread": {
+      "type": "boolean",
+      "default": false,
+      "description": "Refuse close with unread_messages when any pane being closed has unread inbox messages (unless force is true)"
+    },
+    "force": {
+      "type": "boolean",
+      "default": false,
+      "description": "Override guardUnread and discard unread inbox messages with audit"
     }
   },
   "result": {
@@ -1283,6 +1530,10 @@ Mutates state: true.
     "properties": {
       "id": {
         "type": "string"
+      },
+      "discardedUnread": {
+        "type": "integer",
+        "minimum": 0
       }
     },
     "required": [
@@ -1477,6 +1728,16 @@ Mutates state: true.
     "window": {
       "type": "string",
       "description": "Target window ID or 'active'"
+    },
+    "guardUnread": {
+      "type": "boolean",
+      "default": false,
+      "description": "Refuse close with unread_messages when any pane being closed has unread inbox messages (unless force is true)"
+    },
+    "force": {
+      "type": "boolean",
+      "default": false,
+      "description": "Override guardUnread and discard unread inbox messages with audit"
     }
   },
   "result": {
@@ -1484,6 +1745,10 @@ Mutates state: true.
     "properties": {
       "id": {
         "type": "string"
+      },
+      "discardedUnread": {
+        "type": "integer",
+        "minimum": 0
       }
     },
     "required": [
@@ -1611,10 +1876,12 @@ Mutates state: true.
     },
     "cwd": {
       "type": "string",
+      "maxLength": 4096,
       "description": "Working directory"
     },
     "command": {
       "type": "string",
+      "maxLength": 4096,
       "description": "Custom command to run instead of default shell"
     },
     "workspace": {
@@ -1672,10 +1939,12 @@ Mutates state: true.
     },
     "cwd": {
       "type": "string",
+      "maxLength": 4096,
       "description": "Working directory"
     },
     "command": {
       "type": "string",
+      "maxLength": 4096,
       "description": "Custom command"
     },
     "window": {
@@ -1791,7 +2060,7 @@ Events: tree.changed, session.selected.
 
 ## `session.rename`
 
-Rename a session
+Rename a session (GUI/user renames lock the name against non-user overwrites unless unlocked or forced)
 
 Target: session (required).
 Mutates state: true.
@@ -1807,6 +2076,26 @@ Mutates state: true.
       "maxLength": 256,
       "pattern": "^[^\\x00-\\x1f\\x7f]+$"
     },
+    "source": {
+      "type": "string",
+      "enum": [
+        "user",
+        "gui",
+        "agent",
+        "hook"
+      ],
+      "default": "agent",
+      "description": "Origin of the rename; user/gui renames lock nameLocked by default"
+    },
+    "lock": {
+      "type": "boolean",
+      "description": "Explicitly lock or unlock the session name (user/gui source only when unlocking)"
+    },
+    "force": {
+      "type": "boolean",
+      "default": false,
+      "description": "Override an existing nameLocked guard"
+    },
     "window": {
       "type": "string",
       "description": "Target window ID or 'active'"
@@ -1817,6 +2106,9 @@ Mutates state: true.
     "properties": {
       "id": {
         "type": "string"
+      },
+      "nameLocked": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -1829,6 +2121,143 @@ Mutates state: true.
     "-32602": "invalid argument: <name>",
     "domain": "ok=false with an explicit operation failure"
   }
+}
+```
+
+Events: tree.changed.
+
+## `session.agent`
+
+Set or clear per-pane structured agent metadata (harness, model, effort, role) with override-pin protection
+
+Target: session (required).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "pane": {
+      "type": "string",
+      "enum": [
+        "left",
+        "right",
+        "scratch",
+        "top",
+        "bottom",
+        "quick"
+      ],
+      "description": "Target pane by role or visual position"
+    },
+    "paneID": {
+      "type": "string",
+      "minLength": 1
+    },
+    "window": {
+      "type": "string"
+    },
+    "harness": {
+      "type": "string",
+      "maxLength": 48,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+    },
+    "model": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+    },
+    "effort": {
+      "type": "string",
+      "maxLength": 24,
+      "pattern": "^[ -~]*$"
+    },
+    "role": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "hook",
+        "user",
+        "mcp"
+      ],
+      "default": "mcp"
+    },
+    "pin": {
+      "type": "boolean",
+      "description": "Pin agent metadata against non-user hook overwrites"
+    },
+    "clear": {
+      "type": "boolean",
+      "default": false,
+      "description": "Clear agent metadata on the pane"
+    },
+    "force": {
+      "type": "boolean",
+      "default": false,
+      "description": "Override an existing pin"
+    }
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "paneID": {
+        "type": "string"
+      },
+      "agent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "harness": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "generation"
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "paneID",
+      "agent"
+    ]
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "domain": "ok=false with an explicit operation failure"
+  },
+  "exclusive": [
+    [
+      "pane",
+      "paneID"
+    ]
+  ]
 }
 ```
 
@@ -1847,6 +2276,16 @@ Mutates state: true.
     "window": {
       "type": "string",
       "description": "Target window ID or 'active'"
+    },
+    "guardUnread": {
+      "type": "boolean",
+      "default": false,
+      "description": "Refuse close with unread_messages when any pane being closed has unread inbox messages (unless force is true)"
+    },
+    "force": {
+      "type": "boolean",
+      "default": false,
+      "description": "Override guardUnread and discard unread inbox messages with audit"
     }
   },
   "result": {
@@ -1854,6 +2293,10 @@ Mutates state: true.
     "properties": {
       "id": {
         "type": "string"
+      },
+      "discardedUnread": {
+        "type": "integer",
+        "minimum": 0
       }
     },
     "required": [
@@ -2114,6 +2557,7 @@ Mutates state: true.
     },
     "command": {
       "type": "string",
+      "maxLength": 4096,
       "description": "Custom command to run in scratch pane"
     },
     "window": {
@@ -2267,6 +2711,7 @@ Mutates state: true.
     "text": {
       "type": "string",
       "required": true,
+      "maxLength": 65536,
       "description": "Text to write into the terminal"
     },
     "pane": {
@@ -2388,6 +2833,17 @@ Mutates state: false.
       "minimum": 0,
       "description": "Return unchanged:true with empty text when pane terminal revision matches"
     },
+    "sinceLine": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Return only lines appended after the 1-based line count cursor from a prior snapshot"
+    },
+    "grep": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Filter output to lines containing this literal substring"
+    },
     "window": {
       "type": "string",
       "description": "Target window ID or 'active'"
@@ -2413,6 +2869,20 @@ Mutates state: false.
       },
       "unchanged": {
         "type": "boolean"
+      },
+      "idleMs": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Milliseconds since the last PTY output byte on this pane"
+      },
+      "totalLines": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Total lines in the terminal buffer snapshot before line slicing or grep"
+      },
+      "truncated": {
+        "type": "boolean",
+        "description": "True when sinceLine exceeded current scrollback or buffer hit scrollback eviction cap"
       },
       "position": {
         "type": "string",
@@ -2449,6 +2919,10 @@ Mutates state: false.
     [
       "all",
       "lines"
+    ],
+    [
+      "lines",
+      "sinceLine"
     ]
   ]
 }
@@ -4021,6 +4495,16 @@ Mutates state: true.
     },
     "window": {
       "type": "string"
+    },
+    "guardUnread": {
+      "type": "boolean",
+      "default": false,
+      "description": "Refuse close with unread_messages when any pane being closed has unread inbox messages (unless force is true)"
+    },
+    "force": {
+      "type": "boolean",
+      "default": false,
+      "description": "Override guardUnread and discard unread inbox messages with audit"
     }
   },
   "result": {
@@ -4031,6 +4515,10 @@ Mutates state: true.
         "items": {
           "type": "string"
         }
+      },
+      "discardedUnread": {
+        "type": "integer",
+        "minimum": 0
       }
     },
     "required": [
@@ -4091,9 +4579,9 @@ Mutates state: true.
 
 ## `msg.send`
 
-Deliver a message to a session pane inbox
+Deliver a message to one pane inbox (target) or multiple pane inboxes (targets or scope)
 
-Target: session (required).
+Target: session (optional).
 Mutates state: true.
 
 ```json
@@ -4124,6 +4612,41 @@ Mutates state: true.
       "minLength": 1,
       "maxLength": 65536
     },
+    "scope": {
+      "type": "string",
+      "enum": [
+        "companions",
+        "workspace",
+        "window"
+      ],
+      "description": "Multi-target scope relative to target (or active) session; exclusive with targets"
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "description": "Explicit recipient session IDs or unambiguous prefixes; exclusive with scope"
+    },
+    "excludeSender": {
+      "type": "boolean",
+      "default": true,
+      "description": "For multi-target/scope delivery, skip the session named by fromSession"
+    },
+    "requireAgent": {
+      "type": "boolean",
+      "default": false,
+      "description": "For multi-target/scope delivery, skip panes with no structured agent metadata"
+    },
+    "includeExternal": {
+      "type": "boolean",
+      "default": false,
+      "description": "For scope broadcasts, also deliver to opted-in external peers (default false)"
+    },
     "fromSession": {
       "type": "string",
       "maxLength": 256
@@ -4140,43 +4663,159 @@ Mutates state: true.
     }
   },
   "result": {
-    "type": "object",
-    "properties": {
-      "id": {
-        "type": "string"
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "paneID": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "fromSession": {
+            "type": "string"
+          },
+          "fromPane": {
+            "type": "string"
+          },
+          "replyTo": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Creation timestamp in epoch milliseconds"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "paneID",
+          "text",
+          "fromSession",
+          "fromPane",
+          "ts"
+        ]
       },
-      "session": {
-        "type": "string"
-      },
-      "paneID": {
-        "type": "string"
-      },
-      "text": {
-        "type": "string"
-      },
-      "fromSession": {
-        "type": "string"
-      },
-      "fromPane": {
-        "type": "string"
-      },
-      "replyTo": {
-        "type": "string"
-      },
-      "ts": {
-        "type": "integer",
-        "minimum": 0,
-        "description": "Creation timestamp in epoch milliseconds"
+      {
+        "type": "object",
+        "properties": {
+          "delivered": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "session": {
+                  "type": "string"
+                },
+                "paneID": {
+                  "type": "string"
+                },
+                "seq": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "id",
+                "session",
+                "paneID"
+              ]
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "sender",
+                    "duplicate",
+                    "session_not_found",
+                    "ambiguous_session",
+                    "pane_unavailable",
+                    "inbox_full",
+                    "exited",
+                    "stale_generation",
+                    "require_agent",
+                    "peer_limit"
+                  ]
+                }
+              },
+              "required": [
+                "session",
+                "reason"
+              ]
+            }
+          },
+          "skippedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skippedByReason": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "exited": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "missing": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "requireAgent": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "peerLimit": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "inboxFull": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "other": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "delivered",
+          "skipped",
+          "count"
+        ]
       }
-    },
-    "required": [
-      "id",
-      "session",
-      "paneID",
-      "text",
-      "fromSession",
-      "fromPane",
-      "ts"
     ]
   },
   "errors": {
@@ -4189,6 +4828,10 @@ Mutates state: true.
     [
       "pane",
       "paneID"
+    ],
+    [
+      "scope",
+      "targets"
     ]
   ]
 }
@@ -4198,7 +4841,7 @@ Events: message, tree.changed.
 
 ## `msg.read`
 
-Read unacknowledged messages for a pane
+Read (and optionally wait for or acknowledge) unacknowledged messages for a pane
 
 Target: session (required).
 Mutates state: false.
@@ -4233,6 +4876,27 @@ Mutates state: false.
     "ack": {
       "type": "boolean"
     },
+    "wait": {
+      "type": "boolean",
+      "default": false,
+      "description": "Block until a matching message arrives or timeoutMs elapses"
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400000,
+      "description": "Wait timeout in milliseconds when wait is true"
+    },
+    "after": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Return only messages with seq greater than this cursor"
+    },
+    "headersOnly": {
+      "type": "boolean",
+      "default": false,
+      "description": "Omit message text bodies and return header metadata only"
+    },
     "fromSession": {
       "type": "string",
       "maxLength": 256,
@@ -4253,6 +4917,21 @@ Mutates state: false.
       },
       "acknowledged": {
         "type": "integer"
+      },
+      "timedOut": {
+        "type": "boolean"
+      },
+      "lastSeq": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "lastGeneration": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "unread": {
+        "type": "integer",
+        "minimum": 0
       },
       "messages": {
         "type": "array",
@@ -4284,13 +4963,16 @@ Mutates state: false.
               "type": "integer",
               "minimum": 0,
               "description": "Creation timestamp in epoch milliseconds"
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "required": [
             "id",
             "session",
             "paneID",
-            "text",
             "fromSession",
             "fromPane",
             "ts"
@@ -4328,7 +5010,7 @@ Events: tree.changed.
 
 ## `msg.wait`
 
-Wait until a matching message is available in a pane inbox
+Wait until a matching message is available in a pane inbox (wire alias of msg.read with wait:true)
 
 Target: session (required).
 Mutates state: true.
@@ -4363,6 +5045,16 @@ Mutates state: true.
     "ack": {
       "type": "boolean"
     },
+    "after": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Return only messages with seq greater than this cursor"
+    },
+    "headersOnly": {
+      "type": "boolean",
+      "default": false,
+      "description": "Omit message text bodies and return header metadata only"
+    },
     "replyTo": {
       "type": "string",
       "minLength": 1,
@@ -4391,6 +5083,18 @@ Mutates state: true.
       },
       "timedOut": {
         "type": "boolean"
+      },
+      "lastSeq": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "lastGeneration": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "unread": {
+        "type": "integer",
+        "minimum": 0
       },
       "messages": {
         "type": "array",
@@ -4422,13 +5126,16 @@ Mutates state: true.
               "type": "integer",
               "minimum": 0,
               "description": "Creation timestamp in epoch milliseconds"
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "required": [
             "id",
             "session",
             "paneID",
-            "text",
             "fromSession",
             "fromPane",
             "ts"
@@ -4468,7 +5175,7 @@ Events: tree.changed.
 
 ## `msg.ack`
 
-Acknowledge and remove messages from a pane inbox
+Acknowledge and remove messages from a pane inbox by message IDs or generation-guarded sequence watermark
 
 Target: session (required).
 Mutates state: true.
@@ -4497,13 +5204,22 @@ Mutates state: true.
     },
     "ids": {
       "type": "array",
-      "required": true,
       "minItems": 1,
       "maxItems": 1000,
       "items": {
         "type": "string",
         "minLength": 1
       }
+    },
+    "upTo": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Acknowledge all messages with seq <= upTo (requires expectedGeneration)"
+    },
+    "expectedGeneration": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Pane generation cursor required with upTo to prevent cross-respawn ack"
     }
   },
   "result": {
@@ -4511,6 +5227,14 @@ Mutates state: true.
     "properties": {
       "acknowledged": {
         "type": "integer"
+      },
+      "remaining": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "generation": {
+        "type": "integer",
+        "minimum": 0
       }
     },
     "required": [
@@ -4527,8 +5251,27 @@ Mutates state: true.
     [
       "pane",
       "paneID"
+    ],
+    [
+      "ids",
+      "upTo"
+    ],
+    [
+      "ids",
+      "expectedGeneration"
     ]
-  ]
+  ],
+  "exactlyOne": [
+    [
+      "ids",
+      "upTo"
+    ]
+  ],
+  "requires": {
+    "upTo": [
+      "expectedGeneration"
+    ]
+  }
 }
 ```
 
@@ -5818,6 +6561,16 @@ Mutates state: true.
       "default": true,
       "description": "Skip the session named by fromSession"
     },
+    "requireAgent": {
+      "type": "boolean",
+      "default": false,
+      "description": "Skip panes with no structured agent metadata"
+    },
+    "includeExternal": {
+      "type": "boolean",
+      "default": false,
+      "description": "For scope broadcasts, also deliver to opted-in external peers (default false)"
+    },
     "window": {
       "type": "string"
     }
@@ -5838,6 +6591,10 @@ Mutates state: true.
             },
             "paneID": {
               "type": "string"
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "required": [
@@ -5863,7 +6620,11 @@ Mutates state: true.
                 "session_not_found",
                 "ambiguous_session",
                 "pane_unavailable",
-                "inbox_full"
+                "inbox_full",
+                "exited",
+                "stale_generation",
+                "require_agent",
+                "peer_limit"
               ]
             }
           },
@@ -5871,6 +6632,44 @@ Mutates state: true.
             "session",
             "reason"
           ]
+        }
+      },
+      "skippedCount": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "skippedByReason": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "exited": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "missing": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "requireAgent": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "peerLimit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "inboxFull": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "other": {
+            "type": "integer",
+            "minimum": 0
+          }
         }
       },
       "count": {
@@ -5986,5 +6785,338 @@ Mutates state: true.
       "cellHeight"
     ]
   ]
+}
+```
+
+## `session.hud`
+
+Open, update, or close the session HUD (unified synonym for session.hud.open/update/close)
+
+Target: session (required).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "action": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "open",
+        "update",
+        "close"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "maxLength": 65536
+    },
+    "window": {
+      "type": "string"
+    }
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ]
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "domain": "ok=false with an explicit operation failure"
+  }
+}
+```
+
+Events: tree.changed.
+
+## `workspace.set`
+
+Update workspace UI metadata fields in one call (unified synonym for workspace.flag/tint/context/info/collapse/expand/filter)
+
+Target: workspace (required).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "window": {
+      "type": "string"
+    },
+    "flagged": {
+      "type": "boolean"
+    },
+    "tint": {
+      "type": "string",
+      "pattern": "^(#[0-9a-fA-F]{6})?$"
+    },
+    "context": {
+      "type": "string",
+      "maxLength": 65536
+    },
+    "info": {
+      "type": "string",
+      "maxLength": 65536
+    },
+    "collapsed": {
+      "type": "boolean"
+    },
+    "filter": {
+      "type": "string",
+      "maxLength": 1024
+    }
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ]
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "domain": "ok=false with an explicit operation failure"
+  }
+}
+```
+
+Events: tree.changed.
+
+## `peer`
+
+Manage opt-in external peers (ext:<uuid>) with bounded lease TTL and isolated inbox quotas
+
+Target: none (optional).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "action": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "join",
+        "leave",
+        "heartbeat",
+        "list"
+      ]
+    },
+    "peerID": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+    },
+    "harness": {
+      "type": "string",
+      "maxLength": 48,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+    },
+    "model": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+    },
+    "role": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+    },
+    "ttlMs": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 300000,
+      "default": 60000,
+      "description": "Lease TTL in milliseconds (default 60000)"
+    }
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "peerID": {
+        "type": "string"
+      },
+      "token": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "ttlMs": {
+        "type": "integer"
+      },
+      "expiresAtMs": {
+        "type": "integer"
+      },
+      "discardedUnread": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "peers": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "peerID": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "harness": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "unread": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "expiresAtMs": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "peerID",
+            "name",
+            "unread",
+            "expiresAtMs"
+          ]
+        }
+      }
+    }
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "domain": "ok=false with an explicit operation failure"
+  }
+}
+```
+
+Events: peer.joined, peer.left, peer.expired, tree.changed.
+
+## `batch`
+
+Execute up to 32 non-blocking commands sequentially in one round-trip under the caller's identity
+
+Target: none (optional).
+Mutates state: true.
+
+```json
+{
+  "args": {
+    "ops": {
+      "type": "array",
+      "required": true,
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "properties": {
+          "cmd": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "cmd"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Ordered list of non-blocking commands to run"
+    },
+    "stopOnError": {
+      "type": "boolean",
+      "default": false,
+      "description": "Stop executing remaining operations after the first failure"
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000,
+      "description": "Overall wall-clock deadline for the batch in milliseconds"
+    }
+  },
+  "result": {
+    "type": "object",
+    "properties": {
+      "results": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "result": {
+              "type": "object"
+            },
+            "error": {
+              "type": "string"
+            },
+            "code": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            }
+          },
+          "required": [
+            "ok"
+          ]
+        }
+      },
+      "succeeded": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "failed": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "results",
+      "succeeded",
+      "failed"
+    ]
+  },
+  "errors": {
+    "-32600": "invalid request",
+    "-32601": "unsupported command",
+    "-32602": "invalid argument: <name>",
+    "domain": "ok=false with an explicit operation failure"
+  }
 }
 ```

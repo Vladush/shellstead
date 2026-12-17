@@ -1,6 +1,7 @@
 #include "shellstead/ipc.hpp"
 #include "shellstead/mcp_server.hpp"
 #include "shellstead/signal_flag.hpp"
+#include "shellstead/token_registry.hpp"
 #include <CLI/CLI.hpp>
 #include <chrono>
 #include <csignal>
@@ -47,9 +48,15 @@ struct Options {
         }
         const shellstead::Json* wire = &request;
         shellstead::Json with_token;
-        if (!token_path.empty()) {
+        const auto pane_token_path = shellstead::environment_value("SHELLSTEAD_PANE_TOKEN_FILE");
+        std::string pane_token;
+        if (!pane_token_path.empty() && !request.contains("paneToken")) {
+            try { pane_token = shellstead::read_private_token_file(pane_token_path); } catch (const std::exception&) {}
+        }
+        if (!token_path.empty() || !pane_token.empty()) {
             with_token = request;
-            with_token["token"] = shellstead::read_token(token_path);
+            if (!token_path.empty()) with_token["token"] = shellstead::read_token(token_path);
+            if (!pane_token.empty()) with_token["paneToken"] = std::move(pane_token);
             wire = &with_token;
         }
         auto raw = shellstead::rpc(endpoint, *wire, timeout_seconds, std::move(cancel));
@@ -95,7 +102,7 @@ int print_response(const Options& options, const shellstead::Json& response, con
         const auto result = response.value("result", shellstead::Json::object());
         if (command == "msg.send" && result.contains("id")) {
             std::cout << result.at("id").get_ref<const std::string&>() << '\n';
-        } else if (command == "msg.broadcast") {
+        } else if (command == "msg.broadcast" || (command == "msg.send" && result.contains("delivered"))) {
             if (result.contains("count")) std::cout << "delivered " << result.at("count").get<int>() << '\n';
             if (result.contains("skipped")) {
                 for (const auto& entry : result.at("skipped")) {
@@ -158,15 +165,17 @@ int main(int argc, char** argv) {
     app.footer("Top-level subcommands: tree, session, workspace, window, quick, overlay, pick, ask, daemon stop, version, events, commands [--json], rpc COMMAND --args JSON, agent install.");
     app.require_subcommand(1);
     Options options;
-    std::string command, text, state, after, run;
+    std::string command, text, state, after, run, grep_needle;
     std::vector<std::string> kinds;
     bool stdin_text = false, all = false, select = false, one_read = false;
     int lines = 0, limit = 0;
+    std::optional<std::uint64_t> since_line;
     // Inter-agent messaging variables
     std::string msg_text, reply_to, scope, from_filter;
     std::vector<std::string> msg_targets, msg_ids;
-    bool include_sender = false, exclude_sender = false, msg_ack = false;
+    bool include_sender = false, exclude_sender = false, msg_ack = false, msg_wait_flag = false, headers_only = false;
     int timeout_ms = 0;
+    std::optional<std::uint64_t> msg_after, msg_up_to, expected_gen;
     // Sender identity and own pane default from the environment (auto-filled when omitted).
     const std::string env_session_id = shellstead::environment_value("SHELLSTEAD_SESSION_ID");
     const std::string env_pane_id = shellstead::environment_value("SHELLSTEAD_PANE_ID");
@@ -190,7 +199,9 @@ int main(int argc, char** argv) {
     auto* read = session->add_subcommand("text");
     options.add(read, true, true);
     auto* all_flag = read->add_flag("--all", all);
-    read->add_option("--lines", lines)->check(CLI::PositiveNumber)->excludes(all_flag);
+    auto* lines_opt = read->add_option("--lines", lines)->check(CLI::PositiveNumber)->excludes(all_flag);
+    read->add_option("--since-line", since_line)->excludes(lines_opt);
+    read->add_option("--grep", grep_needle);
     read->callback([&] { command = "session.text"; });
     auto* status = session->add_subcommand("status");
     options.add(status, true, true);
@@ -219,10 +230,14 @@ int main(int argc, char** argv) {
     // ---- msg domain: inter-agent messaging ----
     auto* msg = app.add_subcommand("msg", "Inter-agent messaging (msg.send/msg.read/msg.ack/msg.wait)");
     msg->require_subcommand(1);
-    auto* msg_send = msg->add_subcommand("send", "Send a message to a pane inbox");
+    auto* msg_send = msg->add_subcommand("send", "Send a message to one or more pane inboxes");
     options.add(msg_send, true, true);
     auto* msg_send_body = msg_send->add_option("text,--text", msg_text, "Message body");
     msg_send->add_flag("--stdin", stdin_text)->excludes(msg_send_body);
+    msg_send->add_option("--scope", scope)->check(CLI::IsMember({"companions", "workspace", "window"}));
+    msg_send->add_option("--targets", msg_targets);
+    auto* send_inc = msg_send->add_flag("--include-sender", include_sender);
+    msg_send->add_flag("--exclude-sender", exclude_sender)->excludes(send_inc);
     msg_send->add_option("--reply-to", reply_to);
     msg_send->callback([&] { command = "msg.send"; });
     auto* msg_broadcast = msg->add_subcommand("broadcast", "Broadcast a message to multiple panes");
@@ -233,24 +248,32 @@ int main(int argc, char** argv) {
     msg_broadcast->add_option("--targets", msg_targets);
     msg_broadcast->add_option("--pane", options.pane);
     msg_broadcast->add_option("--reply-to", reply_to);
-    msg_broadcast->add_flag("--include-sender", include_sender);
-    msg_broadcast->add_flag("--exclude-sender", exclude_sender);
+    auto* bc_inc = msg_broadcast->add_flag("--include-sender", include_sender);
+    msg_broadcast->add_flag("--exclude-sender", exclude_sender)->excludes(bc_inc);
     msg_broadcast->callback([&] { command = "msg.broadcast"; });
     auto* msg_read = msg->add_subcommand("read", "Read unacknowledged messages for a pane");
     options.add(msg_read, true, true);
     msg_read->add_option("--limit", limit)->check(CLI::Range(1, 1000));
     msg_read->add_flag("--ack", msg_ack);
+    msg_read->add_flag("--wait", msg_wait_flag);
+    msg_read->add_option("--timeout-ms", timeout_ms)->check(CLI::PositiveNumber);
+    msg_read->add_option("--after", msg_after);
+    msg_read->add_flag("--headers-only", headers_only);
     msg_read->add_option("--from", from_filter);
     msg_read->add_option("--reply-to", reply_to);
     msg_read->callback([&] { command = "msg.read"; });
     auto* msg_ack_cmd = msg->add_subcommand("ack", "Acknowledge and remove messages from a pane inbox");
     options.add(msg_ack_cmd, true, true);
     msg_ack_cmd->add_option("ids", msg_ids);
+    msg_ack_cmd->add_option("--up-to", msg_up_to)->check(CLI::PositiveNumber);
+    msg_ack_cmd->add_option("--expected-generation", expected_gen)->check(CLI::PositiveNumber);
     msg_ack_cmd->callback([&] { command = "msg.ack"; });
     auto* msg_wait = msg->add_subcommand("wait", "Wait until a matching message is available in a pane inbox");
     options.add(msg_wait, true, true);
     msg_wait->add_option("--limit", limit)->check(CLI::Range(1, 1000));
     msg_wait->add_flag("--ack", msg_ack);
+    msg_wait->add_option("--after", msg_after);
+    msg_wait->add_flag("--headers-only", headers_only);
     msg_wait->add_option("--from", from_filter);
     msg_wait->add_option("--reply-to", reply_to);
     msg_wait->add_option("--timeout-ms", timeout_ms)->check(CLI::PositiveNumber);
@@ -258,15 +281,22 @@ int main(int argc, char** argv) {
     std::string mcp_profile = shellstead::environment_value("SHELLSTEAD_MCP_PROFILE");
     if (mcp_profile.empty()) mcp_profile = "full";
     bool mcp_compact_replies = shellstead::environment_value("SHELLSTEAD_MCP_COMPACT_REPLIES") == "1";
+    bool mcp_allow_raw_rpc = shellstead::environment_value("SHELLSTEAD_MCP_ALLOW_RAW_RPC") == "1";
+    bool mcp_external_peer = shellstead::environment_value("SHELLSTEAD_EXTERNAL_PEER") == "1";
     auto* mcp = app.add_subcommand("mcp", "Run Model Context Protocol stdio server");
     options.add(mcp);
-    mcp->add_option("--profile", mcp_profile, "Tool catalog profile (full or compact)")->check(CLI::IsMember({"full", "compact"}));
+    mcp->add_option("--profile", mcp_profile, "Tool catalog profile (full, compact, or minimal)")
+        ->check(CLI::IsMember({"full", "compact", "minimal"}));
     mcp->add_flag("--compact-replies", mcp_compact_replies, "Avoid duplicating structuredContent JSON in content.text");
+    mcp->add_flag("--allow-raw-rpc", mcp_allow_raw_rpc, "Expose raw_rpc tool in minimal profile (startup-only)");
+    mcp->add_flag("--external-peer", mcp_external_peer, "Opt in as an external peer (ext:<uuid>) with automatic lease renewal when outside a pane");
     mcp->callback([&] { command = "mcp"; });
     CLI11_PARSE(app, argc, argv);
     try {
         if (command == "mcp") {
-            const shellstead::McpOptions mcp_opts{options.socket, options.token_file, mcp_profile, mcp_compact_replies};
+            const shellstead::McpOptions mcp_opts{
+                options.socket, options.token_file, mcp_profile, mcp_compact_replies,
+                mcp_allow_raw_rpc, mcp_external_peer};
             return shellstead::run_mcp_server(mcp_opts);
         }
         auto args = options.args();
@@ -281,6 +311,8 @@ int main(int argc, char** argv) {
         if (command == "session.text") {
             if (all) args["all"] = true;
             if (lines) args["lines"] = lines;
+            if (since_line.has_value()) args["sinceLine"] = *since_line;
+            if (!grep_needle.empty()) args["grep"] = grep_needle;
         }
         if (command == "events.read") {
             if (run.empty() != after.empty()) throw std::runtime_error("events.read requires --run and --after together");
@@ -297,7 +329,16 @@ int main(int argc, char** argv) {
         if (command == "msg.send") {
             if (stdin_text) msg_text = shellstead::read_bounded_stream(std::cin, shellstead::request_limit);
             if (msg_text.empty()) throw std::runtime_error("msg send requires TEXT or --stdin");
-            request["target"] = options.target;
+            if (!msg_targets.empty() || !scope.empty()) {
+                if (msg_targets.empty() && !env_session_id.empty()) request["target"] = env_session_id;
+                else if (options.target != "active") request["target"] = options.target;
+                if (!scope.empty()) args["scope"] = scope;
+                if (!msg_targets.empty()) args["targets"] = msg_targets;
+                if (include_sender) args["excludeSender"] = false;
+                else if (exclude_sender) args["excludeSender"] = true;
+            } else {
+                request["target"] = options.target;
+            }
             args["text"] = msg_text;
             if (!from_session.empty()) args["fromSession"] = from_session;
             if (!from_pane.empty()) args["fromPane"] = from_pane;
@@ -322,12 +363,25 @@ int main(int argc, char** argv) {
         if (command == "msg.read" || command == "msg.ack" || command == "msg.wait") {
             if (limit) args["limit"] = limit;
             if (msg_ack) args["ack"] = true;
+            if (msg_wait_flag && command == "msg.read") args["wait"] = true;
+            if (msg_after.has_value() && (command == "msg.read" || command == "msg.wait")) args["after"] = *msg_after;
+            if (headers_only && (command == "msg.read" || command == "msg.wait")) args["headersOnly"] = true;
             if (!from_filter.empty()) args["fromSession"] = from_filter;
             if (!reply_to.empty()) args["replyTo"] = reply_to;
-            if (command == "msg.wait" && timeout_ms) args["timeoutMs"] = timeout_ms;
+            if ((command == "msg.wait" || (command == "msg.read" && msg_wait_flag)) && timeout_ms) {
+                args["timeoutMs"] = timeout_ms;
+            }
             if (command == "msg.ack") {
-                if (msg_ids.empty()) throw std::runtime_error("msg ack requires at least one message ID");
-                args["ids"] = msg_ids;
+                if (msg_up_to.has_value()) {
+                    if (!expected_gen.has_value()) {
+                        throw std::runtime_error("msg ack --up-to requires --expected-generation");
+                    }
+                    args["upTo"] = *msg_up_to;
+                    args["expectedGeneration"] = *expected_gen;
+                } else {
+                    if (msg_ids.empty()) throw std::runtime_error("msg ack requires message IDs or --up-to");
+                    args["ids"] = msg_ids;
+                }
             }
             // Default the inbox to the caller's own session/pane when --target/--pane are omitted.
             request["target"] = options.target;
@@ -338,7 +392,8 @@ int main(int argc, char** argv) {
             }
         }
         if (!args.empty()) request["args"] = args;
-        const bool blocked_wait = command == "session.wait" || command == "msg.wait";
+        const bool blocked_wait = command == "session.wait" || command == "msg.wait" ||
+            (command == "msg.read" && msg_wait_flag);
         if (command != "events.read" || one_read) {
             auto [response, raw] = options.send(request, blocked_wait ? 0 : 5);
             return print_response(options, response, raw, command);

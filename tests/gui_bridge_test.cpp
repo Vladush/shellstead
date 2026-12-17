@@ -965,9 +965,170 @@ void test_quick_visor_bridge() {
 
     std::cout << "PASS: Quick Visor Bridge properties, commands, activation tokens, and quickPane retirement verified\n";
 }
+
+void test_step5_metadata_and_chips() {
+    // 1. Unread badge formatting (<=9 / 9+).
+    require(Bridge::formatUnreadBadge(0).isEmpty(), "unread 0 must be empty");
+    require(Bridge::formatUnreadBadge(-2).isEmpty(), "negative unread must be empty");
+    require(Bridge::formatUnreadBadge(1) == QStringLiteral("1"), "unread 1");
+    require(Bridge::formatUnreadBadge(9) == QStringLiteral("9"), "unread 9");
+    require(Bridge::formatUnreadBadge(10) == QStringLiteral("9+"), "unread 10 -> 9+");
+    require(Bridge::formatUnreadBadge(256) == QStringLiteral("9+"), "unread 256 -> 9+");
+
+    // 2. Split-aware agentChipText priority (role > harness·model, name-only empty).
+    const QVariantMap leftSurface{
+        {QStringLiteral("kind"), QStringLiteral("primary")},
+        {QStringLiteral("role"), QStringLiteral("left")},
+        {QStringLiteral("visible"), true},
+        {QStringLiteral("exited"), false},
+        {QStringLiteral("agent"), QVariantMap{
+            {QStringLiteral("harness"), QStringLiteral("vibe")},
+            {QStringLiteral("model"), QStringLiteral("glm-5.3")},
+        }},
+    };
+    const QVariantMap rightSurface{
+        {QStringLiteral("kind"), QStringLiteral("right")},
+        {QStringLiteral("role"), QStringLiteral("right")},
+        {QStringLiteral("visible"), true},
+        {QStringLiteral("exited"), false},
+        {QStringLiteral("agent"), QVariantMap{
+            {QStringLiteral("harness"), QStringLiteral("opencode")},
+            {QStringLiteral("model"), QStringLiteral("deepseek")},
+            {QStringLiteral("role"), QStringLiteral("reviewer")},
+        }},
+    };
+    QVariantMap splitSession{
+        {QStringLiteral("id"), QStringLiteral("s1")},
+        {QStringLiteral("split"), true},
+        {QStringLiteral("splitFocused"), false},
+        {QStringLiteral("scratch"), false},
+        {QStringLiteral("unreadMessages"), 4},
+        {QStringLiteral("surfaces"), QVariantList{leftSurface, rightSurface}},
+    };
+    require(Bridge::agentChipText(splitSession, QStringLiteral("smart")) == QStringLiteral("vibe·glm-5.3"),
+            "primary focused surface should render harness·model");
+    splitSession.insert(QStringLiteral("splitFocused"), true);
+    require(Bridge::agentChipText(splitSession, QStringLiteral("smart")) == QStringLiteral("reviewer"),
+            "split focused surface should prefer role over harness·model");
+    require(Bridge::agentChipText(splitSession, QStringLiteral("name-only")).isEmpty(),
+            "name-only titleMode must suppress agent chip");
+    require(Bridge::sessionUnreadCount(splitSession) == 4, "sessionUnreadCount must read unreadMessages");
+    require(!Bridge::isSessionExited(splitSession), "live session must not report exited");
+
+    QVariantMap exitedSession{
+        {QStringLiteral("id"), QStringLiteral("s2")},
+        {QStringLiteral("surfaces"), QVariantList{QVariantMap{
+            {QStringLiteral("kind"), QStringLiteral("primary")},
+            {QStringLiteral("visible"), true},
+            {QStringLiteral("exited"), true},
+        }}},
+    };
+    require(Bridge::isSessionExited(exitedSession), "exited primary surface must report exited");
+
+    // 3. GUI layout store titleMode persistence & legacy v1 migration.
+    {
+        QTemporaryDir dir;
+        require(dir.isValid(), "titleMode layout temp dir");
+        const QString path = dir.path() + QStringLiteral("/gui-layout.json");
+        const QVariantMap legacy{{QStringLiteral("version"), 1}, {QStringLiteral("sidebarVisible"), true}};
+        require(save_gui_layout(path, legacy), "save legacy layout");
+        const QVariantMap migrated = load_gui_layout(path);
+        require(!migrated.contains(QStringLiteral("titleMode")), "legacy layout migrates without bogus titleMode");
+
+        QVariantMap withMode = legacy;
+        withMode.insert(QStringLiteral("titleMode"), QStringLiteral("name-only"));
+        require(save_gui_layout(path, withMode), "save titleMode=name-only");
+        require(load_gui_layout(path).value(QStringLiteral("titleMode")).toString() == QStringLiteral("name-only"),
+                "titleMode=name-only must round-trip");
+
+        QVariantMap bogus = legacy;
+        bogus.insert(QStringLiteral("titleMode"), QStringLiteral("evil-mode"));
+        require(!sanitize_gui_layout(bogus).contains(QStringLiteral("titleMode")),
+                "invalid titleMode must be stripped by sanitizer");
+    }
+
+    // 4. Bridge runId change resets metadata even if integer revision repeats, and populates externalPeers.
+    {
+        QTemporaryDir dir;
+        require(dir.isValid(), "runId reset temp dir");
+        std::mutex mutex;
+        std::string runId = "run-alpha";
+        std::string winName = "first-run";
+        std::uint64_t rev = 5;
+        Json extPeers = Json::array({{{"id", "ext:abc"}, {"name", "helper"}, {"status", "connected"}, {"unreadMessages", 2}}});
+
+        ServerOptions options;
+        options.socket_path = (dir.path() + "/runid.sock").toStdString();
+        options.token_path = (dir.path() + "/token").toStdString();
+        options.unix_enabled = false;
+        options.tcp_port = std::uint16_t{0};
+        ControlServer server(options, [&](const Json& req) -> Json {
+            std::scoped_lock lock(mutex);
+            const auto cmd = req.at("cmd").get<std::string>();
+            if (cmd == "version") {
+                return success({{"capabilities", Json::array({"snapshot-metadata-cursor"})}});
+            }
+            if (cmd == "shellstead.attach") {
+                return success({{"client", "c1"}, {"window", "w1"}, {"protocol", 1}});
+            }
+            if (cmd == "shellstead.detach") return success();
+            if (cmd == "shellstead.snapshot") {
+                Json sess = {{"id", "s1"}, {"name", "shell"}, {"active", true},
+                             {"unreadMessages", 0}, {"companions", Json::array()},
+                             {"surfaces", Json::array({{{"paneID", "p1"}, {"kind", "primary"}, {"visible", true}, {"exited", false}}})}};
+                return success({{"revision", rev}, {"run", runId}, {"window", "w1"},
+                                {"metadataIncluded", true}, {"activation", 0}, {"ui", Json::object()},
+                                {"geometry", Json::object()}, {"windowName", winName},
+                                {"tree", {{"workspaces", Json::array({{{"id", "ws1"}, {"name", "default"}, {"sessions", Json::array({sess})}}})},
+                                          {"externalPeers", extPeers}}},
+                                {"dialogs", Json::array()}, {"frames", Json::array()}, {"notifications", Json::array()}});
+            }
+            return failure("unexpected");
+        });
+        server.start();
+        Bridge bridge("tcp://127.0.0.1:" + std::to_string(server.tcp_port()), read_token(options.token_path), "w1");
+        auto wait = [](auto check, const char* msg) { require(QTest::qWaitFor(check, 5000), msg); };
+        wait([&] { return bridge.connected() && bridge.runId() == QStringLiteral("run-alpha"); }, "initial runId");
+        require(bridge.windowName() == QStringLiteral("first-run"), "initial windowName");
+        require(bridge.externalPeers().size() == 1 &&
+                bridge.externalPeers().at(0).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("ext:abc"),
+                "externalPeers populated from snapshot");
+
+        // Simulate daemon restart with SAME revision (5) but NEW runId ("run-beta")!
+        {
+            std::scoped_lock lock(mutex);
+            runId = "run-beta";
+            winName = "second-run";
+            extPeers = Json::array();
+        }
+        wait([&] { return bridge.runId() == QStringLiteral("run-beta") && bridge.windowName() == QStringLiteral("second-run"); },
+             "runId change must force metadata refresh even when integer revision repeats");
+        require(bridge.externalPeers().isEmpty(), "externalPeers cleared after restart");
+
+        // External peer rejoins after restart: must restore cleanly into externalPeers with agent & unread metadata.
+        {
+            std::scoped_lock lock(mutex);
+            ++rev;
+            extPeers = Json::array({{
+                {"id", "ext:rejoined"},
+                {"name", "external-helper"},
+                {"status", "connected"},
+                {"unreadMessages", 12},
+                {"agent", {{"harness", "mcp"}, {"role", "observer"}}},
+            }});
+        }
+        wait([&] { return bridge.externalPeers().size() == 1; }, "external peer restored after restart");
+        const auto restoredPeer = bridge.externalPeers().at(0).toMap();
+        require(restoredPeer.value(QStringLiteral("id")).toString() == QStringLiteral("ext:rejoined") &&
+                Bridge::formatUnreadBadge(restoredPeer.value(QStringLiteral("unreadMessages")).toInt()) == QStringLiteral("9+"),
+                "restored external peer unread badge must format as 9+");
+    }
+
+    std::cout << "PASS: Step 5/6 scalar chip/unread bindings, titleMode migration, externalPeers restore, and runId reset verified\n";
+}
 }
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); test_webengine_status_and_overrides(); test_gui_layout_store(); test_quick_visor_bridge(); }
+    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); test_webengine_status_and_overrides(); test_gui_layout_store(); test_quick_visor_bridge(); test_step5_metadata_and_chips(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

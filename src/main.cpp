@@ -34,9 +34,10 @@ constexpr bool valid_uuid(std::string_view s) noexcept {
     return true;
 }
 
-constexpr std::array<std::string_view, 13> event_kinds{
+constexpr std::array<std::string_view, 18> event_kinds{
     "status", "notify", "session.created", "session.closed", "session.selected",
-    "tree.changed", "pane.split", "pane.scratch", "pane.focused", "remote.opened", "remote.closed", "app.launched", "message"};
+    "tree.changed", "pane.split", "pane.scratch", "pane.focused", "remote.opened", "remote.closed", "app.launched", "message",
+    "inbox.discarded", "inbox.drained", "peer.joined", "peer.left", "peer.expired"};
 } // namespace
 
 int main(int argc, char** argv) {

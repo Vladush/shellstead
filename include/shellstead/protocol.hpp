@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -96,9 +97,11 @@ inline constexpr int max_json_depth = 64;
     return out;
 }
 
+[[nodiscard]] std::string redact_secrets(std::string_view text);
+
 inline Json success(Json result = Json::object()) { return {{"ok", true}, {"result", std::move(result)}}; }
 inline Json failure(std::string error, std::string_view code = {}) {
-    Json reply = {{"ok", false}, {"error", std::move(error)}};
+    Json reply = {{"ok", false}, {"error", redact_secrets(error)}};
     if (!code.empty()) reply["code"] = std::string(code);
     return reply;
 }
@@ -120,21 +123,39 @@ void write_private_file(std::string_view path, std::string_view contents);
 [[nodiscard]] std::string read_ready_endpoint(std::string_view ready_file, bool require_loopback_tcp = true);
 [[nodiscard]] std::string read_token(std::string_view path);
 [[nodiscard]] int current_process_id();
+void secure_zero(std::span<std::byte> bytes) noexcept;
 
 // Wire model: {cmd,target?,args?}, {ok,result?,error?}. Do not flatten args/result.
 class EventRingBuffer {
 public:
     static constexpr std::size_t capacity = 4096;
+    using Observer = std::function<void(const Json&, std::string_view)>;
     explicit EventRingBuffer(std::string run = uuid()) : run_(std::move(run)) {}
-    void publish(std::string kind, std::string_view session, Json payload = Json::object()) {
+    [[nodiscard]] const std::string& run() const noexcept { return run_; }
+    void set_observer(Observer observer) {
         std::scoped_lock lock(mutex_);
-        const auto seq = head_ + 1;
-        Json event = {{"seq", seq}, {"ts", std::chrono::duration<double>(
-            std::chrono::system_clock::now().time_since_epoch()).count()},
-            {"kind", std::move(kind)}, {"payload", std::move(payload)}};
-        if (!session.empty()) event["session"] = session;
-        ring_.at((seq - 1) % capacity) = std::move(event);
-        head_ = seq;
+        observer_ = std::move(observer);
+    }
+    void publish(std::string kind, std::string_view session, Json payload = Json::object()) {
+        Json published;
+        Observer observer;
+        {
+            std::scoped_lock lock(mutex_);
+            const auto seq = head_ + 1;
+            Json event = {{"seq", seq}, {"ts", std::chrono::duration<double>(
+                std::chrono::system_clock::now().time_since_epoch()).count()},
+                {"kind", std::move(kind)}, {"payload", std::move(payload)}};
+            if (!session.empty()) event["session"] = session;
+            if (observer_) {
+                published = event;
+                observer = observer_;
+            }
+            ring_.at((seq - 1) % capacity) = std::move(event);
+            head_ = seq;
+        }
+        if (observer) {
+            try { observer(published, run_); } catch (...) {}
+        }
     }
     [[nodiscard]] Json read(const std::optional<std::pair<std::string, std::uint64_t>>& cursor,
               const std::set<std::string, std::less<>>& kinds = {}, std::size_t limit = 100) const {
@@ -162,6 +183,7 @@ private:
     std::string run_;
     std::uint64_t head_ = 0;
     std::array<Json, capacity> ring_{};
+    Observer observer_;
 };
 
 template <std::unsigned_integral UInt>

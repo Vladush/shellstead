@@ -14,7 +14,7 @@ std::optional<int> extended_cli(int argc, char** argv) {
     auto cli_args = std::span<char*>(argv, static_cast<std::size_t>(argc));
     const std::string_view domain = cli_args[1];
     static constexpr std::array<std::string_view, 7> domains{"workspace", "window", "quick", "overlay", "pick", "ask", "daemon"};
-    static constexpr std::array<std::string_view, 10> verbs{"new", "select", "rename", "close", "split", "scratch", "focus", "resize", "overlay", "companion"};
+    static constexpr std::array<std::string_view, 11> verbs{"new", "select", "rename", "close", "split", "scratch", "focus", "resize", "overlay", "companion", "agent"};
     if (!std::ranges::contains(domains, domain) &&
         !(domain == "session" && argc > 2 && std::ranges::contains(verbs, std::string_view(cli_args[2])))) {
         return {};
@@ -25,10 +25,13 @@ std::optional<int> extended_cli(int argc, char** argv) {
     std::string command, socket, token_file, target = "active", window, name, cwd, launch, workspace, parent;
     std::string mode = "toggle", axis, pane, title, message, input, value, placeholder, prompt, query, id, text;
     std::string text_file, markdown_file, image_file, html, url;
+    std::string pane_id, agent_harness, agent_model, agent_effort, agent_role, meta_source;
     bool follow = false;
     int tail = 0;
     std::vector<std::string> buttons;
     bool json = false, no_select = false, no_block = false, block = false, allow_custom = false, all = false;
+    bool guard_unread = true, no_guard_unread = false, force = false;
+    bool lock_flag = false, unlock_flag = false, pin_flag = false, clear_flag = false;
     int percent = 100;
     double ratio = .5;
     auto common = [&](CLI::App* cmd, bool targeted = false) {
@@ -57,9 +60,33 @@ std::optional<int> extended_cli(int argc, char** argv) {
     for (const auto* verb : {"select", "close", "rename"}) {
         auto* cmd = session->add_subcommand(verb);
         common(cmd, true);
-        if (std::string_view(verb) == "rename") cmd->add_option("name", name)->required();
+        if (std::string_view(verb) == "rename") {
+            cmd->add_option("name", name)->required();
+            cmd->add_option("--source", meta_source)->check(CLI::IsMember({"user", "gui", "agent", "hook"}));
+            auto* lock_opt = cmd->add_flag("--lock", lock_flag);
+            cmd->add_flag("--unlock", unlock_flag)->excludes(lock_opt);
+            cmd->add_flag("--force", force);
+        }
+        if (std::string_view(verb) == "close") {
+            cmd->add_flag("--guard-unread", guard_unread);
+            cmd->add_flag("--no-guard-unread", no_guard_unread);
+            cmd->add_flag("--force", force);
+        }
         cmd->callback([&, verb] { command = "session." + std::string(verb); });
     }
+    auto* agent_cmd = session->add_subcommand("agent", "Set or clear per-pane agent metadata");
+    common(agent_cmd, true);
+    auto* agent_pane = agent_cmd->add_option("--pane", pane);
+    agent_cmd->add_option("--pane-id", pane_id)->excludes(agent_pane);
+    agent_cmd->add_option("--harness", agent_harness);
+    agent_cmd->add_option("--model", agent_model);
+    agent_cmd->add_option("--effort", agent_effort);
+    agent_cmd->add_option("--role", agent_role);
+    agent_cmd->add_option("--source", meta_source)->check(CLI::IsMember({"hook", "user", "mcp"}));
+    agent_cmd->add_flag("--pin", pin_flag);
+    agent_cmd->add_flag("--clear", clear_flag);
+    agent_cmd->add_flag("--force", force);
+    agent_cmd->callback([&] { command = "session.agent"; });
     auto* split = session->add_subcommand("split");
     common(split, true);
     split->add_option("mode", mode)->check(CLI::IsMember({"on", "off", "toggle", "close"}));
@@ -175,6 +202,27 @@ std::optional<int> extended_cli(int argc, char** argv) {
         if (!workspace.empty()) args["workspace"] = workspace;
         if (!pane.empty()) args["pane"] = pane;
         if (no_select) args["noSelect"] = true;
+        if (command == "session.close") {
+            if (guard_unread && !no_guard_unread) args["guardUnread"] = true;
+            if (force) args["force"] = true;
+        }
+        if (command == "session.rename") {
+            if (!meta_source.empty()) args["source"] = meta_source;
+            if (lock_flag) args["lock"] = true;
+            else if (unlock_flag) args["lock"] = false;
+            if (force) args["force"] = true;
+        }
+        if (command == "session.agent") {
+            if (!pane_id.empty()) args["paneID"] = pane_id;
+            if (!agent_harness.empty()) args["harness"] = agent_harness;
+            if (!agent_model.empty()) args["model"] = agent_model;
+            if (!agent_effort.empty()) args["effort"] = agent_effort;
+            if (!agent_role.empty()) args["role"] = agent_role;
+            if (!meta_source.empty()) args["source"] = meta_source;
+            if (pin_flag) args["pin"] = true;
+            if (clear_flag) args["clear"] = true;
+            if (force) args["force"] = true;
+        }
         if (!parent.empty()) { command = "session.companion.new"; target = parent; }
         if (command == "session.split" || command == "session.scratch" || command == "quick") args["mode"] = mode;
         if (!axis.empty()) args["axis"] = axis;
