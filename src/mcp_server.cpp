@@ -97,7 +97,7 @@ Json make_minimal_tools(bool allow_raw_rpc) {
     });
     tools.push_back({
         {"name", "msg"},
-        {"description", "Inter-agent inbox: send (target/targets/scope), read (wait/after/headersOnly/ack), ack (ids or upTo+expectedGeneration)."},
+        {"description", "Inter-agent inbox: send (target/targets/scope), read (wait/after/headersOnly/ack; defaults to own session), ack (ids or upTo+expectedGeneration; defaults to own session)."},
         {"inputSchema", {
             {"type", "object"},
             {"properties", {
@@ -426,8 +426,13 @@ int run_mcp_server(const McpOptions& options) {
         secure_zero(std::as_writable_bytes(std::span<char>(cached_pane_token.data(), cached_pane_token.size())));
         cached_pane_token.clear();
     });
+    bool pane_token_broken = false;
     if (!pane_token_path.empty()) {
-        try { cached_pane_token = read_private_token_file(pane_token_path); } catch (const std::exception&) {}
+        try {
+            cached_pane_token = read_private_token_file(pane_token_path);
+        } catch (const std::exception&) {
+            pane_token_broken = true;
+        }
     }
     std::mutex output_mutex;
     std::atomic<std::size_t> inflight_reply_bytes{0};
@@ -458,6 +463,11 @@ int run_mcp_server(const McpOptions& options) {
         }
         try {
             if (cancel.stop_requested()) return failure("request cancelled");
+            if (pane_token_broken && !wire.contains("paneToken")) {
+                return failure("pane token file '" + pane_token_path +
+                                   "' is set but unreadable; refusing daemon-identity fallback",
+                               error_code::stale_pane_token);
+            }
             if (!token_path.empty()) wire["token"] = read_token(token_path);
             std::string sent_pane_token;
             const ScopeExit zero_sent_token([&]() noexcept {
@@ -489,18 +499,38 @@ int run_mcp_server(const McpOptions& options) {
             };
             auto reply = invoke_transport(wire);
             // IMP-1: generation-gated single retry when the pane token file rotated on respawn.
+            // Only fires when we attached our own cached pane token (never a caller-supplied one),
+            // and only after confirming with the daemon that the token is stale because the pane
+            // respawned into a strictly newer generation (identity check against a stale-allowed
+            // version probe), so an arbitrary stale token cannot pivot into a rotated-token read.
             if (!reply.value("ok", false) &&
                 reply.value("code", std::string{}) == error_code::stale_pane_token &&
-                !pane_token_path.empty() && !cancel.stop_requested()) {
-                std::string fresh_token;
-                try { fresh_token = read_private_token_file(pane_token_path); } catch (const std::exception&) {}
-                if (!fresh_token.empty() && fresh_token != sent_pane_token) {
+                !sent_pane_token.empty() && !pane_token_path.empty() && !cancel.stop_requested()) {
+                bool respawned_newer = false;
+                try {
+                    Json probe = {{"cmd", "version"}, {"paneToken", sent_pane_token}};
+                    if (!token_path.empty()) probe["token"] = read_token(token_path);
+                    const auto ident = invoke_transport(std::move(probe));
+                    if (ident.value("ok", false)) {
+                        const auto identity = ident.at("result").value("identity", Json::object());
+                        respawned_newer =
+                            identity.value("staleReason", std::string{}) == "respawned" &&
+                            identity.value("currentGeneration", std::uint64_t{0}) >
+                                identity.value("ownGeneration", std::uint64_t{0});
+                    }
+                } catch (const std::exception&) {
+                }
+                if (respawned_newer) {
+                    std::string fresh_token;
+                    try { fresh_token = read_private_token_file(pane_token_path); } catch (const std::exception&) {}
+                    if (!fresh_token.empty() && fresh_token != sent_pane_token) {
                     {
                         std::scoped_lock lock(pane_token_mutex);
                         cached_pane_token = fresh_token;
                     }
                     wire["paneToken"] = std::move(fresh_token);
                     reply = invoke_transport(wire);
+                }
                 }
             }
             if (reply.value("ok", false) && !sent_pane_token.empty()) {
@@ -552,7 +582,7 @@ int run_mcp_server(const McpOptions& options) {
                     {"clientInfo", std::move(ci)},
                     {"tools", {
                         {"inspect", "version | tree (format=digest|compact|full, delta=true) | text (lines/sinceLine/grep) | search | events | help"},
-                        {"msg", "send (target/targets/scope, requireAgent) | read (wait/after/headersOnly/ack) | ack (ids or upTo+expectedGeneration)"},
+                        {"msg", "send (target/targets/scope, requireAgent) | read (wait/after/headersOnly/ack; target defaults to own session) | ack (ids or upTo+expectedGeneration; target defaults to own session)"},
                         {"pane", "new | companion | close (guardUnread/force) | rename | status | wait | agent | split | focus"},
                         {"exec", "single-target send_and_read OR multi-target guarded wake (targets=[...], guardActive=true)"},
                     }},
@@ -569,6 +599,7 @@ int run_mcp_server(const McpOptions& options) {
                 } else if (use_delta) {
                     std::scoped_lock lock(tree_cursor_mutex);
                     if (last_tree_revision > 0) wire_args["sinceRevision"] = last_tree_revision;
+                    if (!last_tree_run.empty()) wire_args["sinceRun"] = last_tree_run;
                 }
                 auto resp = send({{"cmd", "tree"}, {"args", std::move(wire_args)}}, cancel);
                 if (resp.value("ok", false)) {
@@ -605,6 +636,11 @@ int run_mcp_server(const McpOptions& options) {
             if (args.contains("target")) {
                 wire["target"] = std::move(args.at("target"));
                 args.erase("target");
+            } else if ((op == "read" || op == "ack") && !args.contains("paneID")) {
+                // msg.read/msg.ack require a target; default to this MCP host's own session
+                // (SHELLSTEAD_SESSION_ID) so in-pane callers do not have to repeat it.
+                const auto self_session = environment_value("SHELLSTEAD_SESSION_ID");
+                if (!self_session.empty()) wire["target"] = self_session;
             }
             if (!args.empty()) wire["args"] = std::move(args);
             return send(std::move(wire), cancel);
@@ -622,6 +658,13 @@ int run_mcp_server(const McpOptions& options) {
             return send(std::move(wire), cancel);
         }
         if (name == "exec" && args.contains("targets")) {
+            for (const char* key : {"status", "settleMs", "timeoutMs"}) {
+                if (args.contains(key)) {
+                    return failure(std::string("'") + key +
+                                   "' only applies to single-target exec (status/settled-text wait); "
+                                   "drop it or pass a single 'target'");
+                }
+            }
             const auto& text_val = args.at("text").get_ref<const std::string&>();
             const bool bracketed = args.value("bracketedPaste", true);
             const bool guard = args.value("guardActive", true);
@@ -648,8 +691,15 @@ int run_mcp_server(const McpOptions& options) {
             return success({{"woken", std::move(woken)}, {"skipped", std::move(skipped)}});
         }
         if (name == "raw_rpc") {
-            if (args.contains("cmd") && args.at("cmd").is_string() && internal(args.at("cmd").get_ref<const std::string&>())) {
-                return failure("internal GUI presentation commands are not allowed via raw_rpc");
+            if (args.contains("cmd") && args.at("cmd").is_string()) {
+                const auto& rpc_cmd = args.at("cmd").get_ref<const std::string&>();
+                if (internal(rpc_cmd)) {
+                    return failure("internal GUI presentation commands are not allowed via raw_rpc");
+                }
+                if (rpc_cmd == "peer" &&
+                    detail::object_or_empty(args, "args").value("action", std::string{}) == "join") {
+                    return failure("peer join returns a secret token and is not allowed via raw_rpc; use --external-peer");
+                }
             }
             return send(std::move(args), cancel);
         }
@@ -883,6 +933,10 @@ int run_mcp_server(const McpOptions& options) {
                     }
                 });
             }
+        } else {
+            std::cerr << "shellstead-mcp: --external-peer join failed: "
+                      << joined.value("error", std::string("unknown error")) << std::endl;
+            return 1;
         }
     }
 

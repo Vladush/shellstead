@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 
-READONLY_MCP_TOOLS = {'shellstead_inspect', 'shellstead_status'}
+READONLY_MCP_TOOLS = {'shellstead_inspect', 'shellstead_status', 'inspect', 'status'}
 
 
 def env(suffix):
