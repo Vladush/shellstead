@@ -21,6 +21,8 @@ class Bridge : public QObject {
     Q_PROPERTY(QVariantMap geometry READ geometry NOTIFY stateChanged)
     Q_PROPERTY(QString windowName READ windowName NOTIFY stateChanged)
     Q_PROPERTY(QVariantList workspaces READ workspaces NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList externalPeers READ externalPeers NOTIFY stateChanged)
+    Q_PROPERTY(QString runId READ runId NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap selectedSession READ selectedSession NOTIFY stateChanged)
     Q_PROPERTY(QVariantList dashboard READ dashboard NOTIFY stateChanged)
     Q_PROPERTY(QVariantList dialogs READ dialogs NOTIFY stateChanged)
@@ -61,6 +63,8 @@ public:
     QVariantMap geometry() const { return geometry_; }
     QString windowName() const { return windowName_; }
     QVariantList workspaces() const { return workspaces_; }
+    QVariantList externalPeers() const { return externalPeers_; }
+    QString runId() const { return runId_; }
     QVariantMap selectedSession() const { return selected_; }
     QVariantList dashboard() const { return dashboard_; }
     QVariantList dialogs() const { return dialogs_; }
@@ -122,6 +126,10 @@ public:
     Q_INVOKABLE QString fileUrl(const QString& path) const;
     Q_INVOKABLE QVariantMap loadGuiLayout() const;
     Q_INVOKABLE void saveGuiLayout(const QVariantMap& state);
+    Q_INVOKABLE static QString formatUnreadBadge(int count);
+    Q_INVOKABLE static QString agentChipText(const QVariantMap& session, const QString& titleMode = QStringLiteral("smart"));
+    Q_INVOKABLE static bool isSessionExited(const QVariantMap& session);
+    Q_INVOKABLE static int sessionUnreadCount(const QVariantMap& session);
     void addSurface(const QString& id);
     void removeSurface(const QString& id);
     QVariantMap cachedFrame(const QString& id) const { return cache_.value(id).frame; }
@@ -155,9 +163,12 @@ private:
     std::map<std::string, Subscription, std::less<>> surfaces_;
     std::atomic<std::uint64_t> epoch_{0};
     std::atomic<int> pendingUpdates_{0};
-    QVariantList workspaces_, dashboard_, dialogs_;
+    QVariantList workspaces_, externalPeers_, dashboard_, dialogs_;
     QVariantMap selected_, ui_, geometry_, quickPrefs_;
-    QString windowName_;
+    QString windowName_, runId_;
+    std::unique_ptr<QTimer> metadataCoalesceTimer_;
+    std::chrono::steady_clock::time_point lastMetadataEmit_;
+    int lastTotalUnread_ = 0;
     std::unique_ptr<QMenu> trayMenu_;
     std::unique_ptr<QSystemTrayIcon> tray_;
     std::unique_ptr<QTimer> trayRetryTimer_;

@@ -20,7 +20,7 @@ shellsteadctl msg read
 shellsteadctl msg broadcast --text 'checkpoint in 5 minutes'
 ```
 
-Type into a peer PTY only deliberately: pass `bracketed: true` for multi-line text so it lands as one paste, and `guardActive: true` so `session.type` fails with `pane_busy` instead of interrupting a pane whose status is `active`.
+Type into a peer PTY only deliberately: pass `bracketed: true` for multi-line text so it lands as one paste, and `guardActive: true` so `session.type` fails with `pane_busy` instead of interrupting a pane whose status is `active`. In mixed-agent swarms (OpenCode, Mistral Vibe, Antigravity, Claude Code, Codex, Pi, or other MCP/TUI workers), pair guarded `session.type` (or `send_and_read`) to trigger idle workers with MCP `msg.send`/`msg.read`/`msg.wait`/`msg.broadcast` for structured replies; this keeps sandboxed agents working without `BypassSandbox` and does not depend on per-agent wake hooks.
 
 Scroll a pane programmatically with `shellstead.scroll` and signed `rows` (negative = up); it works on exited panes too. Do not call `shellstead.wheel` from agents: it is a GUI-internal command (gated by the `semantic-wheel` capability) that the daemon routes through Ghostty's mouse/arrow encoders using live terminal modes.
 

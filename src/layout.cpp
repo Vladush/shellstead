@@ -184,7 +184,7 @@ void validate_layout(const Json& layout) {
                     std::ignore = string_field(session, key, path);
                 }
                 hex_color_field(session, "tint", path);
-                for (const char* key : {"split", "splitVisible", "scratch", "flagged"}) bool_field(session, key, path);
+                for (const char* key : {"split", "splitVisible", "scratch", "flagged", "nameLocked"}) bool_field(session, key, path);
                 if (session.contains("axis")) {
                     const auto axis = string_field(session, "axis", path);
                     if (axis != "vertical" && axis != "horizontal") invalid(path + ".axis", "must be vertical or horizontal");

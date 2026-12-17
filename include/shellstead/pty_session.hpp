@@ -2,6 +2,7 @@
 #include "shellstead/protocol.hpp"
 #include "shellstead/raii.hpp"
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -58,6 +59,7 @@ public:
     // The session joins its writer before calling stop() to release resources.
     virtual void cancel_io() noexcept = 0;
     virtual void stop() noexcept = 0;
+    [[nodiscard]] virtual int child_pid() const noexcept { return -1; }
 };
 std::unique_ptr<IPtyProcess> make_pty_process();
 
@@ -95,6 +97,9 @@ public:
     [[nodiscard]] WheelResult wheel_input(const Json& args, bool pane_alive = true);
     [[nodiscard]] std::string dump_text(bool all = false) const;
     [[nodiscard]] std::uint64_t revision() const noexcept;
+    [[nodiscard]] std::uint64_t idle_ms() const noexcept;
+    [[nodiscard]] int pid() const noexcept { return child_pid_.load(std::memory_order_acquire); }
+    [[nodiscard]] std::pair<std::uint16_t, std::uint16_t> size() const noexcept;
     [[nodiscard]] Json frame(std::uint64_t since = 0, FrameFormat format = FrameFormat::Cells);
     void scroll(int rows);
     void set_theme(bool light);
@@ -106,6 +111,7 @@ private:
     // stop/resize may depend on the output reader continuing to drain.
     std::mutex lifecycle_mutex_;
     bool spawned_ = false;
+    std::atomic<int> child_pid_{-1};
     UniqueCHandle<GhosttyTerminal, ghostty_terminal_free> vt_;
     UniqueCHandle<GhosttyRenderState, ghostty_render_state_free> render_;
     std::uint64_t revision_ = 1, captured_ = 0, resized_ = 1;
@@ -120,6 +126,7 @@ private:
     std::deque<std::string> queue_;
     std::size_t queued_bytes_ = 0;
     std::atomic<bool> running_{false};
+    std::atomic<std::int64_t> last_output_ms_{0};
     bool bracketed_paste_ = true;
     std::jthread writer_;
 };

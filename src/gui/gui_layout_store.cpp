@@ -301,6 +301,10 @@ QVariantMap sanitize_gui_layout(const QVariantMap& raw) {
         isValidSwarmMode(mode, false)) {
         out.insert(QStringLiteral("lastMultiPanelSwarmMode"), mode);
     }
+    if (const QString titleMode = asCleanString(raw.value(QStringLiteral("titleMode")), 24);
+        titleMode == QStringLiteral("smart") || titleMode == QStringLiteral("name-only")) {
+        out.insert(QStringLiteral("titleMode"), titleMode);
+    }
     if (const QVariant swarmsVar = raw.value(QStringLiteral("swarms")); swarmsVar.typeId() == QMetaType::QVariantList) {
         QVariantList cleanSwarms;
         for (const QVariant& item : swarmsVar.toList()) {

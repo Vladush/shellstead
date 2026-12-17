@@ -1,5 +1,6 @@
 #pragma once
 #include "shellstead/ipc.hpp"
+#include "shellstead/token_registry.hpp"
 #include <filesystem>
 #include <functional>
 #include <vector>
@@ -10,6 +11,8 @@ struct MuxOptions {
     std::vector<std::string> shell;
     bool restore_mode_explicit = false;
     std::string restore_mode = "layout"; // layout or commands after daemon restart; live while daemon runs
+    bool compat_legacy_env = false;
+    StrictAncestryMode strict_ancestry = StrictAncestryMode::off;
     // Optional embedding/test seams; never exposed through the control protocol.
     // Runtime creation can invoke before_spawn concurrently on two workers.
     std::function<void()> before_spawn;
@@ -28,6 +31,7 @@ public:
     void start();
     [[nodiscard]] Json shutdown(); // explicit final persistence attempt; destruction never saves
     [[nodiscard]] ControlReply dispatch(const Json&);
+    [[nodiscard]] ControlReply dispatch(const Json&, const PeerCredentials&);
     void tick();
     [[nodiscard]] bool should_stop() const;
 private:

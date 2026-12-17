@@ -103,6 +103,9 @@ def run(opts):
             assert call('session.search',{'query':'probe_ok','pane':'left'},sid)['matches']
             for cmd,args in [('session.flag',{'value':True}),('session.tint',{'color':'#123abc'}),('session.context',{'text':'repo'}),('session.info',{'text':'task'})]: call(cmd,args,sid)
             for verb in ('open','update','close'): call('session.hud.'+verb,{} if verb=='close' else {'text':verb},sid)
+            call('session.hud',{'action':'open','text':'unified-hud'},sid)
+            call('session.hud',{'action':'update','text':'unified-hud-2'},sid)
+            call('session.hud',{'action':'close'},sid)
             wait = host.connect('session.wait',{'status':'completed','timeoutMs':3000},sid)
             # A pending waiter must not block ordinary control traffic.
             began=time.monotonic();call('window.list');assert time.monotonic()-began<2
@@ -172,17 +175,244 @@ def run(opts):
             call('msg.read',{'paneID':right,'ack':True},sid)
             timed = call('msg.wait',{'paneID':right,'timeoutMs':25},sid)
             assert timed['timedOut'] is True and timed['messages']==[] and timed['remaining']==0
+            # Unified msg.send (multi-target), msg.read (wait/after/headersOnly/lastSeq/lastGeneration/unread),
+            # msg.ack (upTo + expectedGeneration + stale_generation negative).
+            multi = call('msg.send',{'text':'unified-multi','targets':[sid],'pane':'right','excludeSender':False})
+            assert multi['count']==1 and multi['skippedCount']==0 and multi['skippedByReason']['exited']==0
+            seq1 = multi['delivered'][0]['seq']
+            multi2 = call('msg.send',{'text':'unified-multi-2','targets':[sid],'pane':'right','excludeSender':False})
+            seq2 = multi2['delivered'][0]['seq']
+            assert seq2 > seq1
+            hdr_only = call('msg.read',{'paneID':right,'after':seq1,'headersOnly':True},sid)
+            assert len(hdr_only['messages'])==1 and 'text' not in hdr_only['messages'][0]
+            assert hdr_only['messages'][0]['seq']==seq2 and hdr_only['unread']==2
+            gen = hdr_only['lastGeneration']
+            assert gen >= 1 and hdr_only['lastSeq'] >= seq2
+            stale_ack = host.rpc('msg.ack',{'paneID':right,'upTo':seq2,'expectedGeneration':gen+99},sid,ok=False)
+            assert stale_ack.get('code')=='stale_generation', stale_ack
+            up_to_ack = call('msg.ack',{'paneID':right,'upTo':seq2,'expectedGeneration':gen},sid)
+            assert up_to_ack['acknowledged']==2 and up_to_ack['remaining']==0
+            # Unified msg.read wait:true wakes on delivery
+            wait_read = host.connect('msg.read',{'paneID':right,'wait':True,'ack':True,'timeoutMs':3000},sid)
+            call('msg.send',{'text':'wake-unified-read','paneID':right},sid)
+            wread = complete(wait_read)
+            assert [m['text'] for m in wread['messages']]==['wake-unified-read'] and not wread['timedOut'] and wread['unread']==0
+            # Exited pane guards (msg.send -> pane_exited, multi-target skips exited, drain-before-close + guardUnread,
+            # plus Step 2a per-pane token file, version.identity, zero-grace revocation on exit, and secret-leak canary).
+            ephemeral = call('session.new',{'name':'ephemeral-exit','noSelect':True})['id']
+            tok_probe_file = Path(directory) / 'ephemeral_tok_path.txt'
+            call('session.type',{'text':f'printf "%s" "$SHELLSTEAD_PANE_TOKEN_FILE" > "{tok_probe_file}"\r\n' if os.name!='nt' else f'echo %SHELLSTEAD_PANE_TOKEN_FILE%>"{tok_probe_file}"\r\n'},ephemeral)
+            eventually(lambda: tok_probe_file.exists() and tok_probe_file.stat().st_size > 0)
+            pane_tok_path = tok_probe_file.read_text(encoding='utf-8').strip()
+            pane_tok = Path(pane_tok_path).read_text(encoding='utf-8').strip()
+            assert pane_tok.startswith('stp1_') and len(pane_tok) == 69
+            def rpc_with_pane_token(cmd, args=None, target=None, ok=True, token_val=pane_tok, raw_envelope=False):
+                req = {'cmd': cmd, 'token': host.token, 'paneToken': token_val}
+                if target is not None: req['target'] = target
+                if args: req['args'] = args
+                with socket.create_connection(('127.0.0.1', host.port), timeout=10) as conn:
+                    conn.sendall((json.dumps(req) + '\n').encode('utf-8'))
+                    reply = json.loads(conn.makefile('rb').readline())
+                assert reply['ok'] == ok, (cmd, reply)
+                if raw_envelope: return reply
+                return reply['result'] if ok else reply
+            # Live pane token authenticates as origin=pane, stale=False.
+            ver_live = rpc_with_pane_token('version')
+            assert ver_live['identity']['origin']=='pane' and ver_live['identity']['stale'] is False
+            assert ver_live['identity']['sessionID']==ephemeral
+            # Cross-pane scoping: live pane token of ephemeral cannot read/ack live sid inbox or set sid's agent metadata.
+            cross_read = rpc_with_pane_token('msg.read', {'paneID': right}, sid, ok=False)
+            assert cross_read.get('code')=='identity_mismatch', cross_read
+            cross_ack = rpc_with_pane_token('msg.ack', {'paneID': right, 'ids': ['fake']}, sid, ok=False)
+            assert cross_ack.get('code')=='identity_mismatch', cross_ack
+            cross_agent = rpc_with_pane_token('session.agent', {'paneID': right, 'harness': 'spoof'}, sid, ok=False)
+            assert cross_agent.get('code')=='identity_mismatch', cross_agent
+            # Sender attribution pinning: pane token overrides forged fromSession/fromPane.
+            forged_sent = rpc_with_pane_token('msg.send', {'text': 'pinned-sender', 'paneID': right, 'fromSession': 'forged', 'fromPane': 'forged'}, sid)
+            assert forged_sent['fromSession']==ephemeral and forged_sent['fromPane']==ver_live['identity']['paneID']
+            call('msg.read', {'paneID': right, 'ack': True}, sid)
+            # Secret-leak canary: error reply must never echo pane_tok.
+            canary_err = rpc_with_pane_token('session.rename', {'name': pane_tok}, 'nonexistent-session-canary', ok=False)
+            assert pane_tok not in json.dumps(canary_err), canary_err
+            call('msg.send',{'text':'unread-before-exit'},ephemeral)
+            # Top-level unread trailer on ok replies for live pane tokens when unread > 0.
+            ver_with_unread = rpc_with_pane_token('version', raw_envelope=True)
+            assert ver_with_unread.get('unread') == 1, ver_with_unread
+            call('session.type',{'text':'exit 0\r\n' if os.name=='nt' else 'exit 0\n'},ephemeral)
+            eventually(lambda: next(s for s in host.sessions() if s['id']==ephemeral)['surfaces'][0]['exited'])
+            # Zero grace window: exited pane token -> read-only version.identity stale=True, operational RPCs -> stale_pane_token.
+            ver_stale = rpc_with_pane_token('version')
+            assert ver_stale['identity']['origin']=='external' and ver_stale['identity']['stale'] is True
+            assert ver_stale['identity']['staleReason']=='exited'
+            stale_drain_err = rpc_with_pane_token('msg.read', {'ack': True}, ephemeral, ok=False)
+            assert stale_drain_err.get('code')=='stale_pane_token', stale_drain_err
+            stale_send_err = rpc_with_pane_token('msg.send', {'text': 'from-dead'}, sid, ok=False)
+            assert stale_send_err.get('code')=='stale_pane_token', stale_send_err
+            exited_err = host.rpc('msg.send',{'text':'dead-pane'},ephemeral,ok=False)
+            assert exited_err.get('code')=='pane_exited', exited_err
+            exited_bc = call('msg.broadcast',{'text':'skip-dead','targets':[ephemeral],'excludeSender':False})
+            assert exited_bc['count']==0 and exited_bc['skippedCount']==1 and exited_bc['skippedByReason']['exited']==1
+            refused_exited = host.rpc('session.close',{'guardUnread':True},ephemeral,ok=False)
+            assert refused_exited.get('code')=='unread_messages', refused_exited
+            ev_drain_before = call('events.read')['events']
+            drained_exited = call('msg.read',{'ack':True},ephemeral)
+            assert len(drained_exited['messages'])==1 and drained_exited['unread']==0
+            ev_drain_after = call('events.read',{'run':ev_drain_before['run'],'after':str(ev_drain_before['next']),'kinds':['inbox.drained']})['events']['items']
+            assert any(e['kind']=='inbox.drained' and e['payload']['acknowledged']==1 and e['payload']['exited'] is True for e in ev_drain_after), ev_drain_after
+            closed_ephemeral = call('session.close',{'guardUnread':True},ephemeral)
+            assert closed_ephemeral.get('discardedUnread')==0
+            # Step 2b: msg.wait on an empty exited pane must fail pane_exited immediately (not hang),
+            # and batch envelope runs non-blocking ops sequentially while rejecting nested/blocking ops.
+            ephemeral2 = call('session.new',{'name':'ephemeral-wait-exit','command':'exit 0','noSelect':True})['id']
+            eventually(lambda: next(s for s in host.sessions() if s['id']==ephemeral2)['surfaces'][0]['exited'])
+            wait_exited = host.rpc('msg.wait',{'timeoutMs':3000},ephemeral2,ok=False)
+            assert wait_exited.get('code')=='pane_exited', wait_exited
+            call('session.close',{},ephemeral2)
+            # Batch envelope: non-blocking ops + stopOnError + nested/blocking rejection.
+            bat = call('batch',{'ops':[{'cmd':'version'},{'cmd':'tree','args':{'compact':True}}]})
+            assert bat['succeeded']==2 and bat['failed']==0 and len(bat['results'])==2
+            assert 'keep-alive' in bat['results'][0]['result']['capabilities']
+            assert 'batch' in bat['results'][0]['result']['capabilities']
+            bat_err = call('batch',{'ops':[{'cmd':'batch','args':{'ops':[{'cmd':'version'}]}},{'cmd':'version'}],'stopOnError':True})
+            assert bat_err['failed']==1 and bat_err['succeeded']==0 and len(bat_err['results'])==1
+            bat_block = call('batch',{'ops':[{'cmd':'msg.wait','target':sid,'args':{'paneID':right,'timeoutMs':500}}]})
+            assert bat_block['failed']==1 and bat_block['results'][0].get('code')=='blocking_not_allowed'
+            # Step 3a: per-pane PaneAgent metadata (effort normalization, pin guard, requireAgent filter, exit auto-clear)
+            # and session.rename nameLocked guard.
+            ag = call('session.agent',{'paneID':right,'harness':'opencode','model':'deepseek/v4.1-flash','effort':'  HIGH  ','role':'reviewer','source':'hook'},sid)
+            assert ag['agent']['effort']=='high' and ag['agent']['harness']=='opencode' and ag['agent']['generation']==1
+            ag_pin = call('session.agent',{'paneID':right,'role':'lead','source':'user'},sid)
+            assert ag_pin['agent']['pinned'] is True and ag_pin['agent']['role']=='lead' and ag_pin['agent']['generation']==2
+            ag_blocked = host.rpc('session.agent',{'paneID':right,'role':'hijack','source':'hook'},sid,ok=False)
+            assert ag_blocked.get('code')=='agent_pinned', ag_blocked
+            # requireAgent skips plain panes without agent metadata.
+            plain_s = call('session.new',{'name':'plain-shell','noSelect':True})['id']
+            req_ag = call('msg.send',{'text':'agents-only','targets':[plain_s],'requireAgent':True,'excludeSender':False})
+            assert req_ag['count']==0 and req_ag['skippedByReason']['requireAgent']==1, req_ag
+            # Exit auto-clears PaneAgent metadata.
+            call('session.agent',{'harness':'vibe','model':'glm-5.3','source':'hook'},plain_s)
+            call('session.type',{'text':'exit 0\r\n' if os.name=='nt' else 'exit 0\n'},plain_s)
+            eventually(lambda: next(s for s in host.sessions() if s['id']==plain_s)['surfaces'][0]['exited'])
+            plain_node = next(s for s in host.sessions() if s['id']==plain_s)
+            assert 'agent' not in plain_node['surfaces'][0], plain_node
+            dead_agent = host.rpc('session.agent',{'harness':'ghost'},plain_s,ok=False)
+            assert dead_agent.get('code')=='pane_exited', dead_agent
+            call('session.close',{},plain_s)
+            # nameLocked: GUI/user rename locks name against agent/hook overwrite until unlocked/forced.
+            locked_s = call('session.new',{'name':'initial-name','noSelect':True})['id']
+            ren = call('session.rename',{'name':'User Chosen','source':'gui'},locked_s)
+            assert ren.get('nameLocked') is True
+            ren_blocked = host.rpc('session.rename',{'name':'Agent Clobber','source':'agent'},locked_s,ok=False)
+            assert ren_blocked.get('code')=='name_locked', ren_blocked
+            ren_unlock = call('session.rename',{'name':'Unlocked Name','source':'user','lock':False},locked_s)
+            assert ren_unlock.get('nameLocked') is False
+            call('session.rename',{'name':'Agent Allowed','source':'agent'},locked_s)
+            call('session.close',{},locked_s)
+            # Step 4a: External peers (ext:<uuid>), isolated inbox quotas, no ext->ext, includeExternal, lease GC.
+            assert 'external-peers' in call('version')['capabilities']
+            ext1 = call('peer',{'action':'join','name':'ext-one','harness':'claude','model':'sonnet','role':'helper','ttlMs':60000})
+            ext1_id, ext1_tok = ext1['peerID'], ext1['token']
+            assert ext1_id.startswith('ext:') and ext1_tok.startswith('ste1_') and len(ext1_tok) == 69
+            ext2 = call('peer',{'action':'join','name':'ext-two','ttlMs':60000})
+            ext2_id, ext2_tok = ext2['peerID'], ext2['token']
+            listed_peers = call('peer',{'action':'list'})['peers']
+            assert {p['peerID'] for p in listed_peers} >= {ext1_id, ext2_id}, listed_peers
+            # version.identity recognizes live external token.
+            ext_ver = rpc_with_pane_token('version', token_val=ext1_tok)
+            assert ext_ver['identity']['origin'] == 'external' and ext_ver['identity']['stale'] is False
+            assert ext_ver['identity']['peerID'] == ext1_id
+            # tree (full, compact, digest) surfaces externalPeers.
+            assert any(ep['id'] == ext1_id for ep in call('tree')['tree']['externalPeers'])
+            assert any(ep['id'] == ext1_id for ep in call('tree',{'format':'compact'})['tree']['externalPeers'])
+            assert any(ep['id'] == ext1_id for ep in call('tree',{'format':'digest'})['tree']['externalPeers'])
+            # External -> PTY send pins sender identity; external cannot read live PTY inbox.
+            ext_to_pty = rpc_with_pane_token('msg.send', {'text':'from-external','fromSession':'spoof'}, sid, token_val=ext1_tok)
+            assert ext_to_pty['fromSession'] == ext1_id and ext_to_pty['fromPane'] == ext1_id
+            call('msg.read', {'ack':True}, sid)
+            ext_read_pty = rpc_with_pane_token('msg.read', {}, sid, ok=False, token_val=ext1_tok)
+            assert ext_read_pty.get('code') == 'identity_mismatch', ext_read_pty
+            # External -> External forbidden (single + multi).
+            e2e = rpc_with_pane_token('msg.send', {'text':'nope'}, ext2_id, ok=False, token_val=ext1_tok)
+            assert e2e.get('code') == 'external_to_external', e2e
+            e2e_multi = rpc_with_pane_token('msg.send', {'text':'nope-multi','targets':[ext2_id],'excludeSender':False}, ok=True, token_val=ext1_tok)
+            assert e2e_multi['count'] == 0 and e2e_multi['skipped'][0]['reason'] == 'external_to_external'
+            # Scope broadcast excludes external by default, includes when includeExternal=True.
+            bc_no_ext = call('msg.send', {'text':'no-ext','scope':'workspace','excludeSender':False})
+            assert all(not d['session'].startswith('ext:') for d in bc_no_ext['delivered'])
+            bc_with_ext = call('msg.send', {'text':'yes-ext','scope':'workspace','includeExternal':True,'excludeSender':False})
+            assert ext1_id in {d['session'] for d in bc_with_ext['delivered']}
+            # Top-level unread trailer for external peer + self-default msg.read + msg.ack.
+            ext_ver_unread = rpc_with_pane_token('version', token_val=ext1_tok, raw_envelope=True)
+            assert ext_ver_unread.get('unread') == 1, ext_ver_unread
+            ext_read = rpc_with_pane_token('msg.read', {}, ext1_id, ok=True, token_val=ext1_tok)
+            assert len(ext_read['messages']) == 1 and ext_read['messages'][0]['text'] == 'yes-ext'
+            ext_ack = rpc_with_pane_token('msg.ack', {'upTo': ext_read['lastSeq'], 'expectedGeneration': ext_read['lastGeneration']}, ext1_id, ok=True, token_val=ext1_tok)
+            assert ext_ack['acknowledged'] == 1 and ext_ack['remaining'] == 0
+            # Heartbeat & isolated 64-message external inbox cap.
+            hb = rpc_with_pane_token('peer', {'action':'heartbeat'}, ok=True, token_val=ext1_tok)
+            assert hb['peerID'] == ext1_id and hb['ttlMs'] == 60000
+            for i in range(64):
+                call('msg.send', {'text': f'ext-fill-{i}'}, ext1_id)
+            ext_full = host.rpc('msg.send', {'text': 'ext-overflow'}, ext1_id, ok=False)
+            assert ext_full.get('code') == 'inbox_full', ext_full
+            # Secret-leak canary for external token.
+            ext_canary = rpc_with_pane_token('session.rename', {'name': ext1_tok}, 'nonexistent-ext-canary', ok=False, token_val=ext1_tok)
+            assert ext1_tok not in json.dumps(ext_canary), ext_canary
+            # Clean leave discards unread and revokes token.
+            left1 = rpc_with_pane_token('peer', {'action':'leave'}, ok=True, token_val=ext1_tok)
+            assert left1['peerID'] == ext1_id and left1['discardedUnread'] == 64
+            dead_ext1 = rpc_with_pane_token('msg.read', {}, ext1_id, ok=False, token_val=ext1_tok)
+            assert dead_ext1.get('code') == 'stale_pane_token', dead_ext1
+            call('peer', {'action':'leave','peerID':ext2_id})
+            # Short-TTL lease expiry GC emits peer.expired with unread/bytes audit payload.
+            ev_exp_before = call('events.read')['events']
+            ext_short = call('peer', {'action':'join','name':'ephemeral-ext','ttlMs':1000})
+            call('msg.send', {'text':'expire-me'}, ext_short['peerID'])
+            eventually(lambda: ext_short['peerID'] not in {p['peerID'] for p in call('peer',{'action':'list'})['peers']}, timeout=5.0)
+            ev_exp_after = call('events.read',{'run':ev_exp_before['run'],'after':str(ev_exp_before['next']),'kinds':['peer.expired']})['events']['items']
+            assert any(e['kind']=='peer.expired' and e['payload']['peerID']==ext_short['peerID'] and e['payload']['unread']==1 for e in ev_exp_after), ev_exp_after
+            expired_tok_err = rpc_with_pane_token('msg.read', {}, ext_short['peerID'], ok=False, token_val=ext_short['token'])
+            assert expired_tok_err.get('code') == 'stale_pane_token', expired_tok_err
+            # Test guardUnread + force discard audit on a live session
+            guarded = call('session.new',{'name':'guarded-close','noSelect':True})['id']
+            call('msg.send',{'text':'keep-me-1'},guarded)
+            call('msg.send',{'text':'keep-me-2'},guarded)
+            refused_close = host.rpc('session.close',{'guardUnread':True},guarded,ok=False)
+            assert refused_close.get('code')=='unread_messages', refused_close
+            refused_batch = host.rpc('session.close.batch',{'targets':[guarded],'guardUnread':True},ok=False)
+            assert refused_batch.get('code')=='unread_messages', refused_batch
+            ev_before = call('events.read')['events']
+            forced_close = call('session.close',{'guardUnread':True,'force':True},guarded)
+            assert forced_close.get('discardedUnread')==2, forced_close
+            ev_after = call('events.read',{'run':ev_before['run'],'after':str(ev_before['next']),'kinds':['inbox.discarded']})['events']['items']
+            assert any(e['kind']=='inbox.discarded' and e['payload']['unread']==2 for e in ev_after), ev_after
             compact_tree = call('tree',{'compact':True})['tree']
             compact_session = compact_tree['workspaces'][0]['sessions'][0]
             assert 'windows' not in compact_tree and compact_session['panes']
-            assert 'unreadMessages' in compact_session and all('unreadMessages' in pane for pane in compact_session['panes'])
+            assert 'unreadMessages' in compact_session and all('unreadMessages' in pane and pane.get('generation',0)>=1 for pane in compact_session['panes'])
+            digest_res = call('tree',{'format':'digest'})
+            assert digest_res['unchanged'] is False and digest_res['revision'] >= 1 and digest_res['run']
+            digest_pane = digest_res['tree']['workspaces'][0]['sessions'][0]['panes'][0]
+            assert digest_pane['cols'] > 0 and digest_pane['rows'] > 0
+            unchanged_tree = call('tree',{'format':'digest','sinceRevision':digest_res['revision']})
+            assert unchanged_tree['unchanged'] is True and 'tree' not in unchanged_tree
             first_txt = call('session.text',{'lines':20},sid)
+            assert isinstance(first_txt.get('idleMs'),int) and first_txt['idleMs']>=0
+            assert isinstance(first_txt.get('totalLines'),int) and first_txt['totalLines']>=0
             delta_txt = call('session.text',{'lines':20,'afterRevision':first_txt['revision']},sid)
             assert delta_txt['unchanged'] is True and delta_txt['text']=='' and delta_txt['revision']==first_txt['revision']
+            assert isinstance(delta_txt.get('idleMs'),int)
+            marker = 'SHELLSTEAD_GREP_MARKER_1B'
+            call('session.type',{'text':f'echo {marker}\r\n' if os.name=='nt' else f'echo {marker}\n'},sid)
+            eventually(lambda: marker in call('session.text',{'grep':marker},sid)['text'])
+            cur = call('session.text',{'all':True},sid)
+            tail_after = call('session.text',{'sinceLine':cur['totalLines']},sid)
+            assert tail_after['text']==''
             ws=call('workspace.new',{'name':'work'})['id']
             call('workspace.rename',{'name':'renamed-space'},ws)
             call('workspace.select',{},ws)
             for verb,args in [('flag',{'value':True}),('tint',{'color':'#abcdef'}),('context',{'text':'branch'}),('info',{'text':'notes'}),('collapse',{}),('expand',{}),('filter',{'query':'agent'})]:call('workspace.'+verb,args,ws)
+            call('workspace.set',{'flagged':False,'tint':'#123456','context':'unified','info':'notes2','collapsed':False,'filter':''},ws)
             primary=call('session.new',{'workspace':ws,'name':'agent'})['id']
             companion=call('session.companion.new',{'name':'child'},primary)['id']
             call('session.reorder',{'index':0},companion)

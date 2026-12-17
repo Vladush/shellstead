@@ -9,7 +9,7 @@ description: Control Shellstead terminal sessions, panes, workspaces, dialogs, a
 
 The daemon owns windows → workspaces → sessions → panes. Companion sessions share a parent session's workspace. Each session has a primary (`left`) pane, an optional split (`right`), and retained scratch pane. Overlays keep the underlying process alive.
 
-Call `version` to discover the protocol and capabilities, then inspect `tree` before targeting another session. Prefer the grouped MCP tools—especially inside sandboxed shells where `run_command` cannot connect to `SHELLSTEAD_SOCKET`; use `shellsteadctl rpc COMMAND --target ID --args '{...}' --json` for the same registry commands when running unsandboxed. `shellsteadctl commands --json` and [reference.md](reference.md) give every command and argument. MCP families use an `operation` field containing the full wire name.
+Call `version` to discover the protocol and capabilities, then inspect `tree` before targeting another session. Prefer the grouped MCP tools—they connect to `shellstead-muxd` directly so sandboxed agents work without `BypassSandbox` or shell-quoting issues where `run_command` cannot reach `SHELLSTEAD_SOCKET`. Use `shellsteadctl rpc COMMAND --target ID --args '{...}' --json` for the same registry commands when running unsandboxed. `shellsteadctl commands --json` and [reference.md](reference.md) give every command and argument. MCP families use an `operation` field containing the full wire name.
 
 ## Identity and input
 

@@ -28,9 +28,11 @@ std::optional<int> generated_command_cli(int argc, char** argv) {
     const auto initial_args = std::span<char*>(argv, static_cast<std::size_t>(argc));
     std::string prefix, command;
     std::size_t command_tokens = 0;
-    for (std::size_t i = 1; i < initial_args.size() && !std::string_view(initial_args[i]).starts_with('-'); ++i) {
+    for (std::size_t i = 1; i < initial_args.size(); ++i) {
+        const std::string_view arg = initial_args.subspan(i).front();
+        if (arg.starts_with('-')) break;
         if (!prefix.empty()) prefix += '.';
-        prefix += initial_args[i];
+        prefix += arg;
         if (registry.contains(prefix)) {
             command = prefix;
             command_tokens = i;
@@ -48,15 +50,17 @@ std::optional<int> generated_command_cli(int argc, char** argv) {
         }
     }
     if (command.empty() || std::ranges::contains(convenience, std::string_view(command)) ||
-        (command == "shellstead.shutdown" && std::string_view(initial_args[1]) == "daemon")) {
+        (command == "shellstead.shutdown" && std::string_view(initial_args.subspan(1).front()) == "daemon")) {
         return {};
     }
     CLI::App app{"Generated Shellstead protocol control"};
     argv = app.ensure_utf8(argv);
     const auto args = std::span<char*>(argv, static_cast<std::size_t>(argc));
     auto* leaf = &app;
-    for (std::size_t i = 1; i <= command_tokens && i < args.size() && !std::string_view(args[i]).starts_with('-'); ++i) {
-        leaf = leaf->add_subcommand(args[i]);
+    for (std::size_t i = 1; i <= command_tokens && i < args.size(); ++i) {
+        const char* const arg = args.subspan(i).front();
+        if (std::string_view(arg).starts_with('-')) break;
+        leaf = leaf->add_subcommand(arg);
     }
     std::string socket, token_file, target = "active";
     bool json = false;
@@ -70,9 +74,9 @@ std::optional<int> generated_command_cli(int argc, char** argv) {
     auto option_name = [](std::string_view key) {
         std::string result = "--";
         for (std::size_t i = 0; i < key.size(); ++i) {
-            const auto ch = static_cast<unsigned char>(key[i]);
-            if (std::isupper(ch) && i && (std::islower(static_cast<unsigned char>(key[i - 1])) ||
-                (i + 1 < key.size() && std::islower(static_cast<unsigned char>(key[i + 1]))))) {
+            const auto ch = static_cast<unsigned char>(key.at(i));
+            if (std::isupper(ch) && i && (std::islower(static_cast<unsigned char>(key.at(i - 1))) ||
+                (i + 1 < key.size() && std::islower(static_cast<unsigned char>(key.at(i + 1)))))) {
                 result += '-';
             }
             result += static_cast<char>(std::tolower(ch));
@@ -121,7 +125,7 @@ std::optional<int> generated_command_cli(int argc, char** argv) {
 std::optional<int> registry_cli(int argc, char** argv) {
     if (argc < 2) return {};
     const auto initial_args = std::span<char*>(argv, static_cast<std::size_t>(argc));
-    const std::string_view domain = initial_args[1];
+    const std::string_view domain = initial_args.subspan(1).front();
     if (domain != "rpc" && domain != "version" && domain != "agent" && domain != "commands" && domain != "batch") {
         return generated_command_cli(argc, argv);
     }
@@ -179,7 +183,7 @@ std::optional<int> registry_cli(int argc, char** argv) {
             return 0;
         }
         if (install->parsed()) {
-            auto executable = shellstead::fs_path(std::span<char*>(argv, static_cast<std::size_t>(argc))[0]);
+            auto executable = shellstead::fs_path(std::span<char*>(argv, static_cast<std::size_t>(argc)).front());
             std::error_code ec;
             if (!std::filesystem::exists(executable, ec)) {
                 const std::string paths = shellstead::environment_value("PATH");

@@ -1,9 +1,13 @@
+#ifdef __APPLE__
+#define __STDC_WANT_LIB_EXT1__ 1 // NOLINT(cppcoreguidelines-macro-usage)
+#endif
 #include "shellstead/protocol.hpp"
 #include "shellstead/raii.hpp"
 #include "shellstead/signal_flag.hpp"
 #include <array>
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <span>
 #include <stdexcept>
@@ -14,13 +18,68 @@
 #else
 #include "posix_util.hpp"
 #include <fcntl.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 namespace shellstead {
+void secure_zero(std::span<std::byte> bytes) noexcept {
+    if (bytes.empty()) return;
+#ifdef _WIN32
+    SecureZeroMemory(bytes.data(), bytes.size());
+#elif defined(__APPLE__)
+    (void)::memset_s(bytes.data(), bytes.size(), 0, bytes.size());
+#elif defined(__GLIBC__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    ::explicit_bzero(bytes.data(), bytes.size());
+#else
+    auto* volatile ptr = reinterpret_cast<volatile unsigned char*>(bytes.data());
+    for (std::size_t i = 0; i < bytes.size(); ++i) ptr[i] = 0;
+#endif
+}
+
+std::string redact_secrets(std::string_view text) {
+    auto is_hex = [](char ch) noexcept {
+        return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+    };
+    constexpr std::string_view pane_prefix = "stp1_";
+    constexpr std::string_view ext_prefix = "ste1_";
+    std::string out;
+    out.reserve(text.size());
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const auto rem = text.substr(i);
+        const std::size_t prefix_len = rem.starts_with(pane_prefix) ? pane_prefix.size()
+            : (rem.starts_with(ext_prefix) ? ext_prefix.size() : 0UZ);
+        if (prefix_len > 0UZ) {
+            std::size_t j = i + prefix_len;
+            while (j < text.size() && is_hex(text[j])) ++j;
+            if (j - (i + prefix_len) >= 16UZ) {
+                out.append("[REDACTED]");
+                i = j;
+                continue;
+            }
+        }
+        if (is_hex(text[i]) && (i == 0 || !is_hex(text[i - 1]))) {
+            std::size_t j = i;
+            while (j < text.size() && is_hex(text[j])) ++j;
+            if (j - i >= 64UZ) {
+                out.append("[REDACTED]");
+                i = j;
+                continue;
+            }
+        }
+        out.push_back(text[i]);
+        ++i;
+    }
+    return out;
+}
+
 std::string random_hex(std::size_t count) {
     std::vector<unsigned char> bytes(count);
+    const ScopeExit zero_bytes([&bytes]() noexcept {
+        secure_zero(std::as_writable_bytes(std::span<unsigned char>(bytes.data(), bytes.size())));
+    });
 #ifdef _WIN32
     if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
         throw std::runtime_error("BCryptGenRandom failed");

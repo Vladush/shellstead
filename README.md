@@ -17,8 +17,8 @@ Closing GUI windows leaves `shellstead-muxd` and its running shells alive; reope
 - **Detached Daemon & Live Reconnect:** `shellstead-muxd` owns all PTYs and Ghostty VT grids independently of GUI windows (`AF_UNIX` by default, or authenticated loopback TCP with 256-bit token).
 - **Qt Quick / QRhi Terminal Surface:** GPU-accelerated rendering via LRU `GlyphAtlas` and compact frame runs, plus workspace/session/companion sidebar, 4-state agent indicators (`idle`, `active`, `blocked`, `completed`), splits, scratch panes, and floating Quick Terminal.
 - **Swarm & Interactive Dashboard:** Promote companions to lead, switch between Solo / Main + Stack / Grid / Columns / Rows layouts, resize tiles independently, or inspect up to 16 live panes in Dashboard view.
-- **Control CLI & MCP Server:** 94-command schema-validated CLI (`shellsteadctl`, including `batch` NDJSON streaming), blocking `pick` / `ask` / `msg.wait` primitives, compact `tree` and `session.text` revision-delta polling, native text/markdown/image/process overlays, optional runtime-loaded Qt WebEngine HTML/URL overlays, and stdio MCP (`shellsteadctl mcp --profile compact --compact-replies`).
-- **Coding Agent Integrations:** Fail-open hooks and MCP setup (`shellsteadctl agent install`) for Antigravity, Claude Code, Codex, Pi, and OpenCode.
+- **Control CLI & MCP Server:** 94-command schema-validated CLI (`shellsteadctl`, including `batch` NDJSON streaming), blocking `pick` / `ask` / `msg.wait` primitives, compact `tree` and `session.text` revision-delta polling, native text/markdown/image/process overlays, optional runtime-loaded Qt WebEngine HTML/URL overlays, and a built-in stdio MCP server (`shellsteadctl mcp --profile compact --compact-replies`) that lets sandboxed agents talk to `shellstead-muxd` without `BypassSandbox` or shell-quoting workarounds.
+- **Coding Agent Integrations:** Fail-open lifecycle hooks and MCP setup (`shellsteadctl agent install`) for Antigravity, Claude Code, Codex, Pi, and OpenCode, plus direct swarm participation for Mistral Vibe and any other MCP-capable or TUI worker.
 
 ## Build from Source
 
@@ -112,6 +112,8 @@ Install agent hooks, skills, and MCP server entries (use `--dry-run` to preview)
 shellsteadctl agent install --agent all --dry-run
 shellsteadctl agent install --agent all
 ```
+
+Unlike CLI-only socket wrappers, Shellstead's stdio MCP server (`shellsteadctl mcp --profile compact --compact-replies`) runs directly between the agent client and `shellstead-muxd`. Sandboxed agents such as Antigravity can inspect panes, send and wait on inbox messages (`msg.send`, `msg.read`, `msg.wait`, `msg.broadcast`), and dispatch work without setting `BypassSandbox` or escaping payloads through a shell. Because coordination uses standard stdio MCP alongside guarded PTY dispatch (`session.type` with `bracketed` and `guardActive`, or `send_and_read`), mixed swarms work out of the box across OpenCode, Mistral Vibe, Antigravity, Claude Code, Codex, Pi, and other third-party CLI/TUI workers without requiring agent-specific wake hooks.
 
 See [hook details](docs/hooks.md) and [protocol specification](docs/protocol.md).
 

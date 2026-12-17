@@ -81,6 +81,7 @@ Item {
     Item {
         id: split
         anchors.fill: parent
+        opacity: controller.isSessionExited(root.safeSession) ? 0.72 : 1.0
         readonly property bool splitActive: !!root.safeSession.split && !root.safeSession.scratch
         readonly property bool verticalAxis: root.safeSession.splitAxis === "horizontal"
         readonly property real serverRatio: root.safeSession.splitRatio || 0.5
@@ -194,6 +195,23 @@ Item {
         color: root.isLightTheme ? "#e3e9f2" : "#263244"; radius: 6
         Label { id: hudLabel; objectName: root.viewOnly ? "previewSessionHud" : "sessionHud"; anchors.fill: parent; anchors.margins: 10; text: root.safeSession.hud ? root.safeSession.hud.text : "";
             textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.isLightTheme ? "#1b2430" : "#e4e9f2" }
+    }
+    Rectangle {
+        id: exitedBanner
+        objectName: root.viewOnly ? "previewExitedIndicator" : "exitedIndicator"
+        visible: !root.viewOnly && controller.isSessionExited(root.safeSession)
+        anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 10; z: 4
+        height: 22; width: exitedBannerLabel.implicitWidth + 14; radius: 4
+        color: root.isLightTheme ? "#e6ecf4" : "#1c2533"
+        border.color: root.isLightTheme ? "#94a3b8" : "#4b5b73"; border.width: 1
+        Label {
+            id: exitedBannerLabel
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "○ EXITED"
+            font.pixelSize: 10; font.bold: true
+            color: root.isLightTheme ? "#475569" : "#94a3b8"
+        }
     }
     Repeater {
         model: root.safeSession.overlays || []

@@ -72,6 +72,14 @@ int main() {
     if (shellstead::validate_request({{"cmd", "workspace.new"}, {"args", {{"name", std::string("bad\x7f")}}}}).has_value()) ++failures;
     if (shellstead::validate_request({{"cmd", "msg.send"}, {"target", "active"},
         {"args", {{"text", "hi"}, {"fromSession", std::string(257, 'x')}}}}).has_value()) ++failures;
+    if (shellstead::validate_request({{"cmd", "msg.ack"}, {"target", "active"},
+        {"args", {{"upTo", 5}}}}).has_value()) ++failures;
+    if (shellstead::validate_request({{"cmd", "msg.ack"}, {"target", "active"},
+        {"args", {{"ids", Json::array({"a"})}, {"upTo", 5}, {"expectedGeneration", 1}}}}).has_value()) ++failures;
+    if (!shellstead::validate_request({{"cmd", "msg.ack"}, {"target", "active"},
+        {"args", {{"upTo", 5}, {"expectedGeneration", 1}}}}).has_value()) ++failures;
+    if (shellstead::validate_request({{"cmd", "session.text"}, {"target", "active"},
+        {"args", {{"lines", 5}, {"sinceLine", 1}}}}).has_value()) ++failures;
     if (shellstead::validate_request({{"cmd", "workspace.filter"}, {"target", "active"},
         {"args", {{"query", std::string(1025, 'q')}}}}).has_value()) ++failures;
     if (!shellstead::validate_request({{"cmd", "workspace.filter"}, {"target", "active"}, {"args", {{"query", ""}}}}).has_value()) ++failures;
