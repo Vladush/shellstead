@@ -51,7 +51,13 @@ struct Options {
         const auto pane_token_path = shellstead::environment_value("SHELLSTEAD_PANE_TOKEN_FILE");
         std::string pane_token;
         if (!pane_token_path.empty() && !request.contains("paneToken")) {
-            try { pane_token = shellstead::read_private_token_file(pane_token_path); } catch (const std::exception&) {}
+            try {
+                pane_token = shellstead::read_private_token_file(pane_token_path);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("pane token file '" + pane_token_path +
+                                         "' is set but unreadable (" + e.what() +
+                                         "); refusing daemon-identity fallback");
+            }
         }
         if (!token_path.empty() || !pane_token.empty()) {
             with_token = request;
