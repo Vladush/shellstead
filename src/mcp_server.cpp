@@ -510,7 +510,7 @@ int run_mcp_server(const McpOptions& options) {
                 try {
                     Json probe = {{"cmd", "version"}, {"paneToken", sent_pane_token}};
                     if (!token_path.empty()) probe["token"] = read_token(token_path);
-                    const auto ident = invoke_transport(std::move(probe));
+                    const auto ident = invoke_transport(probe);
                     if (ident.value("ok", false)) {
                         const auto identity = ident.at("result").value("identity", Json::object());
                         respawned_newer =
@@ -935,7 +935,7 @@ int run_mcp_server(const McpOptions& options) {
             }
         } else {
             std::cerr << "shellstead-mcp: --external-peer join failed: "
-                      << joined.value("error", std::string("unknown error")) << std::endl;
+                      << joined.value("error", std::string("unknown error")) << '\n';
             return 1;
         }
     }
