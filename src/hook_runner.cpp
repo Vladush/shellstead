@@ -13,7 +13,10 @@
 #include <utility>
 
 #ifdef _WIN32
+#include "windows_util.hpp"
 #include <windows.h>
+#include <cwctype>
+#include <map>
 #else
 #include <fcntl.h>
 #include <poll.h>
@@ -435,11 +438,64 @@ void HookRunner::run_rule(const HookRule& rule, const HookEvent& event, std::sto
     }
 
 #ifdef _WIN32
+    struct CaseInsensitiveLess {
+        bool operator()(std::wstring_view a, std::wstring_view b) const noexcept {
+            const std::size_t n = std::min(a.size(), b.size());
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto ca = std::towlower(a[i]);
+                const auto cb = std::towlower(b[i]);
+                if (ca != cb) return ca < cb;
+            }
+            return a.size() < b.size();
+        }
+    };
+    const std::wstring app_path = win::resolve_executable_no_cwd(rule.argv.at(0));
+    if (app_path.empty()) {
+        std::scoped_lock lock(mutex_);
+        ++stats_.failed;
+        return;
+    }
     std::wstring cmdline;
     for (std::size_t i = 0; i < rule.argv.size(); ++i) {
         if (i > 0) cmdline.push_back(L' ');
         cmdline += quote_win_arg(rule.argv.at(i));
     }
+    auto starts_with_ci = [](std::wstring_view hay, std::wstring_view prefix) noexcept {
+        if (hay.size() < prefix.size()) return false;
+        for (std::size_t i = 0; i < prefix.size(); ++i) {
+            if (std::towlower(hay[i]) != std::towlower(prefix[i])) return false;
+        }
+        return true;
+    };
+    std::map<std::wstring, std::wstring, CaseInsensitiveLess> env_map;
+    const UniqueCHandle<LPWCH, FreeEnvironmentStringsW> env_block(GetEnvironmentStringsW());
+    if (env_block) {
+        for (const wchar_t* p = env_block.get(); *p; p += std::wcslen(p) + 1) { // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+            const std::wstring_view entry(p);
+            const auto eq = entry.find(L'=', entry.front() == L'=' ? 1 : 0);
+            if (eq == std::wstring_view::npos) continue;
+            const auto key = entry.substr(0, eq);
+            if (starts_with_ci(key, L"SHELLSTEAD_PANE_TOKEN_FILE") ||
+                starts_with_ci(key, L"SHELLSTEAD_EVENT_")) {
+                continue;
+            }
+            env_map.emplace(std::wstring(key), std::wstring(entry.substr(eq + 1)));
+        }
+    }
+    env_map[L"SHELLSTEAD_EVENT_KIND"] = win::wide(event.kind);
+    env_map[L"SHELLSTEAD_EVENT_SESSION"] = win::wide(event.session);
+    env_map[L"SHELLSTEAD_EVENT_SEQ"] = std::to_wstring(event.seq);
+    env_map[L"SHELLSTEAD_EVENT_COUNT"] = std::to_wstring(event.count);
+    env_map[L"SHELLSTEAD_EVENT_RUN"] = win::wide(event.run);
+    if (!socket_ep.empty()) env_map[L"SHELLSTEAD_SOCKET"] = win::wide(socket_ep);
+    if (!state_d.empty()) env_map[L"SHELLSTEAD_STATE_DIR"] = win::wide(state_d);
+    std::vector<wchar_t> environment;
+    for (const auto& [key, value] : env_map) {
+        const auto entry = key + L"=" + value;
+        environment.insert(environment.end(), entry.begin(), entry.end());
+        environment.push_back(L'\0');
+    }
+    environment.push_back(L'\0');
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (!job) {
         std::scoped_lock lock(mutex_);
@@ -479,8 +535,9 @@ void HookRunner::run_rule(const HookRule& rule, const HookEvent& event, std::sto
     si.hStdOutput = nul_handle;
     si.hStdError = nul_handle;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
-                        CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(app_path.c_str(), cmdline.data(), nullptr, nullptr, TRUE,
+                        CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                        environment.data(), nullptr, &si, &pi)) {
         std::scoped_lock lock(mutex_);
         ++stats_.failed;
         return;
