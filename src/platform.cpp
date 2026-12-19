@@ -481,8 +481,13 @@ std::string read_ready_endpoint(std::string_view ready_file, bool require_loopba
     return endpoint;
 }
 
-std::string read_token(std::string_view path) {
-    std::string token;
+std::string read_private_file_line(std::string_view path, std::string_view error_message) {
+    const std::string err(error_message);
+    std::array<char, 256> buf{};
+    const ScopeExit zero_buf([&buf]() noexcept {
+        secure_zero(std::as_writable_bytes(std::span<char>(buf)));
+    });
+    std::size_t total = 0;
 #ifdef _WIN32
     const win::Handle fd(CreateFileW(win::wide(path).c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
@@ -490,7 +495,7 @@ std::string read_token(std::string_view path) {
     BY_HANDLE_FILE_INFORMATION info{};
     if (!fd || GetFileType(fd.get()) != FILE_TYPE_DISK || !GetFileInformationByHandle(fd.get(), &info) ||
         (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
-        throw std::runtime_error("invalid or unreadable bridge token file");
+        throw std::runtime_error(err);
     }
     HANDLE raw_proc_token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw_proc_token)) throw win::error("OpenProcessToken");
@@ -500,37 +505,47 @@ std::string read_token(std::string_view path) {
     std::vector<unsigned char> tok_buf(tok_size);
     if (!GetTokenInformation(proc_token.get(), TokenUser, tok_buf.data(), tok_size, &tok_size)) throw win::error("GetTokenInformation");
     PSID self_sid = reinterpret_cast<TOKEN_USER*>(tok_buf.data())->User.Sid; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    std::vector<unsigned char> token_owner_buf;
+    PSID token_owner_sid = nullptr;
+    DWORD owner_tok_size = 0;
+    GetTokenInformation(proc_token.get(), TokenOwner, nullptr, 0, &owner_tok_size);
+    if (owner_tok_size > 0) {
+        token_owner_buf.resize(owner_tok_size);
+        if (GetTokenInformation(proc_token.get(), TokenOwner, token_owner_buf.data(), owner_tok_size, &owner_tok_size)) {
+            token_owner_sid = reinterpret_cast<TOKEN_OWNER*>(token_owner_buf.data())->Owner; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        }
+    }
     PSID owner_sid = nullptr;
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR raw_sd = nullptr;
     if (GetSecurityInfo(fd.get(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                         &owner_sid, nullptr, &dacl, nullptr, &raw_sd) != ERROR_SUCCESS) {
-        throw std::runtime_error("invalid or unreadable bridge token file");
+        throw std::runtime_error(err);
     }
     UniqueCHandle<PSECURITY_DESCRIPTOR, LocalFree> sd_guard(raw_sd);
-    if (!owner_sid || !EqualSid(owner_sid, self_sid)) {
-        throw std::runtime_error("invalid or unreadable bridge token file");
+    const bool owner_ok = owner_sid &&
+        (EqualSid(owner_sid, self_sid) || (token_owner_sid && EqualSid(owner_sid, token_owner_sid)));
+    if (!owner_ok) {
+        throw std::runtime_error(err);
     }
-    verify_dacl_restricted(dacl, self_sid, "invalid or unreadable bridge token file");
-    std::array<char, 128> buf{};
-    DWORD total = 0;
-    while (total < buf.size()) {
+    verify_dacl_restricted(dacl, self_sid, error_message);
+    DWORD win_total = 0;
+    while (win_total < buf.size()) {
         DWORD n = 0;
-        if (!ReadFile(fd.get(), buf.data() + total, static_cast<DWORD>(buf.size() - total), &n, nullptr)) {
-            throw std::runtime_error("invalid or unreadable bridge token file");
+        if (!ReadFile(fd.get(), buf.data() + win_total, static_cast<DWORD>(buf.size() - win_total), &n, nullptr)) {
+            throw std::runtime_error(err);
         }
         if (n == 0) break;
-        total += n;
+        win_total += n;
     }
+    total = static_cast<std::size_t>(win_total);
 #else
     const std::string path_str(path);
     const UniqueFd fd(posix::open_readonly(path_str.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
     struct stat st{};
     if (!fd || ::fstat(fd.get(), &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0077)) {
-        throw std::runtime_error("invalid or unreadable bridge token file");
+        throw std::runtime_error(err);
     }
-    std::array<char, 128> buf{};
-    std::size_t total = 0;
     while (total < buf.size()) {
         const auto target = std::span<char>(buf).subspan(total);
         const auto n = ::read(fd.get(), target.data(), target.size());
@@ -539,11 +554,19 @@ std::string read_token(std::string_view path) {
         total += static_cast<std::size_t>(n);
     }
 #endif
+    if (total == 0) {
+        throw std::runtime_error(err);
+    }
     std::string_view view(buf.data(), total);
     if (const auto nl = view.find('\n'); nl != std::string_view::npos) view = view.substr(0, nl);
     if (!view.empty() && view.back() == '\r') view.remove_suffix(1);
-    token.assign(view);
+    return std::string(view);
+}
+
+std::string read_token(std::string_view path) {
+    auto token = read_private_file_line(path, "invalid or unreadable bridge token file");
     if (token.size() != 64 || token.find_first_not_of("0123456789abcdef") != std::string::npos) {
+        secure_zero(std::as_writable_bytes(std::span<char>(token.data(), token.size())));
         throw std::runtime_error("invalid or unreadable bridge token file");
     }
     return token;
