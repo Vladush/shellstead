@@ -121,6 +121,7 @@ void private_directory(std::string_view path);
 void write_private_file(std::string_view path, std::string_view contents);
 [[nodiscard]] bool is_loopback_tcp_endpoint(std::string_view endpoint) noexcept;
 [[nodiscard]] std::string read_ready_endpoint(std::string_view ready_file, bool require_loopback_tcp = true);
+[[nodiscard]] std::string read_private_file_line(std::string_view path, std::string_view error_message);
 [[nodiscard]] std::string read_token(std::string_view path);
 [[nodiscard]] int current_process_id();
 void secure_zero(std::span<std::byte> bytes) noexcept;
