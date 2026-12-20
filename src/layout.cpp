@@ -175,9 +175,8 @@ void validate_layout(const Json& layout) {
                 parents.emplace(std::move(id), string_field(session, "parent", path));
                 if (session.contains("cwd")) {
                     const auto cwd = string_field(session, "cwd", path);
-                    std::error_code ec;
-                    if (cwd.empty() || !std::filesystem::is_directory(fs_path(cwd), ec)) {
-                        invalid(path + ".cwd", "must name an existing directory" + (ec ? ": " + ec.message() : ""));
+                    if (cwd.empty()) {
+                        invalid(path + ".cwd", "must not be empty");
                     }
                 }
                 for (const char* key : {"command", "splitCommand", "scratchCommand", "context", "info"}) {
