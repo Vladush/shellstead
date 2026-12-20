@@ -348,6 +348,70 @@ void validation_and_restore_clear() {
     require(state.shutdown().at("error").get<std::string>().empty(), "shutdown after restore.clear");
     std::cout << "PASS: D02 persisted NUL validation and restore.clear recovery verified\n";
 }
+
+void missing_saved_cwd_falls_back_per_session() {
+    TemporaryDirectory temporary;
+    const auto keep_dir = temporary.path / "keep";
+    const auto default_dir = temporary.path / "default";
+    require(std::filesystem::create_directory(keep_dir), "create keep dir");
+    require(std::filesystem::create_directory(default_dir), "create default dir");
+    auto saved = layout(keep_dir, 2);
+    auto& list = saved.at("windows").at(0).at("workspaces").at(0).at("sessions");
+    list.at(1)["cwd"] = shellstead::fs_string(temporary.path / "deleted-worktree");
+    const auto original = saved.dump(2) + "\n";
+    write(temporary.path / "layout.json", original);
+
+    {
+        auto options = options_for(temporary);
+        options.cwd = shellstead::fs_string(temporary.path / "absent-default");
+        int attempts = 0;
+        options.before_spawn = [&] { ++attempts; };
+        shellstead::MuxState state(options);
+        bool rejected = false;
+        try { state.start(); }
+        catch (const std::runtime_error& error) {
+            rejected = std::string(error.what()).find("directory") != std::string::npos;
+        }
+        require(rejected && attempts == 0, "missing saved cwd with missing fallback cwd must fail before spawning");
+        require(read(temporary.path / "layout.json") == original, "failed start must preserve layout bytes");
+    }
+
+    auto options = options_for(temporary);
+    options.cwd = shellstead::fs_string(default_dir);
+    shellstead::MuxState state(options);
+    state.start();
+    const auto restored = call(state, {{"cmd", "tree"}}).at("result").at("tree")
+        .at("workspaces").at(0).at("sessions");
+    require(restored.size() == 2, "both sessions restored");
+    require(restored.at(0).at("cwd").get<std::string>() == shellstead::fs_string(keep_dir),
+            "existing session cwd preserved");
+    require(restored.at(1).at("cwd").get<std::string>() == shellstead::fs_string(default_dir),
+            "missing session cwd fell back to default cwd");
+    require(state.shutdown().at("error").get<std::string>().empty(), "shutdown after cwd fallback");
+    std::cout << "PASS: missing saved cwd falls back per session\n";
+}
+
+void relative_cwd_stored_as_absolute() {
+    TemporaryDirectory temporary;
+    auto options = options_for(temporary);
+    shellstead::MuxState state(options);
+    state.start();
+    const auto created = call(state, {{"cmd", "session.new"}, {"args", {{"cwd", "."}}}}).at("result");
+    const auto sid = created.at("id").get<std::string>();
+    const auto sessions_json = call(state, {{"cmd", "tree"}}).at("result").at("tree")
+        .at("workspaces").at(0).at("sessions");
+    bool found = false;
+    for (const auto& s : sessions_json) {
+        if (s.at("id").get<std::string>() == sid) {
+            const auto cwd = s.at("cwd").get<std::string>();
+            require(shellstead::fs_path(cwd).is_absolute(), "relative cwd must be stored as absolute: " + cwd);
+            found = true;
+        }
+    }
+    require(found, "new session present in tree");
+    require(state.shutdown().at("error").get<std::string>().empty(), "shutdown after relative cwd test");
+    std::cout << "PASS: relative cwd stored as absolute path\n";
+}
 }
 
 int main() {
@@ -355,6 +419,8 @@ int main() {
     try {
         late_spawn_rollback();
         fallback_cwd_validation();
+        missing_saved_cwd_falls_back_per_session();
+        relative_cwd_stored_as_absolute();
         initial_save_failure();
         restore_mode_roundtrip();
         selection_and_ui_roundtrip();
