@@ -18,6 +18,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdint>
+#include <iostream>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -57,6 +58,20 @@ constexpr std::size_t message_waiter_limit = 64;
            cmd == "shellstead.snapshot" || cmd == "shellstead.answer" || cmd == "window.close" ||
            cmd == "workspace.close" || cmd == "restore.clear" || cmd == "restore.capture" ||
            cmd == "config.reload";
+}
+
+[[nodiscard]] std::optional<std::string> normalize_existing_directory(std::string_view raw_cwd) {
+    if (raw_cwd.empty() || contains_nul(raw_cwd)) return std::nullopt;
+    std::error_code ec;
+    const auto raw_path = fs_path(raw_cwd);
+    if (!std::filesystem::is_directory(raw_path, ec) || ec) return std::nullopt;
+    auto abs = std::filesystem::absolute(raw_path, ec);
+    if (ec) return std::nullopt;
+    abs = abs.lexically_normal();
+    if (abs.filename().empty() && abs.has_parent_path() && abs != abs.root_path()) {
+        abs = abs.parent_path();
+    }
+    return fs_string(abs);
 }
 
 [[nodiscard]] std::int64_t steady_now_ms() noexcept {
@@ -1128,8 +1143,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         if (contains_nul(command) || command.size() > max_persisted_string_length) {
             throw std::runtime_error("command must not contain NUL bytes or exceed maximum length");
         }
-        std::error_code ec;
-        if (!std::filesystem::is_directory(fs_path(cwd), ec)) throw std::runtime_error("working directory does not exist");
+        const auto normalized_cwd = normalize_existing_directory(cwd);
+        if (!normalized_cwd) throw std::runtime_error("working directory does not exist");
+        const std::string& resolved_cwd = *normalized_cwd;
         auto permit = retirement.reserve();
         auto owned = std::make_shared<Pane>();
         auto pane = std::shared_ptr<Pane>(owned.get(), [this, owned, permit](Pane*) mutable {
@@ -1140,7 +1156,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         pane->slot = PaneSlot{next_pane_slot.fetch_add(1, std::memory_order_relaxed)};
         pane->generation = PaneGeneration{1};
         pane->role = role;
-        pane->cwd = cwd;
+        pane->cwd = resolved_cwd;
         pane->command = command;
         pane->spawn_session_id = sid;
         ensure_pane_token_dir();
@@ -1165,7 +1181,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             argv = {"/bin/sh", "-c", command};
 #endif
         }
-        SpawnOptions opts{std::move(argv), cwd, {{"SHELLSTEAD_SOCKET", options.child_endpoint}, {"SHELLSTEAD_SESSION_ID", sid},
+        SpawnOptions opts{std::move(argv), resolved_cwd, {{"SHELLSTEAD_SOCKET", options.child_endpoint}, {"SHELLSTEAD_SESSION_ID", sid},
             {"SHELLSTEAD_PANE_ID", pane->id}, {"SHELLSTEAD_PANE", role}, {"SHELLSTEAD_ENABLED", "1"},
             {"SHELLSTEAD_PANE_TOKEN_FILE", pane->token_file},
             {"SHELLSTEAD_STATE_DIR", fs_string(fs_path(options.socket).parent_path())},
@@ -1284,6 +1300,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                             return p;
                         };
                         s->primary = create("left", "command");
+                        s->cwd = s->primary->cwd;
                         if (launch.value("split", false)) {
                             s->split = create("right", "splitCommand");
                             s->split_visible = true;
@@ -2059,12 +2076,20 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         if (!needs_default_cwd) {
             needs_default_cwd = std::ranges::any_of(saved.at("windows"), [](const Json& win) {
                 return std::ranges::any_of(win.at("workspaces"), [](const Json& ws) {
-                    return std::ranges::any_of(ws.at("sessions"), [](const Json& s) { return !s.contains("cwd"); });
+                    return std::ranges::any_of(ws.at("sessions"), [](const Json& s) {
+                        if (!s.contains("cwd")) return true;
+                        return !normalize_existing_directory(s.at("cwd").get_ref<const std::string&>()).has_value();
+                    });
                 });
             });
         }
-        if (needs_default_cwd && (contains_nul(options.cwd) || !std::filesystem::is_directory(fs_path(options.cwd), ec))) {
+        const auto normalized_default_cwd = normalize_existing_directory(options.cwd);
+        if (needs_default_cwd && !normalized_default_cwd) {
             throw std::runtime_error("default working directory does not exist");
+        }
+        const std::string default_cwd = normalized_default_cwd.value_or(options.cwd);
+        if (normalized_default_cwd) {
+            options.cwd = *normalized_default_cwd;
         }
         std::vector<Window> candidate;
         if (!saved.is_null()) {
@@ -2087,7 +2112,19 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     for (const auto& saved_s : saved_ws.at("sessions")) {
                         auto s = std::make_shared<Session>();
                         s->name = saved_s.value("name", "shell");
-                        s->cwd = saved_s.value("cwd", options.cwd);
+                        if (saved_s.contains("cwd")) {
+                            const auto& raw_cwd = saved_s.at("cwd").get_ref<const std::string&>();
+                            if (const auto valid_cwd = normalize_existing_directory(raw_cwd)) {
+                                s->cwd = *valid_cwd;
+                            } else {
+                                std::cerr << "shellstead-muxd: saved cwd '" << raw_cwd
+                                          << "' for session '" << s->name
+                                          << "' is unavailable; falling back to '" << default_cwd << "'\n";
+                                s->cwd = default_cwd;
+                            }
+                        } else {
+                            s->cwd = default_cwd;
+                        }
                         s->flagged = saved_s.value("flagged", false);
                         s->name_locked = saved_s.value("nameLocked", false);
                         s->tint = saved_s.value("tint", "");
