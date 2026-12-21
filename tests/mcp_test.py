@@ -216,6 +216,16 @@ def run(opts):
             assert result['result']['isError']
             result=request('tools/call',{'_meta':META,'name':'raw_rpc','arguments':{'cmd':'shellstead.wheel','target':'active','args':{'rows':-1}}})
             assert result['result']['isError'],result
+            # Stage 3 MCP gates: block peer.join via raw_rpc, batch, and shellstead_message; block internal cmds in batch.
+            for gate_tool, gate_args in [
+                ('raw_rpc', {'cmd': 'peer', 'args': {'action': 'join', 'name': 'blocked'}}),
+                ('raw_rpc', {'cmd': 'batch', 'args': {'ops': [{'cmd': 'peer', 'args': {'action': 'join', 'name': 'batched'}}]}}),
+                ('raw_rpc', {'cmd': 'batch', 'args': {'ops': [{'cmd': 'shellstead.attach'}]}}),
+                ('shellstead_message', {'operation': 'peer', 'action': 'join', 'name': 'via-msg'}),
+            ]:
+                gated = request('tools/call', {'_meta': META, 'name': gate_tool, 'arguments': gate_args})
+                assert gated['result']['isError'], (gate_tool, gate_args, gated)
+                assert 'ste1_' not in json.dumps(gated), gated
             # Notifications carrying a tool method must neither execute nor reply.
             before=len(host.sessions())
             send({'jsonrpc':'2.0','method':'tools/call','params':{'_meta':META,'name':'shellstead_session','arguments':{'operation':'session.new'}}})
@@ -274,6 +284,59 @@ def run(opts):
                 assert all(p['id'] != ext_peer_id for p in host.rpc('tree')['tree']['externalPeers'])
             finally:
                 if ext_proc.poll() is None: ext_proc.kill(); ext_proc.wait()
+            # MCP fail-closed when SHELLSTEAD_PANE_TOKEN_FILE is unreadable.
+            bad_tok_env = os.environ.copy()
+            bad_tok_env['SHELLSTEAD_PANE_TOKEN_FILE'] = str(Path(directory) / 'missing-mcp-pane.tok')
+            bad_tok_proc = subprocess.Popen(
+                [opts.cli, 'mcp', '--socket', host.endpoint, '--token-file', str(host.token_path)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=bad_tok_env)
+            try:
+                bad_tok_proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25', 'capabilities': {}, 'clientInfo': {'name': 'bad-tok', 'version': '1'}}}) + '\n')
+                bad_tok_proc.stdin.flush()
+                assert 'result' in json.loads(bad_tok_proc.stdout.readline())
+                bad_tok_proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}) + '\n')
+                bad_tok_proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'shellstead_inspect', 'arguments': {'operation': 'version'}}}) + '\n')
+                bad_tok_proc.stdin.flush()
+                bad_tok_resp = json.loads(bad_tok_proc.stdout.readline())['result']
+                assert bad_tok_resp['isError'], bad_tok_resp
+                sc = bad_tok_resp['structuredContent']
+                assert sc.get('code') == 'stale_pane_token', sc
+                assert 'refusing daemon-identity fallback' in sc.get('error', '').lower(), sc
+                bad_tok_proc.stdin.close()
+                bad_tok_proc.wait(timeout=5)
+            finally:
+                if bad_tok_proc.poll() is None: bad_tok_proc.kill(); bad_tok_proc.wait()
+            # MCP gated rotation retry must NOT re-read a live token when staleReason is daemon_restarted.
+            live_tok_files = list((Path(directory) / 'panes').rglob('*.tok'))
+            assert live_tok_files, f'no live pane token files under {Path(directory) / "panes"}'
+            live_pane_token = live_tok_files[0].read_text(encoding='utf-8').strip()
+            assert live_pane_token.startswith('stp1_'), live_pane_token
+            stale_tok_file = Path(directory) / 'gated-retry.tok'
+            stale_tok_file.write_text('stp1_' + ('a' * 64) + '\n', encoding='utf-8')
+            if os.name != 'nt':
+                os.chmod(stale_tok_file, 0o600)
+            retry_env = os.environ.copy()
+            retry_env['SHELLSTEAD_PANE_TOKEN_FILE'] = str(stale_tok_file)
+            retry_proc = subprocess.Popen(
+                [opts.cli, 'mcp', '--socket', host.endpoint, '--token-file', str(host.token_path)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=retry_env)
+            try:
+                retry_proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25', 'capabilities': {}, 'clientInfo': {'name': 'retry-gate', 'version': '1'}}}) + '\n')
+                retry_proc.stdin.flush()
+                assert 'result' in json.loads(retry_proc.stdout.readline())
+                retry_proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}) + '\n')
+                stale_tok_file.write_text(live_pane_token + '\n', encoding='utf-8')
+                if os.name != 'nt':
+                    os.chmod(stale_tok_file, 0o600)
+                retry_proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'shellstead_inspect', 'arguments': {'operation': 'tree'}}}) + '\n')
+                retry_proc.stdin.flush()
+                retry_resp = json.loads(retry_proc.stdout.readline())['result']
+                assert retry_resp['isError'], retry_resp
+                assert retry_resp['structuredContent'].get('code') == 'stale_pane_token', retry_resp
+                retry_proc.stdin.close()
+                retry_proc.wait(timeout=5)
+            finally:
+                if retry_proc.poll() is None: retry_proc.kill(); retry_proc.wait()
             print('PASS: official MCP SDK legacy/modern clients, grouped schemas, malformed input, metadata, concurrent ping, cancellation, and --external-peer')
         finally:
             if proc and proc.poll() is None:proc.kill();proc.wait()
