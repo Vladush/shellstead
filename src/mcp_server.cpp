@@ -29,6 +29,34 @@ bool internal(std::string_view cmd) {
         cmd != "shellstead.cancel" && cmd != "shellstead.overlay.result";
 }
 
+std::optional<std::string> mcp_gate_rejection(const Json& wire, bool allow_peer_join = false) {
+    if (!wire.is_object() || !wire.contains("cmd") || !wire.at("cmd").is_string()) {
+        return std::nullopt;
+    }
+    const auto& cmd = wire.at("cmd").get_ref<const std::string&>();
+    if (internal(cmd)) {
+        return std::string("internal GUI presentation commands are not allowed via raw_rpc");
+    }
+    const auto& args = detail::object_or_empty(wire, "args");
+    if (!allow_peer_join && cmd == "peer" && args.value("action", std::string{}) == "join") {
+        return std::string("peer join returns a secret token and is not allowed via MCP; use --external-peer");
+    }
+    if (cmd == "batch") {
+        if (const auto ops_it = args.find("ops"); ops_it != args.end() && ops_it->is_array()) {
+            for (const auto& op : *ops_it) {
+                if (!op.is_object() || !op.contains("cmd") || !op.at("cmd").is_string()) continue;
+                if (op.at("cmd").get_ref<const std::string&>() == "batch") {
+                    return std::string("nested batch is not allowed");
+                }
+                if (auto nested = mcp_gate_rejection(op, allow_peer_join)) {
+                    return nested;
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 std::string family(std::string_view cmd, const Json& spec) {
     if (!spec.at("mutates").get<bool>() && cmd != "session.wait" && cmd != "shellstead.wait" &&
         !cmd.ends_with(".result") && !cmd.starts_with("msg.")) {
@@ -454,7 +482,10 @@ int run_mcp_server(const McpOptions& options) {
         if (!data.is_null()) detail["data"] = std::move(data);
         emit({{"jsonrpc", "2.0"}, {"id", id}, {"error", std::move(detail)}});
     };
-    auto send = [&](Json wire, std::stop_token cancel = {}) -> Json {
+    auto send = [&](Json wire, std::stop_token cancel = {}, bool allow_peer_join = false) -> Json {
+        if (auto reason = mcp_gate_rejection(wire, allow_peer_join)) {
+            return failure(*reason);
+        }
         const auto valid = validate_request(wire);
         if (!valid) {
             auto response = failure(valid.error().message);
@@ -691,16 +722,6 @@ int run_mcp_server(const McpOptions& options) {
             return success({{"woken", std::move(woken)}, {"skipped", std::move(skipped)}});
         }
         if (name == "raw_rpc") {
-            if (args.contains("cmd") && args.at("cmd").is_string()) {
-                const auto& rpc_cmd = args.at("cmd").get_ref<const std::string&>();
-                if (internal(rpc_cmd)) {
-                    return failure("internal GUI presentation commands are not allowed via raw_rpc");
-                }
-                if (rpc_cmd == "peer" &&
-                    detail::object_or_empty(args, "args").value("action", std::string{}) == "join") {
-                    return failure("peer join returns a secret token and is not allowed via raw_rpc; use --external-peer");
-                }
-            }
             return send(std::move(args), cancel);
         }
         if (name != "send_and_read" && name != "exec") {
@@ -902,7 +923,7 @@ int run_mcp_server(const McpOptions& options) {
     if (options.external_peer && pane_token_path.empty()) {
         std::string peer_name = environment_value("SHELLSTEAD_EXTERNAL_NAME");
         if (peer_name.empty()) peer_name = "external-mcp";
-        auto joined = send({{"cmd", "peer"}, {"args", {{"action", "join"}, {"name", peer_name}}}});
+        auto joined = send({{"cmd", "peer"}, {"args", {{"action", "join"}, {"name", peer_name}}}}, {}, true);
         if (joined.value("ok", false)) {
             const auto& res = joined.at("result");
             external_peer_session.peer_id = res.value("peerID", std::string{});
