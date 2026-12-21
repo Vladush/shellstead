@@ -2239,6 +2239,50 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         return layout_store.status();
     }
 
+    [[nodiscard]] std::optional<Json> check_origin_gate(std::string_view cmd, const ResolvedPeer& resolved) const {
+        if (resolved.state == TokenState::live && resolved.origin == PeerOrigin::external &&
+            !external_peer_allowed_cmd(cmd)) {
+            return failure("external peer is not permitted to invoke command: " + std::string(cmd),
+                           error_code::identity_mismatch);
+        }
+        if (resolved.state == TokenState::live && resolved.origin == PeerOrigin::pane &&
+            pane_origin_denied_cmd(cmd)) {
+            return failure("pane token is not permitted to invoke daemon lifecycle command: " + std::string(cmd),
+                           error_code::identity_mismatch);
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<Json> check_rate_limit(std::string_view cmd, const Json& cmd_args,
+                                                       const ResolvedPeer& resolved, std::int64_t now_ms) {
+        if (cmd == "peer") {
+            const auto action = cmd_args.value("action", std::string{});
+            if (action == "join") {
+                if (!rate_limiter.allow_external_register(now_ms)) {
+                    return failure("external peer registration rate limit exceeded", error_code::rate_limited);
+                }
+            } else if (action == "heartbeat") {
+                const auto key = (resolved.origin == PeerOrigin::external && resolved.state == TokenState::live)
+                    ? resolved.pane_id
+                    : (resolved.peer_pid > 0 ? ("pid:" + std::to_string(resolved.peer_pid)) : std::string("anon"));
+                if (!rate_limiter.allow_heartbeat(key, now_ms)) {
+                    return failure("heartbeat rate limit exceeded", error_code::rate_limited);
+                }
+            } else if (resolved.state == TokenState::live &&
+                       (resolved.origin == PeerOrigin::pane || resolved.origin == PeerOrigin::external)) {
+                if (!rate_limiter.allow_peer_op(resolved.pane_id, resolved.origin == PeerOrigin::external, now_ms)) {
+                    return failure("peer rate limit exceeded", error_code::rate_limited);
+                }
+            }
+        } else if (resolved.state == TokenState::live &&
+                   (resolved.origin == PeerOrigin::pane || resolved.origin == PeerOrigin::external)) {
+            if (!rate_limiter.allow_peer_op(resolved.pane_id, resolved.origin == PeerOrigin::external, now_ms)) {
+                return failure("peer rate limit exceeded", error_code::rate_limited);
+            }
+        }
+        return std::nullopt;
+    }
+
     ControlReply dispatch(const Json& request, const PeerCredentials& peer = {}) {
         const auto validation = validate_request(request);
         if (!validation) {
@@ -2268,41 +2312,11 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             return failure(resolved.state == TokenState::invalid ? "invalid pane token" : "pane token is stale or revoked",
                            error_code::stale_pane_token);
         }
-        if (resolved.state == TokenState::live && resolved.origin == PeerOrigin::external &&
-            !external_peer_allowed_cmd(*validation)) {
-            return failure("external peer is not permitted to invoke command: " + *validation,
-                           error_code::identity_mismatch);
+        if (auto denied = check_origin_gate(*validation, resolved)) {
+            return *denied;
         }
-        if (resolved.state == TokenState::live && resolved.origin == PeerOrigin::pane &&
-            pane_origin_denied_cmd(*validation)) {
-            return failure("pane token is not permitted to invoke daemon lifecycle command: " + *validation,
-                           error_code::identity_mismatch);
-        }
-        if (*validation == "peer") {
-            const auto& peer_args = detail::object_or_empty(request, "args");
-            const auto action = peer_args.value("action", std::string{});
-            if (action == "join") {
-                if (!rate_limiter.allow_external_register(now_ms)) {
-                    return failure("external peer registration rate limit exceeded", error_code::rate_limited);
-                }
-            } else if (action == "heartbeat") {
-                const auto key = (resolved.origin == PeerOrigin::external && resolved.state == TokenState::live)
-                    ? resolved.pane_id
-                    : (peer.pid > 0 ? ("pid:" + std::to_string(peer.pid)) : std::string("anon"));
-                if (!rate_limiter.allow_heartbeat(key, now_ms)) {
-                    return failure("heartbeat rate limit exceeded", error_code::rate_limited);
-                }
-            } else if (resolved.state == TokenState::live &&
-                       (resolved.origin == PeerOrigin::pane || resolved.origin == PeerOrigin::external)) {
-                if (!rate_limiter.allow_peer_op(resolved.pane_id, resolved.origin == PeerOrigin::external, now_ms)) {
-                    return failure("peer rate limit exceeded", error_code::rate_limited);
-                }
-            }
-        } else if (resolved.state == TokenState::live &&
-                   (resolved.origin == PeerOrigin::pane || resolved.origin == PeerOrigin::external)) {
-            if (!rate_limiter.allow_peer_op(resolved.pane_id, resolved.origin == PeerOrigin::external, now_ms)) {
-                return failure("peer rate limit exceeded", error_code::rate_limited);
-            }
+        if (auto limited = check_rate_limit(*validation, detail::object_or_empty(request, "args"), resolved, now_ms)) {
+            return *limited;
         }
         std::vector<ReadyMsgWaiter> ready_waiters;
         std::vector<std::function<void()>> deferred_cancellations;
@@ -2571,6 +2585,18 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     (sub_cmd == "msg.read" && sub_args.value("wait", false));
                 if (sub_blocking) {
                     results.push_back(failure("batch only supports non-blocking commands", "blocking_not_allowed"));
+                    ++failed;
+                    if (stop_on_error) break;
+                    continue;
+                }
+                if (auto denied = check_origin_gate(sub_cmd, resolved)) {
+                    results.push_back(std::move(*denied));
+                    ++failed;
+                    if (stop_on_error) break;
+                    continue;
+                }
+                if (auto limited = check_rate_limit(sub_cmd, sub_args, resolved, steady_now_ms())) {
+                    results.push_back(std::move(*limited));
                     ++failed;
                     if (stop_on_error) break;
                     continue;
