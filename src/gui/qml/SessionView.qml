@@ -59,10 +59,19 @@ Item {
         root.localOverlayRects = next
         root.localOverlayVersion += 1
     }
+    function focusSurface(surfaceItem) {
+        if (!surfaceItem || root.viewOnly || !root.isActiveTile || !root.visible) return
+        if (root.overlayOwner && typeof root.overlayOwner.requestTerminalFocus === "function") {
+            root.overlayOwner.requestTerminalFocus(surfaceItem)
+            return
+        }
+        if (controller && controller.dialogs && controller.dialogs.length) return
+        surfaceItem.forceActiveFocus()
+    }
     function focusTerminal() {
-        if (root.viewOnly || !root.isActiveTile || !root.visible || controller.dialogs.length || (root.safeSession.overlays || []).length) return
-        if (root.safeSession.split && root.safeSession.splitFocused && !root.safeSession.scratch) secondary.forceActiveFocus()
-        else primary.forceActiveFocus()
+        if (root.viewOnly || !root.isActiveTile || !root.visible || (root.safeSession.overlays || []).length) return
+        if (root.safeSession.split && root.safeSession.splitFocused && !root.safeSession.scratch) root.focusSurface(secondary)
+        else root.focusSurface(primary)
     }
     onSessionChanged: {
         const key = [root.safeSession.id, root.safeSession.active, root.isActiveTile, root.safeSession.scratch, root.safeSession.split, root.safeSession.splitFocused,
@@ -117,7 +126,7 @@ Item {
                 const pt = primary.mapToItem(root, x, y)
                 terminalContextMenu.popup(root, pt.x, pt.y)
             }
-            onPaneIdChanged: if (!viewOnly && root.isActiveTile && visible) forceActiveFocus()
+            onPaneIdChanged: if (!viewOnly && root.isActiveTile && visible) root.focusTerminal()
         }
         Rectangle {
             id: splitHandle
@@ -289,7 +298,7 @@ Item {
                     anchors.fill: parent; anchors.margins: 5
                     fontSize: root.uiFontSize
                     bridge: controller; paneId: overlayHost.overlayData.paneID; viewOnly: root.viewOnly
-                    Component.onCompleted: if (!viewOnly && root.isActiveTile && visible) forceActiveFocus()
+                    Component.onCompleted: if (!viewOnly && root.isActiveTile && visible) root.focusSurface(this)
                 }
                 ScrollView {
                     anchors.fill: parent; anchors.margins: 10
