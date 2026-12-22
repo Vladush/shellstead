@@ -44,7 +44,7 @@ private:
     QTimer ownershipTimer_;
     bool registered_ = false;
     std::unique_ptr<PlatformState> platform_;
-    QString shortcut_ = QStringLiteral("Ctrl+Backquote");
+    QString shortcut_ = QStringLiteral("Ctrl+`");
     QString triggerDescription_;
     bool isPortalBackend_ = false;
     bool canConfigurePortal_ = false;
