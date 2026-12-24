@@ -3,7 +3,6 @@
 #endif
 #include "shellstead/protocol.hpp"
 #include "shellstead/raii.hpp"
-#include "shellstead/signal_flag.hpp"
 #include <array>
 #include <cerrno>
 #include <cstdlib>
@@ -12,6 +11,7 @@
 #include <span>
 #include <stdexcept>
 #ifdef _WIN32
+#include "shellstead/signal_flag.hpp"
 #include "windows_util.hpp"
 #include <aclapi.h>
 #include <bcrypt.h>
@@ -53,23 +53,23 @@ std::string redact_secrets(std::string_view text) {
             : (rem.starts_with(ext_prefix) ? ext_prefix.size() : 0UZ);
         if (prefix_len > 0UZ) {
             std::size_t j = i + prefix_len;
-            while (j < text.size() && is_hex(text[j])) ++j;
+            while (j < text.size() && is_hex(text.at(j))) ++j;
             if (j - (i + prefix_len) >= 16UZ) {
                 out.append("[REDACTED]");
                 i = j;
                 continue;
             }
         }
-        if (is_hex(text[i]) && (i == 0 || !is_hex(text[i - 1]))) {
+        if (is_hex(text.at(i)) && (i == 0 || !is_hex(text.at(i - 1)))) {
             std::size_t j = i;
-            while (j < text.size() && is_hex(text[j])) ++j;
+            while (j < text.size() && is_hex(text.at(j))) ++j;
             if (j - i >= 64UZ) {
                 out.append("[REDACTED]");
                 i = j;
                 continue;
             }
         }
-        out.push_back(text[i]);
+        out.push_back(text.at(i));
         ++i;
     }
     return out;
