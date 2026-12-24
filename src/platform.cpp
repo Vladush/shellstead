@@ -528,7 +528,7 @@ std::string read_private_file_line(std::string_view path, std::string_view error
     if (!owner_ok) {
         throw std::runtime_error(err);
     }
-    verify_dacl_restricted(dacl, self_sid, error_message);
+    verify_dacl_restricted(dacl, self_sid, err.c_str());
     DWORD win_total = 0;
     while (win_total < buf.size()) {
         DWORD n = 0;
