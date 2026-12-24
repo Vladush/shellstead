@@ -299,16 +299,16 @@ void test_global_hotkey_set_shortcut(FakePortal& fake) {
     GlobalHotkey hotkey([](const QString&) {});
     wait([&] { return hotkey.registered(); }, "hotkey registered");
     require(hotkey.isPortalBackend(), "using portal backend on wayland");
-    require(hotkey.shortcut() == QStringLiteral("Ctrl+Backquote"),
-            "default shortcut is Ctrl+Backquote");
+    require(hotkey.shortcut() == QStringLiteral("Ctrl+`"),
+            "default shortcut is Ctrl+`");
     hotkey.setShortcut(QStringLiteral("F12"));
     require(hotkey.shortcut() == QStringLiteral("F12"), "setShortcut to F12");
     hotkey.setShortcut(QStringLiteral("Ctrl+Shift+A"));
     require(hotkey.shortcut() == QStringLiteral("Ctrl+Shift+A"),
             "setShortcut to Ctrl+Shift+A");
-    hotkey.setShortcut(QStringLiteral("Ctrl+Backquote"));
-    require(hotkey.shortcut() == QStringLiteral("Ctrl+Backquote"),
-            "setShortcut back to Ctrl+Backquote");
+    hotkey.setShortcut(QStringLiteral("Ctrl+`"));
+    require(hotkey.shortcut() == QStringLiteral("Ctrl+`"),
+            "setShortcut back to Ctrl+`");
 }
 
 }
