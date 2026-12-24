@@ -315,13 +315,13 @@ void test_global_hotkey_set_shortcut(FakePortal& fake) {
 
 int main(int argc, char** argv) {
     const std::span<char*> args(argv, static_cast<std::size_t>(argc));
-    if (args.size() == 4 && std::string(args[1]) == "--hold-hotkey") {
+    if (args.size() == 4 && std::string(args.subspan(1, 1).front()) == "--hold-hotkey") {
         QGuiApplication app(argc, argv);
         qDBusRegisterMetaType<PortalBinding>(); qDBusRegisterMetaType<PortalBindings>();
         GlobalHotkey hotkey([](const QString&) {});
         if (!QTest::qWaitFor([&] { return hotkey.registered(); }, 4000)) return 2;
-        const QString readyPath = QString::fromLocal8Bit(args[2]);
-        const QString stopPath = QString::fromLocal8Bit(args[3]);
+        const QString readyPath = QString::fromLocal8Bit(args.subspan(2, 1).front());
+        const QString stopPath = QString::fromLocal8Bit(args.subspan(3, 1).front());
         QFile marker(readyPath);
         if (!marker.open(QIODevice::WriteOnly)) return 3;
         marker.write("ready\n"); marker.close();
