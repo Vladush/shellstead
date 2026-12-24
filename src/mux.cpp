@@ -16,10 +16,9 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <cstdint>
+#include <iostream>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <ranges>
 #include <sstream>
@@ -57,6 +56,20 @@ constexpr std::size_t message_waiter_limit = 64;
            cmd == "shellstead.snapshot" || cmd == "shellstead.answer" || cmd == "window.close" ||
            cmd == "workspace.close" || cmd == "restore.clear" || cmd == "restore.capture" ||
            cmd == "config.reload";
+}
+
+[[nodiscard]] std::optional<std::string> normalize_existing_directory(std::string_view raw_cwd) {
+    if (raw_cwd.empty() || contains_nul(raw_cwd)) return std::nullopt;
+    std::error_code ec;
+    const auto raw_path = fs_path(raw_cwd);
+    if (!std::filesystem::is_directory(raw_path, ec) || ec) return std::nullopt;
+    auto abs = std::filesystem::absolute(raw_path, ec);
+    if (ec) return std::nullopt;
+    abs = abs.lexically_normal();
+    if (abs.filename().empty() && abs.has_parent_path() && abs != abs.root_path()) {
+        abs = abs.parent_path();
+    }
+    return fs_string(abs);
 }
 
 [[nodiscard]] std::int64_t steady_now_ms() noexcept {
@@ -812,11 +825,11 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 if (!parent_id.empty()) {
                     std::size_t best_distance = std::numeric_limits<std::size_t>::max();
                     for (std::size_t i = 0; i < ws.sessions.size(); ++i) {
-                        if (ws.sessions[i]->parent != parent_id) continue;
+                        if (ws.sessions.at(i)->parent != parent_id) continue;
                         const std::size_t dist = i >= owner_index ? (i - owner_index) : (owner_index - i);
                         if (dist < best_distance) {
                             best_distance = dist;
-                            fallback = ws.sessions[i];
+                            fallback = ws.sessions.at(i);
                         }
                     }
                     if (!fallback) {
@@ -827,7 +840,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                         }
                     }
                 }
-                if (!fallback) fallback = ws.sessions[std::min(owner_index, ws.sessions.size() - 1)];
+                if (!fallback) fallback = ws.sessions.at(std::min(owner_index, ws.sessions.size() - 1));
                 break;
             }
             if (!fallback) {
@@ -1128,8 +1141,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         if (contains_nul(command) || command.size() > max_persisted_string_length) {
             throw std::runtime_error("command must not contain NUL bytes or exceed maximum length");
         }
-        std::error_code ec;
-        if (!std::filesystem::is_directory(fs_path(cwd), ec)) throw std::runtime_error("working directory does not exist");
+        const auto normalized_cwd = normalize_existing_directory(cwd);
+        if (!normalized_cwd) throw std::runtime_error("working directory does not exist");
+        const std::string& resolved_cwd = *normalized_cwd;
         auto permit = retirement.reserve();
         auto owned = std::make_shared<Pane>();
         auto pane = std::shared_ptr<Pane>(owned.get(), [this, owned, permit](Pane*) mutable {
@@ -1140,7 +1154,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         pane->slot = PaneSlot{next_pane_slot.fetch_add(1, std::memory_order_relaxed)};
         pane->generation = PaneGeneration{1};
         pane->role = role;
-        pane->cwd = cwd;
+        pane->cwd = resolved_cwd;
         pane->command = command;
         pane->spawn_session_id = sid;
         ensure_pane_token_dir();
@@ -1165,7 +1179,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             argv = {"/bin/sh", "-c", command};
 #endif
         }
-        SpawnOptions opts{std::move(argv), cwd, {{"SHELLSTEAD_SOCKET", options.child_endpoint}, {"SHELLSTEAD_SESSION_ID", sid},
+        SpawnOptions opts{std::move(argv), resolved_cwd, {{"SHELLSTEAD_SOCKET", options.child_endpoint}, {"SHELLSTEAD_SESSION_ID", sid},
             {"SHELLSTEAD_PANE_ID", pane->id}, {"SHELLSTEAD_PANE", role}, {"SHELLSTEAD_ENABLED", "1"},
             {"SHELLSTEAD_PANE_TOKEN_FILE", pane->token_file},
             {"SHELLSTEAD_STATE_DIR", fs_string(fs_path(options.socket).parent_path())},
@@ -1284,6 +1298,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                             return p;
                         };
                         s->primary = create("left", "command");
+                        s->cwd = s->primary->cwd;
                         if (launch.value("split", false)) {
                             s->split = create("right", "splitCommand");
                             s->split_visible = true;
@@ -1338,9 +1353,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                         response = success({{"id", creation->new_window ? creation->window : staged.front()->id}});
                         ws->sessions.reserve(ws->sessions.size() + staged.size());
                         for (std::size_t i = 0; i < staged.size(); ++i) {
-                            const auto& s = staged[i];
+                            const auto& s = staged.at(i);
                             ws->sessions.push_back(s);
-                            if (!launches[i].value("noSelect", false)) select(*win, s, false);
+                            if (!launches.at(i).value("noSelect", false)) select(*win, s, false);
                             events.publish("session.created", s->id, {{"name", s->name}});
                         }
                         if (select_root) select(*win, staged.front());
@@ -2059,12 +2074,20 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         if (!needs_default_cwd) {
             needs_default_cwd = std::ranges::any_of(saved.at("windows"), [](const Json& win) {
                 return std::ranges::any_of(win.at("workspaces"), [](const Json& ws) {
-                    return std::ranges::any_of(ws.at("sessions"), [](const Json& s) { return !s.contains("cwd"); });
+                    return std::ranges::any_of(ws.at("sessions"), [](const Json& s) {
+                        if (!s.contains("cwd")) return true;
+                        return !normalize_existing_directory(s.at("cwd").get_ref<const std::string&>()).has_value();
+                    });
                 });
             });
         }
-        if (needs_default_cwd && (contains_nul(options.cwd) || !std::filesystem::is_directory(fs_path(options.cwd), ec))) {
+        const auto normalized_default_cwd = normalize_existing_directory(options.cwd);
+        if (needs_default_cwd && !normalized_default_cwd) {
             throw std::runtime_error("default working directory does not exist");
+        }
+        const std::string default_cwd = normalized_default_cwd.value_or(options.cwd);
+        if (normalized_default_cwd) {
+            options.cwd = *normalized_default_cwd;
         }
         std::vector<Window> candidate;
         if (!saved.is_null()) {
@@ -2087,7 +2110,19 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     for (const auto& saved_s : saved_ws.at("sessions")) {
                         auto s = std::make_shared<Session>();
                         s->name = saved_s.value("name", "shell");
-                        s->cwd = saved_s.value("cwd", options.cwd);
+                        if (saved_s.contains("cwd")) {
+                            const auto& raw_cwd = saved_s.at("cwd").get_ref<const std::string&>();
+                            if (const auto valid_cwd = normalize_existing_directory(raw_cwd)) {
+                                s->cwd = *valid_cwd;
+                            } else {
+                                std::cerr << "shellstead-muxd: saved cwd '" << raw_cwd
+                                          << "' for session '" << s->name
+                                          << "' is unavailable; falling back to '" << default_cwd << "'\n";
+                                s->cwd = default_cwd;
+                            }
+                        } else {
+                            s->cwd = default_cwd;
+                        }
                         s->flagged = saved_s.value("flagged", false);
                         s->name_locked = saved_s.value("nameLocked", false);
                         s->tint = saved_s.value("tint", "");
@@ -2202,6 +2237,50 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         return layout_store.status();
     }
 
+    [[nodiscard]] std::optional<Json> check_origin_gate(std::string_view cmd, const ResolvedPeer& resolved) const {
+        if (resolved.state == TokenState::live && resolved.origin == PeerOrigin::external &&
+            !external_peer_allowed_cmd(cmd)) {
+            return failure("external peer is not permitted to invoke command: " + std::string(cmd),
+                           error_code::identity_mismatch);
+        }
+        if (resolved.state == TokenState::live && resolved.origin == PeerOrigin::pane &&
+            pane_origin_denied_cmd(cmd)) {
+            return failure("pane token is not permitted to invoke daemon lifecycle command: " + std::string(cmd),
+                           error_code::identity_mismatch);
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<Json> check_rate_limit(std::string_view cmd, const Json& cmd_args,
+                                                       const ResolvedPeer& resolved, std::int64_t now_ms) {
+        if (cmd == "peer") {
+            const auto action = cmd_args.value("action", std::string{});
+            if (action == "join") {
+                if (!rate_limiter.allow_external_register(now_ms)) {
+                    return failure("external peer registration rate limit exceeded", error_code::rate_limited);
+                }
+            } else if (action == "heartbeat") {
+                const auto key = (resolved.origin == PeerOrigin::external && resolved.state == TokenState::live)
+                    ? resolved.pane_id
+                    : (resolved.peer_pid > 0 ? ("pid:" + std::to_string(resolved.peer_pid)) : std::string("anon"));
+                if (!rate_limiter.allow_heartbeat(key, now_ms)) {
+                    return failure("heartbeat rate limit exceeded", error_code::rate_limited);
+                }
+            } else if (resolved.state == TokenState::live &&
+                       (resolved.origin == PeerOrigin::pane || resolved.origin == PeerOrigin::external)) {
+                if (!rate_limiter.allow_peer_op(resolved.pane_id, resolved.origin == PeerOrigin::external, now_ms)) {
+                    return failure("peer rate limit exceeded", error_code::rate_limited);
+                }
+            }
+        } else if (resolved.state == TokenState::live &&
+                   (resolved.origin == PeerOrigin::pane || resolved.origin == PeerOrigin::external)) {
+            if (!rate_limiter.allow_peer_op(resolved.pane_id, resolved.origin == PeerOrigin::external, now_ms)) {
+                return failure("peer rate limit exceeded", error_code::rate_limited);
+            }
+        }
+        return std::nullopt;
+    }
+
     ControlReply dispatch(const Json& request, const PeerCredentials& peer = {}) {
         const auto validation = validate_request(request);
         if (!validation) {
@@ -2231,41 +2310,11 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             return failure(resolved.state == TokenState::invalid ? "invalid pane token" : "pane token is stale or revoked",
                            error_code::stale_pane_token);
         }
-        if (resolved.state == TokenState::live && resolved.origin == PeerOrigin::external &&
-            !external_peer_allowed_cmd(*validation)) {
-            return failure("external peer is not permitted to invoke command: " + *validation,
-                           error_code::identity_mismatch);
+        if (auto denied = check_origin_gate(*validation, resolved)) {
+            return *denied;
         }
-        if (resolved.state == TokenState::live && resolved.origin == PeerOrigin::pane &&
-            pane_origin_denied_cmd(*validation)) {
-            return failure("pane token is not permitted to invoke daemon lifecycle command: " + *validation,
-                           error_code::identity_mismatch);
-        }
-        if (*validation == "peer") {
-            const auto& peer_args = detail::object_or_empty(request, "args");
-            const auto action = peer_args.value("action", std::string{});
-            if (action == "join") {
-                if (!rate_limiter.allow_external_register(now_ms)) {
-                    return failure("external peer registration rate limit exceeded", error_code::rate_limited);
-                }
-            } else if (action == "heartbeat") {
-                const auto key = (resolved.origin == PeerOrigin::external && resolved.state == TokenState::live)
-                    ? resolved.pane_id
-                    : (peer.pid > 0 ? ("pid:" + std::to_string(peer.pid)) : std::string("anon"));
-                if (!rate_limiter.allow_heartbeat(key, now_ms)) {
-                    return failure("heartbeat rate limit exceeded", error_code::rate_limited);
-                }
-            } else if (resolved.state == TokenState::live &&
-                       (resolved.origin == PeerOrigin::pane || resolved.origin == PeerOrigin::external)) {
-                if (!rate_limiter.allow_peer_op(resolved.pane_id, resolved.origin == PeerOrigin::external, now_ms)) {
-                    return failure("peer rate limit exceeded", error_code::rate_limited);
-                }
-            }
-        } else if (resolved.state == TokenState::live &&
-                   (resolved.origin == PeerOrigin::pane || resolved.origin == PeerOrigin::external)) {
-            if (!rate_limiter.allow_peer_op(resolved.pane_id, resolved.origin == PeerOrigin::external, now_ms)) {
-                return failure("peer rate limit exceeded", error_code::rate_limited);
-            }
+        if (auto limited = check_rate_limit(*validation, detail::object_or_empty(request, "args"), resolved, now_ms)) {
+            return *limited;
         }
         std::vector<ReadyMsgWaiter> ready_waiters;
         std::vector<std::function<void()>> deferred_cancellations;
@@ -2534,6 +2583,18 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     (sub_cmd == "msg.read" && sub_args.value("wait", false));
                 if (sub_blocking) {
                     results.push_back(failure("batch only supports non-blocking commands", "blocking_not_allowed"));
+                    ++failed;
+                    if (stop_on_error) break;
+                    continue;
+                }
+                if (auto denied = check_origin_gate(sub_cmd, resolved)) {
+                    results.push_back(std::move(*denied));
+                    ++failed;
+                    if (stop_on_error) break;
+                    continue;
+                }
+                if (auto limited = check_rate_limit(sub_cmd, sub_args, resolved, steady_now_ms())) {
+                    results.push_back(std::move(*limited));
                     ++failed;
                     if (stop_on_error) break;
                     continue;

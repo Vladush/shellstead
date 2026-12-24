@@ -341,7 +341,7 @@ void write_exclusive_private_file(std::string_view path, std::string_view conten
 std::string read_private_token_file(std::string_view path) {
     if (path.empty()) return {};
 #ifdef _WIN32
-    auto out = read_token(path);
+    auto out = read_private_file_line(path, "pane token file failed ownership or permission check");
     if (!is_valid_token_format(out)) {
         secure_zero(std::as_writable_bytes(std::span<char>(out.data(), out.size())));
         throw std::runtime_error("pane token file failed format validation");

@@ -9,6 +9,7 @@ import re
 import shlex
 import socket
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -234,10 +235,42 @@ def run(opts):
             # Secret-leak canary: error reply must never echo pane_tok.
             canary_err = rpc_with_pane_token('session.rename', {'name': pane_tok}, 'nonexistent-session-canary', ok=False)
             assert pane_tok not in json.dumps(canary_err), canary_err
+            # Pane-token deny list (direct + inside batch).
+            for denied_cmd, denied_target in (
+                ('shellstead.shutdown', None),
+                ('window.close', None),
+                ('workspace.close', 'active'),
+                ('restore.clear', None),
+                ('shellstead.attach', None),
+            ):
+                denied_reply = rpc_with_pane_token(denied_cmd, target=denied_target, ok=False)
+                assert denied_reply.get('code') == 'identity_mismatch', (denied_cmd, denied_reply)
+            batched_denied = rpc_with_pane_token('batch', {'ops': [
+                {'cmd': 'shellstead.shutdown'},
+                {'cmd': 'window.close'},
+                {'cmd': 'workspace.close', 'target': 'active'},
+            ]})
+            assert batched_denied['succeeded'] == 0 and batched_denied['failed'] == 3, batched_denied
+            assert all(not r['ok'] and r.get('code') == 'identity_mismatch' for r in batched_denied['results']), batched_denied
+            # CLI fail-closed when SHELLSTEAD_PANE_TOKEN_FILE is unreadable.
+            cli_env = os.environ.copy()
+            cli_env['SHELLSTEAD_PANE_TOKEN_FILE'] = str(Path(directory) / 'missing-pane.tok')
+            cli_fail = subprocess.run([opts.cli, 'tree', *host.auth], env=cli_env,
+                                      capture_output=True, text=True, timeout=10)
+            cli_diag = (cli_fail.stderr + cli_fail.stdout).lower()
+            assert cli_fail.returncode != 0 and 'refusing daemon-identity fallback' in cli_diag, (cli_fail.returncode, cli_diag)
             call('msg.send',{'text':'unread-before-exit'},ephemeral)
             # Top-level unread trailer on ok replies for live pane tokens when unread > 0.
             ver_with_unread = rpc_with_pane_token('version', raw_envelope=True)
             assert ver_with_unread.get('unread') == 1, ver_with_unread
+            # Rate limit enforcement for pane tokens inside batch (burst is 60, 3x32=96 ops).
+            saw_pane_rate_limit = False
+            for _ in range(3):
+                rl_batch = rpc_with_pane_token('batch', {'ops': [{'cmd': 'version'} for _ in range(32)]})
+                if any(not r['ok'] and r.get('code') == 'rate_limited' for r in rl_batch['results']):
+                    saw_pane_rate_limit = True
+                    break
+            assert saw_pane_rate_limit, 'expected rate_limited from pane batch burst'
             call('session.type',{'text':'exit 0\r\n' if os.name=='nt' else 'exit 0\n'},ephemeral)
             eventually(lambda: next(s for s in host.sessions() if s['id']==ephemeral)['surfaces'][0]['exited'])
             # Zero grace window: exited pane token -> read-only version.identity stale=True, operational RPCs -> stale_pane_token.
@@ -331,6 +364,20 @@ def run(opts):
             call('msg.read', {'ack':True}, sid)
             ext_read_pty = rpc_with_pane_token('msg.read', {}, sid, ok=False, token_val=ext1_tok)
             assert ext_read_pty.get('code') == 'identity_mismatch', ext_read_pty
+            # External-peer allow-list negative test.
+            for ext_denied_cmd, ext_denied_args in (
+                ('session.new', None),
+                ('session.type', {'text': 'x'}),
+                ('shellstead.shutdown', None),
+                ('batch', {'ops': [{'cmd': 'version'}]}),
+            ):
+                ext_denied = rpc_with_pane_token(
+                    ext_denied_cmd,
+                    ext_denied_args,
+                    ok=False,
+                    token_val=ext1_tok,
+                )
+                assert ext_denied.get('code') == 'identity_mismatch', (ext_denied_cmd, ext_denied)
             # External -> External forbidden (single + multi).
             e2e = rpc_with_pane_token('msg.send', {'text':'nope'}, ext2_id, ok=False, token_val=ext1_tok)
             assert e2e.get('code') == 'external_to_external', e2e
@@ -351,6 +398,17 @@ def run(opts):
             # Heartbeat & isolated 64-message external inbox cap.
             hb = rpc_with_pane_token('peer', {'action':'heartbeat'}, ok=True, token_val=ext1_tok)
             assert hb['peerID'] == ext1_id and hb['ttlMs'] == 60000
+            # Direct daemon rate_limited check on heartbeat lane (burst is 10).
+            saw_hb_rate_limit = False
+            for _ in range(14):
+                with socket.create_connection(('127.0.0.1', host.port), timeout=10) as conn:
+                    conn.sendall((json.dumps({'cmd': 'peer', 'token': host.token, 'paneToken': ext1_tok,
+                                              'args': {'action': 'heartbeat'}}) + '\n').encode('utf-8'))
+                    hb_reply = json.loads(conn.makefile('rb').readline())
+                if not hb_reply.get('ok') and hb_reply.get('code') == 'rate_limited':
+                    saw_hb_rate_limit = True
+                    break
+            assert saw_hb_rate_limit, 'expected rate_limited on rapid external heartbeats'
             for i in range(64):
                 call('msg.send', {'text': f'ext-fill-{i}'}, ext1_id)
             ext_full = host.rpc('msg.send', {'text': 'ext-overflow'}, ext1_id, ok=False)

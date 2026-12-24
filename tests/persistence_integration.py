@@ -180,10 +180,21 @@ def test_failed_restore(opts):
     with tempfile.TemporaryDirectory(prefix='ss-restore-') as directory:
         root = Path(directory)
         saved = valid_layout(root)
+        keep_dir = root / 'keep'
+        keep_dir.mkdir()
+        session_records(saved)[0]['cwd'] = str(keep_dir)
         session_records(saved)[1]['cwd'] = str(root / 'does-not-exist')
         original = (json.dumps(saved, indent=2) + '\n').encode('utf8')
-        rejects_without_rewriting(opts, root, 'missing second cwd', original,
-                                  r'working directory|cwd')
+        (root / 'layout.json').write_bytes(original)
+        fallback_host = Daemon(opts, root)
+        try:
+            restored = fallback_host.sessions()
+            assert len(restored) == 3, restored
+            assert Path(restored[0]['cwd']).resolve() == keep_dir.resolve(), restored[0]
+            assert Path(restored[1]['cwd']).resolve() == root.resolve(), restored[1]
+            assert Path(restored[2]['cwd']).resolve() == root.resolve(), restored[2]
+        finally:
+            fallback_host.stop()
 
         cases = [('malformed JSON', b'{"version": 1, "windows": [',
                   r'parse|json|layout')]

@@ -73,8 +73,12 @@ void schema_tests(const std::filesystem::path& cwd) {
     bad([](auto& j) { sessions(j).push_back({{"id", "grandchild"}, {"parent", "companion"}}); }, "must reference a root session");
     bad([](auto& j) { j.at("windows").at(0).at("workspaces").push_back({{"name", "other"}, {"sessions", Json::array({{{"id", "elsewhere"}, {"parent", "root"}}})}}); }, "same workspace");
     bad([](auto& j) { j.at("windows").at(0).at("workspaces").push_back({{"name", "other"}, {"sessions", Json::array({{{"id", "root"}}})}}); }, "duplicates another session ID");
-    bad([&](auto& j) { sessions(j).at(1)["cwd"] = shellstead::fs_string(cwd / "missing"); }, "sessions[1].cwd must name an existing directory");
-    bad([](auto& j) { sessions(j).at(1)["cwd"] = ""; }, "cwd must name an existing directory");
+    {
+        auto missing_cwd = good;
+        sessions(missing_cwd).at(1)["cwd"] = shellstead::fs_string(cwd / "missing");
+        shellstead::validate_layout(missing_cwd);
+    }
+    bad([](auto& j) { sessions(j).at(1)["cwd"] = ""; }, "cwd must not be empty");
     for (const std::string& key : std::vector<std::string>{"name", "cwd", "parent", "command", "splitCommand", "scratchCommand", "axis", "tint", "context", "info"})
         bad([&](Json& j) { sessions(j).at(1)[key] = Json::array(); }, key + " must be a string");
     for (const std::string& key : std::vector<std::string>{"split", "splitVisible", "scratch", "noSelect", "flagged"})
@@ -185,7 +189,10 @@ void file_tests(const std::filesystem::path& directory) {
     const auto bytes = good.dump(2) + "\n";
     write(path, bytes);
     require(shellstead::read_layout(path) == good, "read and validate complete v1 file");
-    auto invalid = good; sessions(invalid).at(1)["cwd"] = shellstead::fs_string(directory / "missing");
+    auto missing_cwd = good; sessions(missing_cwd).at(1)["cwd"] = shellstead::fs_string(directory / "missing");
+    write(path, missing_cwd.dump(2) + "\n");
+    require(shellstead::read_layout(path) == missing_cwd, "missing saved cwd is allowed so startup can fall back per session");
+    auto invalid = good; sessions(invalid).at(1)["cwd"] = "";
     const auto invalid_bytes = invalid.dump(2) + "\n"; write(path, invalid_bytes);
     rejects([&] { shellstead::read_layout(path); }, "sessions[1].cwd");
     std::ifstream unchanged(path, std::ios::binary);

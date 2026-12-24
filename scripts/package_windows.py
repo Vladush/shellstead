@@ -429,6 +429,16 @@ def main():
         copy_file(REPO / "scripts/install_hooks.py", share / "scripts/install_hooks.py")
 
         doc = stage / "doc"
+        if webengine_plugin is not None:
+            missing_webengine_notices = [
+                mod for mod in ("qtwebengine", "qtwebchannel", "qtpositioning")
+                if not (notices / mod).is_dir()
+            ]
+            if missing_webengine_notices:
+                raise RuntimeError(
+                    "Missing bundled WebEngine notices; run collect_package_notices.py --with-webengine: "
+                    + ", ".join(missing_webengine_notices)
+                )
         copy_file(REPO / "LICENSE", doc / "LICENSE")
         copy_file(REPO / "README.md", doc / "README.md")
         copy_tree_filtered(notices, doc / "third-party")
