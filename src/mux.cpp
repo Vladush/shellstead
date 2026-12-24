@@ -16,11 +16,9 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <cstdint>
 #include <iostream>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <ranges>
 #include <sstream>
@@ -827,11 +825,11 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 if (!parent_id.empty()) {
                     std::size_t best_distance = std::numeric_limits<std::size_t>::max();
                     for (std::size_t i = 0; i < ws.sessions.size(); ++i) {
-                        if (ws.sessions[i]->parent != parent_id) continue;
+                        if (ws.sessions.at(i)->parent != parent_id) continue;
                         const std::size_t dist = i >= owner_index ? (i - owner_index) : (owner_index - i);
                         if (dist < best_distance) {
                             best_distance = dist;
-                            fallback = ws.sessions[i];
+                            fallback = ws.sessions.at(i);
                         }
                     }
                     if (!fallback) {
@@ -842,7 +840,7 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                         }
                     }
                 }
-                if (!fallback) fallback = ws.sessions[std::min(owner_index, ws.sessions.size() - 1)];
+                if (!fallback) fallback = ws.sessions.at(std::min(owner_index, ws.sessions.size() - 1));
                 break;
             }
             if (!fallback) {
@@ -1355,9 +1353,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                         response = success({{"id", creation->new_window ? creation->window : staged.front()->id}});
                         ws->sessions.reserve(ws->sessions.size() + staged.size());
                         for (std::size_t i = 0; i < staged.size(); ++i) {
-                            const auto& s = staged[i];
+                            const auto& s = staged.at(i);
                             ws->sessions.push_back(s);
-                            if (!launches[i].value("noSelect", false)) select(*win, s, false);
+                            if (!launches.at(i).value("noSelect", false)) select(*win, s, false);
                             events.publish("session.created", s->id, {{"name", s->name}});
                         }
                         if (select_root) select(*win, staged.front());
