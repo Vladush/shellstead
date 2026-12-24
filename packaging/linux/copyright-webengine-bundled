@@ -1,0 +1,21 @@
+shellstead-webengine add-on plugin package (bundled Qt WebEngine runtime)
+Copyright (c) 2026 Vladimir Orlinski
+License: MIT
+
+Shellstead's WebEngine startup plugin (shellstead-webengine.so) and QML overlay
+view (WebOverlay.qml) are licensed under the MIT License (see LICENSE).
+
+This package also bundles the matching Qt WebEngine, Qt WebChannel, and Qt
+Positioning runtime binaries (including Chromium and QtWebEngineProcess) under
+/usr/lib/shellstead/webengine/. Qt shared libraries remain dynamically linked
+with no restriction on replacing or debugging them.
+
+Unmodified third-party notices, SPDX SBOM files (when available), and Chromium
+license/credit texts reside in third-party/ under:
+- third-party/qtwebengine/ (including LICENSE.Chromium and chromium-credits.html)
+- third-party/qtwebchannel/
+- third-party/qtpositioning/
+
+Upstream sources:
+- Shellstead: https://github.com/Vladush/shellstead
+- Qt (qtwebengine, qtwebchannel, qtpositioning): https://download.qt.io/archive/qt/

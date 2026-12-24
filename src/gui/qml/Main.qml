@@ -929,9 +929,21 @@ ApplicationWindow {
         }
         return null
     }
+    function hasOpenDialog() {
+        return controller.dialogs.length > 0 || prompt.opened ||
+               aboutDialog.opened || workspaceDialog.opened ||
+               renameDialog.opened || closeUnreadDialog.opened
+    }
+    function requestTerminalFocus(item) {
+        if (app.dashboardVisible || app.hasOpenDialog()) return false
+        if (item && typeof item.forceActiveFocus === "function") {
+            item.forceActiveFocus()
+            return true
+        }
+        return false
+    }
     function focusTerminal() {
-        if (app.dashboardVisible || controller.dialogs.length ||
-            aboutDialog.opened || workspaceDialog.opened || renameDialog.opened) {
+        if (app.dashboardVisible || app.hasOpenDialog()) {
             return
         }
         if (app.swarmActive && swarmViewLoader.item) {
@@ -2769,11 +2781,13 @@ ApplicationWindow {
                 controller.command("session.close", {guardUnread: true, force: true}, closeUnreadDialog.targetId)
             }
         }
+        onClosed: Qt.callLater(app.focusTerminal)
     }
     Dialog {
         id: workspaceDialog; anchors.centerIn: parent; title: "New workspace"; modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: Qt.callLater(function() { workspaceName.forceActiveFocus() })
+        onClosed: Qt.callLater(app.focusTerminal)
         TextField { id: workspaceName; placeholderText: "Workspace name"; focus: true; onAccepted: workspaceDialog.accept() }
         onAccepted: { const clean = workspaceName.text.replace(/[\x00-\x1f\x7f]+/g, " ").trim(); if (clean) controller.command("workspace.new", {name: clean}); workspaceName.clear() }
     }
@@ -2812,6 +2826,7 @@ ApplicationWindow {
                 controller.command(renameDialog.commandName, payload, renameDialog.targetId)
             }
         }
+        onClosed: Qt.callLater(app.focusTerminal)
     }
     Dialog {
         id: aboutDialog
@@ -2938,6 +2953,7 @@ ApplicationWindow {
             } else if (!job) { shownJob = ""; selectedIndex = 0; close() }
         }
         onRejected: if (job) controller.answer(job.id, "", "", true)
+        onClosed: Qt.callLater(app.focusTerminal)
         contentItem: ColumnLayout {
             id: promptLayout
             spacing: 14

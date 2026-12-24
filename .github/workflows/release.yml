@@ -170,7 +170,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
           XDG_SESSION_TYPE: x11
         run: |
-          python scripts/collect_package_notices.py --platform linux --qt-version 6.8.3 --ghostty build/_deps/ghostty-src --json build/_deps/json-src --cli11 build/_deps/cli11-src --uucode "$ZIG_GLOBAL_CACHE_DIR/p/uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg" --zlib "$ZIG_GLOBAL_CACHE_DIR/p/N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o" --output build/package-notices
+          python scripts/collect_package_notices.py --platform linux --qt-version 6.8.3 --with-webengine --qt-sdk "$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" --ghostty build/_deps/ghostty-src --json build/_deps/json-src --cli11 build/_deps/cli11-src --uucode "$ZIG_GLOBAL_CACHE_DIR/p/uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg" --zlib "$ZIG_GLOBAL_CACHE_DIR/p/N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o" --output build/package-notices
           python scripts/package_linux.py --build build --qt "$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" --notices build/package-notices --output-dir build/packages
           rm -rf "$RUNNER_TEMP/deb-extract"
           dpkg-deb --extract build/packages/shellstead_*_amd64.deb "$RUNNER_TEMP/deb-extract"
@@ -190,7 +190,7 @@ jobs:
           if [ ! -f "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ] && [ ! -f "/c/Program Files/Inno Setup 6/ISCC.exe" ] && ! command -v ISCC >/dev/null 2>&1; then
             choco install innosetup --no-progress -y
           fi
-          python scripts/collect_package_notices.py --platform windows --qt-version 6.8.3 --ghostty build/_deps/ghostty-src --json build/_deps/json-src --cli11 build/_deps/cli11-src --uucode "$ZIG_GLOBAL_CACHE_DIR/p/uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg" --zlib "$ZIG_GLOBAL_CACHE_DIR/p/N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o" --output build/package-notices
+          python scripts/collect_package_notices.py --platform windows --qt-version 6.8.3 --with-webengine --qt-sdk "$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" --ghostty build/_deps/ghostty-src --json build/_deps/json-src --cli11 build/_deps/cli11-src --uucode "$ZIG_GLOBAL_CACHE_DIR/p/uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg" --zlib "$ZIG_GLOBAL_CACHE_DIR/p/N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o" --output build/package-notices
           python scripts/package_windows.py --build build --qt "$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" --notices build/package-notices --output-dir build/packages
           python -c 'import hashlib, pathlib; d=pathlib.Path("build/packages"); lines=[f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in sorted(list(d.glob("*.exe"))+list(d.glob("*.zip")))]; (d/"SHA256SUMS-windows-x64.txt").write_text("\n".join(lines)+"\n", encoding="utf8")'
       - name: Upload Linux .deb package

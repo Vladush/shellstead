@@ -235,8 +235,17 @@ def build_bundled_webengine(*, work: Path, output: Path, plugin_so: Path, overla
     deps = set(deps_by_name.values())
 
     doc = wroot / "usr/share/doc/shellstead-webengine"
+    missing_webengine_notices = [
+        mod for mod in ("qtwebengine", "qtwebchannel", "qtpositioning")
+        if not (notices / mod).is_dir()
+    ]
+    if missing_webengine_notices:
+        raise RuntimeError(
+            "Missing bundled WebEngine notices; run collect_package_notices.py --with-webengine: "
+            + ", ".join(missing_webengine_notices)
+        )
     copy_file(REPO / "LICENSE", doc / "LICENSE")
-    copy_file(ASSETS / "copyright-webengine", doc / "copyright")
+    copy_file(ASSETS / "copyright-webengine-bundled", doc / "copyright")
     copy_tree_normalized(notices, doc / "third-party")
     record = {
         "version": f"{version}-{revision}",
@@ -454,7 +463,11 @@ def main():
         catalog_file.write_bytes(gzip.compress(ET.tostring(catalog, encoding="utf-8", xml_declaration=True), mtime=0))
 
         doc = root / "usr/share/doc/shellstead"
-        copy_tree_normalized(notices, doc / "third-party")
+        copy_tree_normalized(
+            notices,
+            doc / "third-party",
+            ignore_names=("qtwebengine", "qtwebchannel", "qtpositioning"),
+        )
         if is_system_libdir:
             copy_file(REPO / "LICENSE", doc / "LICENSE")
             (doc / "copyright").write_text(

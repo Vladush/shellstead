@@ -8,7 +8,6 @@
 #include <filesystem>
 #include <functional>
 #include <istream>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -65,13 +64,12 @@ inline constexpr int max_json_depth = 64;
 }
 
 [[nodiscard]] inline bool contains_control_chars(std::string_view value) noexcept {
-    for (std::size_t i = 0; i < value.size(); ++i) {
-        const auto c = static_cast<unsigned char>(value[i]);
+    bool saw_c2 = false;
+    for (const char ch : value) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (saw_c2 && c >= 0x80U && c <= 0x9fU) return true;
+        saw_c2 = (c == 0xc2U);
         if (c < 0x20U || c == 0x7fU) return true;
-        if (c == 0xc2U && i + 1 < value.size()) {
-            const auto next = static_cast<unsigned char>(value[i + 1]);
-            if (next >= 0x80U && next <= 0x9fU) return true;
-        }
     }
     return false;
 }
@@ -121,6 +119,7 @@ void private_directory(std::string_view path);
 void write_private_file(std::string_view path, std::string_view contents);
 [[nodiscard]] bool is_loopback_tcp_endpoint(std::string_view endpoint) noexcept;
 [[nodiscard]] std::string read_ready_endpoint(std::string_view ready_file, bool require_loopback_tcp = true);
+[[nodiscard]] std::string read_private_file_line(std::string_view path, std::string_view error_message);
 [[nodiscard]] std::string read_token(std::string_view path);
 [[nodiscard]] int current_process_id();
 void secure_zero(std::span<std::byte> bytes) noexcept;

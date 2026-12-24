@@ -521,7 +521,7 @@ int main(int argc, char **argv) {
                          SLOT(trigger()));
       }
       QObject::connect(quick, &QWindow::visibleChanged, &hotkey,
-                       [&, quick](bool visible) {
+                       [&](bool visible) {
                          if (visible && !activationToken.isEmpty())
                            activateQuick();
                        });

@@ -1,6 +1,7 @@
 #include "hotkey.hpp"
 #include "shellstead/raii.hpp"
 #include <QCoreApplication>
+#include <QKeyCombination>
 #include <QKeySequence>
 #include <QSocketNotifier>
 #include <QGuiApplication>
@@ -14,6 +15,7 @@
 #include <windows.h>
 #elif defined(Q_OS_MACOS)
 #include <Carbon/Carbon.h>
+#include <optional>
 #elif defined(SHELLSTEAD_HAVE_X11)
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
@@ -108,18 +110,23 @@ void GlobalHotkey::registerNative() {
 }
 
 // Helper: parse a QKeySequence string into a Qt::Key and modifier flags.
-static void parseKeySequence(const QString& sequence, int* keyOut,
-                             Qt::KeyboardModifier* modOut) {
-    QKeySequence seq(sequence);
+static bool parseKeySequence(const QString& sequence, Qt::Key* keyOut,
+                             Qt::KeyboardModifiers* modOut) {
+    const QKeySequence seq = QKeySequence::fromString(sequence, QKeySequence::PortableText);
     if (seq.isEmpty()) {
-        if (keyOut) *keyOut = 0;
+        if (keyOut) *keyOut = Qt::Key_unknown;
         if (modOut) *modOut = Qt::NoModifier;
-        return;
+        return false;
     }
-    const int encoded = seq[0];
-    if (keyOut) *keyOut = encoded & 0xFFFF;
-    if (modOut)
-        *modOut = static_cast<Qt::KeyboardModifier>(encoded & 0xFF000000);
+    const QKeyCombination combo = seq[0]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+    if (combo.key() == Qt::Key_unknown) {
+        if (keyOut) *keyOut = Qt::Key_unknown;
+        if (modOut) *modOut = Qt::NoModifier;
+        return false;
+    }
+    if (keyOut) *keyOut = combo.key();
+    if (modOut) *modOut = combo.keyboardModifiers();
+    return true;
 }
 
 void GlobalHotkey::unregisterNative() {
@@ -135,19 +142,19 @@ void GlobalHotkey::unregisterNative() {
     registered_ = false;
 #elif defined(SHELLSTEAD_HAVE_X11)
     if (platform_->display) {
-        int key = 0;
-        Qt::KeyboardModifier mods = Qt::NoModifier;
-        parseKeySequence(shortcut_, &key, &mods);
-        // Best-effort ungrab: map Qt::Key back to X11 keysym for the grave key.
-        KeySym keysym = 0;
-        switch (static_cast<Qt::Key>(key)) {
-            case Qt::Key_QuoteLeft: keysym = XK_grave; break;
-            default: keysym = XStringToKeysym(QKeySequence(shortcut_).toString().toLatin1().constData()); break;
-        }
-        if (keysym) {
-            const auto kc = XKeysymToKeycode(platform_->display.get(), keysym);
-            if (kc) XUngrabKey(platform_->display.get(), kc, AnyModifier,
-                               DefaultRootWindow(platform_->display.get()));
+        Qt::Key key = Qt::Key_unknown;
+        Qt::KeyboardModifiers mods = Qt::NoModifier;
+        if (parseKeySequence(shortcut_, &key, &mods)) {
+            KeySym keysym = 0;
+            switch (key) {
+                case Qt::Key_QuoteLeft: keysym = XK_grave; break;
+                default: keysym = XStringToKeysym(QKeySequence(key).toString(QKeySequence::PortableText).toLatin1().constData()); break;
+            }
+            if (keysym) {
+                const auto kc = XKeysymToKeycode(platform_->display.get(), keysym);
+                if (kc) XUngrabKey(platform_->display.get(), kc, AnyModifier,
+                                   DefaultRootWindow(platform_->display.get()));
+            }
         }
         platform_->notifier.reset();
         platform_->display.reset();
@@ -158,12 +165,16 @@ void GlobalHotkey::unregisterNative() {
 
 #if defined(Q_OS_WIN)
 void GlobalHotkey::registerNativeWin32() {
-    int key = 0;
-    Qt::KeyboardModifier mods = Qt::NoModifier;
-    parseKeySequence(shortcut_, &key, &mods);
-    UINT vk = VK_OEM_3;
-    switch (static_cast<Qt::Key>(key)) {
-        case Qt::Key_QuoteLeft: vk = VK_OEM_3; break;
+    Qt::Key key = Qt::Key_unknown;
+    Qt::KeyboardModifiers mods = Qt::NoModifier;
+    if (!parseKeySequence(shortcut_, &key, &mods)) {
+        registered_ = false;
+        return;
+    }
+    UINT vk = 0;
+    switch (key) {
+        case Qt::Key_QuoteLeft:
+        case Qt::Key_AsciiTilde: vk = VK_OEM_3; break;
         case Qt::Key_F1: vk = VK_F1; break;
         case Qt::Key_F2: vk = VK_F2; break;
         case Qt::Key_F3: vk = VK_F3; break;
@@ -179,11 +190,15 @@ void GlobalHotkey::registerNativeWin32() {
         case Qt::Key_Space: vk = VK_SPACE; break;
         case Qt::Key_Tab: vk = VK_TAB; break;
         default:
-            if (key >= static_cast<int>(Qt::Key_A) && key <= static_cast<int>(Qt::Key_Z))
-                vk = 'A' + (key - static_cast<int>(Qt::Key_A));
-            else if (key >= static_cast<int>(Qt::Key_0) && key <= static_cast<int>(Qt::Key_9))
-                vk = '0' + (key - static_cast<int>(Qt::Key_0));
+            if (key >= Qt::Key_A && key <= Qt::Key_Z)
+                vk = static_cast<UINT>('A' + (key - Qt::Key_A));
+            else if (key >= Qt::Key_0 && key <= Qt::Key_9)
+                vk = static_cast<UINT>('0' + (key - Qt::Key_0));
             break;
+    }
+    if (vk == 0) {
+        registered_ = false;
+        return;
     }
     UINT modifiers = 0;
     if (mods & Qt::ControlModifier) modifiers |= MOD_CONTROL;
@@ -200,11 +215,14 @@ void GlobalHotkey::registerNativeWin32() {
 }
 #elif defined(Q_OS_MACOS)
 void GlobalHotkey::registerNativeMacOS() {
-    int key = 0;
-    Qt::KeyboardModifier mods = Qt::NoModifier;
-    parseKeySequence(shortcut_, &key, &mods);
-    UInt32 keyCode = 50;
-    switch (static_cast<Qt::Key>(key)) {
+    Qt::Key key = Qt::Key_unknown;
+    Qt::KeyboardModifiers mods = Qt::NoModifier;
+    if (!parseKeySequence(shortcut_, &key, &mods)) {
+        registered_ = false;
+        return;
+    }
+    std::optional<UInt32> keyCode;
+    switch (key) {
         case Qt::Key_QuoteLeft: keyCode = 50; break;
         case Qt::Key_F1: keyCode = 122; break;
         case Qt::Key_F2: keyCode = 120; break;
@@ -220,7 +238,11 @@ void GlobalHotkey::registerNativeMacOS() {
         case Qt::Key_F12: keyCode = 111; break;
         case Qt::Key_Space: keyCode = 49; break;
         case Qt::Key_Tab: keyCode = 48; break;
-        default: keyCode = 50; break;
+        default: break;
+    }
+    if (!keyCode.has_value()) {
+        registered_ = false;
+        return;
     }
     EventTypeSpec type{kEventClassKeyboard, kEventHotKeyPressed};
     auto callback = +[](EventHandlerCallRef, EventRef, void* context) -> OSStatus {
@@ -233,7 +255,7 @@ void GlobalHotkey::registerNativeMacOS() {
         if (mods & Qt::AltModifier) macMods |= optionKey;
         if (mods & Qt::ShiftModifier) macMods |= shiftKey;
         if (mods & Qt::MetaModifier) macMods |= cmdKey;
-        registered_ = RegisterEventHotKey(keyCode, macMods, id, GetApplicationEventTarget(), 0,
+        registered_ = RegisterEventHotKey(*keyCode, macMods, id, GetApplicationEventTarget(), 0,
                                           shellstead::out_ptr(platform_->hotKey)) == noErr;
     }
 }
@@ -242,11 +264,11 @@ void GlobalHotkey::registerNativeX11() {
     if (qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland") return;
     shellstead::UniqueCHandle<Display*, XCloseDisplay> display(XOpenDisplay(nullptr));
     if (!display) return;
-    int key = 0;
-    Qt::KeyboardModifier mods = Qt::NoModifier;
-    parseKeySequence(shortcut_, &key, &mods);
+    Qt::Key key = Qt::Key_unknown;
+    Qt::KeyboardModifiers mods = Qt::NoModifier;
+    if (!parseKeySequence(shortcut_, &key, &mods)) return;
     KeySym keysym = 0;
-    switch (static_cast<Qt::Key>(key)) {
+    switch (key) {
         case Qt::Key_QuoteLeft: keysym = XK_grave; break;
         case Qt::Key_F1: keysym = XK_F1; break;
         case Qt::Key_F2: keysym = XK_F2; break;
@@ -263,7 +285,7 @@ void GlobalHotkey::registerNativeX11() {
         case Qt::Key_Space: keysym = XK_space; break;
         case Qt::Key_Tab: keysym = XK_Tab; break;
         default:
-            keysym = XStringToKeysym(QKeySequence(shortcut_).toString().toLatin1().constData());
+            keysym = XStringToKeysym(QKeySequence(key).toString(QKeySequence::PortableText).toLatin1().constData());
             break;
     }
     if (!keysym) return;
