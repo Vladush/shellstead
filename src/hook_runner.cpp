@@ -15,6 +15,7 @@
 #ifdef _WIN32
 #include "windows_util.hpp"
 #include <windows.h>
+#include <cwchar>
 #include <cwctype>
 #include <map>
 #else
