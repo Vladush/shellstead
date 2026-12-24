@@ -7,12 +7,20 @@ view (WebOverlay.qml) are licensed under the MIT License (see LICENSE).
 
 This package also bundles the matching Qt WebEngine, Qt WebChannel, and Qt
 Positioning runtime binaries (including Chromium and QtWebEngineProcess) under
-/usr/lib/shellstead/webengine/. Qt shared libraries remain dynamically linked
-with no restriction on replacing or debugging them.
+/usr/lib/shellstead/webengine/. Qt modules are distributed under LGPL-3.0-only
+or GPL-3.0-only (as applicable), and embedded Chromium third-party components
+include BSD, MIT, Apache-2.0, MPL-2.0, and LGPL licensed software. Qt shared
+libraries remain dynamically linked with no restriction on replacing or
+debugging them.
 
-Unmodified third-party notices, SPDX SBOM files (when available), and Chromium
-license/credit texts reside in third-party/ under:
-- third-party/qtwebengine/ (including LICENSE.Chromium and chromium-credits.html)
+Unmodified third-party notices, Qt's LGPL/GPL license texts (in the LICENSES/
+directory of each module), SPDX SBOM files (when available), and the Chromium
+license reside in third-party/ under:
+- third-party/qtwebengine/ (including LICENSE.Chromium, and
+  chromium-credits.html with the license texts that Chromium's licenses.py
+  collects for the third-party code inside Chromium, plus a few entries that
+  Shellstead's generator adds; third-party/sources.json says what it was
+  generated from)
 - third-party/qtwebchannel/
 - third-party/qtpositioning/
 
