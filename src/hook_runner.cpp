@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -230,10 +231,11 @@ HookRunner::~HookRunner() noexcept {
     shutdown();
 }
 
-void HookRunner::configure_environment(std::string socket_endpoint, std::string state_dir) {
+void HookRunner::configure_environment(std::string socket_endpoint, std::string state_dir, std::string token_file) {
     std::scoped_lock lock(mutex_);
     socket_endpoint_ = std::move(socket_endpoint);
     state_dir_ = std::move(state_dir);
+    token_file_ = std::move(token_file);
 }
 
 bool HookRunner::load_file(const std::filesystem::path& path) {
@@ -423,7 +425,20 @@ void HookRunner::worker_loop(std::stop_token stop) {
         }
         for (const auto& [rule, ev] : batch) {
             if (stop.stop_requested()) break;
-            run_rule(rule, ev, stop);
+            try {
+                run_rule(rule, ev, stop);
+            } catch (const std::exception& error) {
+                std::cerr << "shellstead: hook rule failed: " << error.what() << '\n';
+                std::scoped_lock lock(mutex_);
+                ++stats_.failed;
+            } catch (...) {
+                // A rule that cannot be started fails alone, for example a program
+                // path that is not valid UTF-8 on Windows. An exception that leaves
+                // this thread would end the daemon, and every pane with it.
+                std::cerr << "shellstead: hook rule failed with unknown error\n";
+                std::scoped_lock lock(mutex_);
+                ++stats_.failed;
+            }
         }
     }
 }
@@ -432,10 +447,12 @@ void HookRunner::run_rule(const HookRule& rule, const HookEvent& event, std::sto
     if (rule.argv.empty()) return;
     std::string socket_ep;
     std::string state_d;
+    std::string token_f;
     {
         std::scoped_lock lock(mutex_);
         socket_ep = socket_endpoint_;
         state_d = state_dir_;
+        token_f = token_file_;
     }
 
 #ifdef _WIN32
@@ -477,7 +494,10 @@ void HookRunner::run_rule(const HookRule& rule, const HookEvent& event, std::sto
             if (eq == std::wstring_view::npos) continue;
             const auto key = entry.substr(0, eq);
             if (starts_with_ci(key, L"SHELLSTEAD_PANE_TOKEN_FILE") ||
-                starts_with_ci(key, L"SHELLSTEAD_EVENT_")) {
+                starts_with_ci(key, L"SHELLSTEAD_EVENT_") ||
+                key == L"SHELLSTEAD_SOCKET" ||
+                key == L"SHELLSTEAD_STATE_DIR" ||
+                key == L"SHELLSTEAD_TOKEN_FILE") {
                 continue;
             }
             env_map.emplace(std::wstring(key), std::wstring(entry.substr(eq + 1)));
@@ -490,6 +510,9 @@ void HookRunner::run_rule(const HookRule& rule, const HookEvent& event, std::sto
     env_map[L"SHELLSTEAD_EVENT_RUN"] = win::wide(event.run);
     if (!socket_ep.empty()) env_map[L"SHELLSTEAD_SOCKET"] = win::wide(socket_ep);
     if (!state_d.empty()) env_map[L"SHELLSTEAD_STATE_DIR"] = win::wide(state_d);
+    // With a TCP endpoint the client finds no token by itself, so the hook gets
+    // the path of the token file, as a pane does.
+    if (!token_f.empty()) env_map[L"SHELLSTEAD_TOKEN_FILE"] = win::wide(token_f);
     std::vector<wchar_t> environment;
     for (const auto& [key, value] : env_map) {
         const auto entry = key + L"=" + value;
@@ -628,7 +651,10 @@ void HookRunner::run_rule(const HookRule& rule, const HookEvent& event, std::sto
             if (entry == nullptr) break;
             const std::string_view sv(entry);
             if (sv.starts_with("SHELLSTEAD_PANE_TOKEN_FILE=") ||
-                sv.starts_with("SHELLSTEAD_EVENT_")) {
+                sv.starts_with("SHELLSTEAD_EVENT_") ||
+                sv.starts_with("SHELLSTEAD_SOCKET=") ||
+                sv.starts_with("SHELLSTEAD_STATE_DIR=") ||
+                sv.starts_with("SHELLSTEAD_TOKEN_FILE=")) {
                 continue;
             }
             env_storage.emplace_back(sv);
@@ -641,6 +667,9 @@ void HookRunner::run_rule(const HookRule& rule, const HookEvent& event, std::sto
     env_storage.push_back("SHELLSTEAD_EVENT_RUN=" + event.run);
     if (!socket_ep.empty()) env_storage.push_back("SHELLSTEAD_SOCKET=" + socket_ep);
     if (!state_d.empty()) env_storage.push_back("SHELLSTEAD_STATE_DIR=" + state_d);
+    // With a TCP endpoint the client finds no token by itself, so the hook gets
+    // the path of the token file, as a pane does.
+    if (!token_f.empty()) env_storage.push_back("SHELLSTEAD_TOKEN_FILE=" + token_f);
 
     std::vector<char*> env_ptrs;
     env_ptrs.reserve(env_storage.size() + 1);
