@@ -932,7 +932,11 @@ ApplicationWindow {
     function hasOpenDialog() {
         return controller.dialogs.length > 0 || prompt.opened ||
                aboutDialog.opened || workspaceDialog.opened ||
-               renameDialog.opened || closeUnreadDialog.opened
+               renameDialog.opened || closeUnreadDialog.opened ||
+               toolbarOverflowMenu.opened || workspacesHeaderMenu.opened ||
+               workspaceMenu.opened || swarmLayoutMenu.opened ||
+               sessionMenu.opened || sessionSwarmLayoutMenu.opened ||
+               moveWorkspaceMenu.opened || externalPeerMenu.opened
     }
     function requestTerminalFocus(item) {
         if (app.dashboardVisible || app.hasOpenDialog()) return false
@@ -2629,6 +2633,7 @@ ApplicationWindow {
             }
         }
         Menu {
+            id: sessionSwarmLayoutMenu
             title: "Swarm layout"
             MenuItem {
                 text: "Solo (1 session)"
@@ -2950,7 +2955,17 @@ ApplicationWindow {
             if (job && job.id !== shownJob) {
                 shownJob = job.id; selectedIndex = 0; query.text = job.args.query || ""; input.text = job.args.value || ""; open()
                 if (job.kind === "pick") query.forceActiveFocus(); else if (job.args.input) input.forceActiveFocus(); else prompt.forceActiveFocus()
-            } else if (!job) { shownJob = ""; selectedIndex = 0; close() }
+            } else if (!job) {
+                // This branch also runs when nothing was shown: the binding of job
+                // is evaluated again on every state change. Only a prompt that was
+                // shown gives the focus back.
+                const wasShown = shownJob !== ""
+                shownJob = ""; selectedIndex = 0; close()
+                // After Escape the dialog is closed already, so close() gives no
+                // second onClosed. The refocus there ran while the job was still in
+                // controller.dialogs and was refused; this one runs after it is gone.
+                if (wasShown) Qt.callLater(app.focusTerminal)
+            }
         }
         onRejected: if (job) controller.answer(job.id, "", "", true)
         onClosed: Qt.callLater(app.focusTerminal)

@@ -60,7 +60,7 @@ Item {
         root.localOverlayVersion += 1
     }
     function focusSurface(surfaceItem) {
-        if (!surfaceItem || root.viewOnly || !root.isActiveTile || !root.visible) return
+        if (!surfaceItem || root.viewOnly || !root.isActiveTile || !root.visible || terminalContextMenu.opened) return
         if (root.overlayOwner && typeof root.overlayOwner.requestTerminalFocus === "function") {
             root.overlayOwner.requestTerminalFocus(surfaceItem)
             return
@@ -69,7 +69,7 @@ Item {
         surfaceItem.forceActiveFocus()
     }
     function focusTerminal() {
-        if (root.viewOnly || !root.isActiveTile || !root.visible || (root.safeSession.overlays || []).length) return
+        if (root.viewOnly || !root.isActiveTile || !root.visible || terminalContextMenu.opened || (root.safeSession.overlays || []).length) return
         if (root.safeSession.split && root.safeSession.splitFocused && !root.safeSession.scratch) root.focusSurface(secondary)
         else root.focusSurface(primary)
     }
