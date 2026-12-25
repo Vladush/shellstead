@@ -111,13 +111,12 @@ void test_issue_revoke_respawn_and_retired_ring() {
 
 void test_rotation_under_load_tsan() {
     TokenRegistry reg;
-    std::atomic<bool> stop{false};
     std::atomic<bool> reader_failed{false};
     const auto stable_tok = reg.issue("s-stable", "p-stable", PaneSlot{1}, PaneGeneration{1});
-    std::vector<std::thread> readers;
+    std::vector<std::jthread> readers;
     for (int t = 0; t < 4; ++t) {
-        readers.emplace_back([&] {
-            while (!stop.load(std::memory_order_acquire)) {
+        readers.emplace_back([&](std::stop_token stop) {
+            while (!stop.stop_requested()) {
                 const auto r = reg.resolve(stable_tok);
                 if (r.state != TokenState::live || r.pane_id != "p-stable") {
                     reader_failed.store(true, std::memory_order_relaxed);
@@ -135,17 +134,17 @@ void test_rotation_under_load_tsan() {
             reg.revoke_pane("p-rot", StaleReason::exited);
         }
     }
-    stop.store(true, std::memory_order_release);
+    for (auto& th : readers) th.request_stop();
     for (auto& th : readers) th.join();
     require(!reader_failed.load(std::memory_order_relaxed), "reader observed invalid stable token during rotation");
 }
 
 void test_exclusive_token_files_and_orphan_sweep() {
-    const auto base = std::filesystem::temp_directory_path() / ("shellstead-tok-test-" + uuid());
+    const shellstead::test::TemporaryDirectory tmp("shellstead-tok-test-");
+    const auto& base = tmp.path;
     const auto panes_root = base / "panes";
     const auto old_run = panes_root / "old-run-id";
     const auto cur_run = panes_root / "cur-run-id";
-    private_directory(fs_string(base));
     private_directory(fs_string(panes_root));
     private_directory(fs_string(old_run));
     private_directory(fs_string(cur_run));
@@ -192,7 +191,6 @@ void test_exclusive_token_files_and_orphan_sweep() {
     sweep_orphan_pane_token_dirs(fs_string(panes_root), "cur-run-id");
     require(!std::filesystem::exists(old_run), "orphan run dir must be removed");
     require(std::filesystem::exists(cur_run), "current run dir must remain");
-    std::filesystem::remove_all(base);
 }
 
 void test_secret_leak_canary_and_ancestry() {
