@@ -21,6 +21,9 @@ public:
     [[nodiscard]] QString triggerDescription() const { return triggerDescription_; }
     [[nodiscard]] bool isPortalBackend() const { return isPortalBackend_; }
     [[nodiscard]] bool canConfigurePortal() const { return canConfigurePortal_; }
+    [[nodiscard]] static bool parseKeySequence(const QString& sequence,
+                                               Qt::Key* keyOut = nullptr,
+                                               Qt::KeyboardModifiers* modOut = nullptr);
     void setShortcut(const QString& sequence);
     bool configurePortalShortcuts(const QString& parentWindow = {});
 signals:
