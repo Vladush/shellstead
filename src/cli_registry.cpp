@@ -110,9 +110,8 @@ std::optional<int> generated_command_cli(int argc, char** argv) {
         if (socket.empty()) socket = shellstead::default_client_endpoint();
         if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::default_token_path();
         if (!token_file.empty()) request["token"] = shellstead::read_token(token_file);
-        const bool blocking = arguments.value("block", false) || command == "session.wait" ||
-            command == "shellstead.wait" || command == "msg.wait";
-        const auto response = shellstead::parse_json_bounded(shellstead::rpc(socket, request, blocking ? 0 : 5));
+        const int timeout_s = shellstead::command_timeout_seconds(*valid, arguments);
+        const auto response = shellstead::parse_json_bounded(shellstead::rpc(socket, request, timeout_s));
         std::cout << response.dump(json ? -1 : 2) << '\n';
         return response.value("ok", false) ? 0 : 1;
     } catch (const std::exception& error) {
@@ -281,12 +280,9 @@ std::optional<int> registry_cli(int argc, char** argv) {
                     if (!token.empty()) req["token"] = token;
                     const auto& req_cmd = *valid;
                     const auto& req_args = shellstead::detail::object_or_empty(req, "args");
-                    const bool req_blocking = req_args.value("block", false) || req_cmd == "session.wait" ||
-                        req_cmd == "shellstead.wait" || req_cmd == "msg.wait";
-                    const bool req_fenced = req_cmd == "session.close" || req_cmd == "session.close.batch" ||
-                        req_cmd == "workspace.close" || req_cmd == "window.close" || req_cmd == "restore.capture";
+                    const int req_timeout = shellstead::command_timeout_seconds(req_cmd, req_args);
                     const auto resp = shellstead::parse_json_bounded(
-                        shellstead::rpc(socket, req, req_blocking ? 0 : (req_fenced ? 15 : 5)));
+                        shellstead::rpc(socket, req, req_timeout));
                     std::cout << resp.dump() << '\n' << std::flush;
                 } catch (const std::exception& error) {
                     std::cout << shellstead::failure(error.what()).dump() << '\n' << std::flush;
@@ -301,11 +297,10 @@ std::optional<int> registry_cli(int argc, char** argv) {
         if (socket.empty()) socket = shellstead::default_client_endpoint();
         if (token_file.empty() && socket.starts_with("tcp://")) token_file = shellstead::default_token_path();
         if (!token_file.empty()) request["token"] = shellstead::read_token(token_file);
-        const bool blocking = request.at("args").value("block", false) || command == "session.wait" ||
-            command == "shellstead.wait" || command == "msg.wait";
-        const bool fenced = command == "session.close" || command == "session.close.batch" ||
-            command == "workspace.close" || command == "window.close" || command == "restore.capture";
-        const auto response = shellstead::parse_json_bounded(shellstead::rpc(socket, request, blocking ? 0 : (fenced ? 15 : 5)));
+        const auto& canonical_cmd = *validation;
+        const auto& req_args = shellstead::detail::object_or_empty(request, "args");
+        const int timeout_s = shellstead::command_timeout_seconds(canonical_cmd, req_args);
+        const auto response = shellstead::parse_json_bounded(shellstead::rpc(socket, request, timeout_s));
         std::cout << response.dump(json ? -1 : 2) << '\n';
         return response.value("ok", false) ? 0 : 1;
     } catch (const std::exception& error) {
