@@ -311,6 +311,26 @@ void test_global_hotkey_set_shortcut(FakePortal& fake) {
             "setShortcut back to Ctrl+`");
 }
 
+void test_parse_key_sequence() {
+    Qt::Key key = Qt::Key_unknown;
+    Qt::KeyboardModifiers mods = Qt::NoModifier;
+    require(GlobalHotkey::parseKeySequence(QStringLiteral("Ctrl+`"), &key, &mods) &&
+                key == Qt::Key_QuoteLeft && mods == Qt::ControlModifier,
+            "Ctrl+` should parse");
+    require(GlobalHotkey::parseKeySequence(QStringLiteral("Ctrl+Shift+~"), &key, &mods) &&
+                key == Qt::Key_AsciiTilde && mods.testFlag(Qt::ControlModifier),
+            "Ctrl+Shift+~ should parse");
+    require(GlobalHotkey::parseKeySequence(QStringLiteral("F1"), &key, &mods) &&
+                key == Qt::Key_F1 && mods == Qt::NoModifier,
+            "bare F1 should parse");
+    require(!GlobalHotkey::parseKeySequence(QStringLiteral("A"), &key, &mods),
+            "bare A must be rejected");
+    require(!GlobalHotkey::parseKeySequence(QStringLiteral("Space"), &key, &mods),
+            "bare Space must be rejected");
+    require(!GlobalHotkey::parseKeySequence(QStringLiteral("Ctrl+K, Ctrl+C"), &key, &mods),
+            "multi-chord shortcut must be rejected");
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -353,6 +373,7 @@ int main(int argc, char** argv) {
         test_configure_shortcuts_v2(fake);
         test_can_configure_v1(fake);
         test_global_hotkey_set_shortcut(fake);
+        test_parse_key_sequence();
         fake.bus.unregisterObject(desktop, QDBusConnection::UnregisterTree);
         fake.bus.unregisterService(service);
         std::cout << "PASS: portal registration, races, cancellation, timeout, restart, signal filtering and cross-process GUI ownership takeover\n";
