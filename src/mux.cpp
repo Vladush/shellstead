@@ -63,7 +63,17 @@ constexpr std::size_t message_waiter_limit = 64;
     std::error_code ec;
     const auto raw_path = fs_path(raw_cwd);
     if (!std::filesystem::is_directory(raw_path, ec) || ec) return std::nullopt;
-    auto abs = std::filesystem::absolute(raw_path, ec);
+    const bool has_parent_segment = std::ranges::any_of(raw_path, [](const auto& part) { return part == ".."; });
+    std::filesystem::path abs;
+    if (has_parent_segment) {
+        abs = std::filesystem::canonical(raw_path, ec);
+        if (ec) {
+            ec.clear();
+            abs = std::filesystem::absolute(raw_path, ec);
+        }
+    } else {
+        abs = std::filesystem::absolute(raw_path, ec);
+    }
     if (ec) return std::nullopt;
     abs = abs.lexically_normal();
     if (abs.filename().empty() && abs.has_parent_path() && abs != abs.root_path()) {
@@ -338,6 +348,10 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
 
     struct Session {
         std::string id = uuid(), name, cwd, color, parent;
+        // The directory from the saved layout while the restore could not use it
+        // (missing, or it cannot be entered). The layout keeps it, so one start
+        // without the drive does not replace it by the fallback for good.
+        std::string saved_cwd;
         PaneStatus status = PaneStatus::idle;
         std::shared_ptr<Pane> primary, split, scratch;
         bool split_visible = false, scratch_visible = false, split_focused = false;
@@ -765,7 +779,11 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
 
     std::size_t close_session(Window& w, const std::shared_ptr<Session>& s) {
         auto capture = [](const std::shared_ptr<Session>& item) -> Json {
-            return {{"id", uuid()}, {"name", item->name}, {"cwd", item->cwd}, {"command", item->primary->command},
+            // A session that fell back at the restore is remembered with its saved
+            // directory. With the fallback, reopening it would run the saved command
+            // in the wrong directory; this way it fails until the directory is back.
+            return {{"id", uuid()}, {"name", item->name},
+                {"cwd", item->saved_cwd.empty() ? item->cwd : item->saved_cwd}, {"command", item->primary->command},
                 {"split", bool(item->split)}, {"axis", axis_name(item->axis)}, {"ratio", item->ratio},
                 {"scratch", bool(item->scratch)},
                 {"splitCommand", item->split ? item->split->command : ""},
@@ -2016,7 +2034,8 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 if (!ws.info.empty()) space["info"] = ws.info;
                 for (const auto& s : ws.sessions) {
                     Json item = {{"id", s->id}, {"parent", s->parent},
-                        {"name", s->name}, {"cwd", s->cwd}, {"command", s->primary->command}, {"split", bool(s->split)},
+                        {"name", s->name}, {"cwd", s->saved_cwd.empty() ? s->cwd : s->saved_cwd},
+                        {"command", s->primary->command}, {"split", bool(s->split)},
                         {"splitVisible", s->split_visible}, {"splitCommand", s->split ? s->split->command : ""},
                         {"axis", axis_name(s->axis)}, {"ratio", s->ratio}, {"scratch", bool(s->scratch)},
                         {"scratchCommand", s->scratch ? s->scratch->command : ""}};
@@ -2110,36 +2129,71 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     for (const auto& saved_s : saved_ws.at("sessions")) {
                         auto s = std::make_shared<Session>();
                         s->name = saved_s.value("name", "shell");
+                        // The session starts in the default directory, and the saved one
+                        // stays in the layout for a later start.
+                        bool cwd_fell_back = false;
+                        const auto fall_back = [&](const std::string& unusable, std::string_view why) {
+                            std::cerr << "shellstead-muxd: saved cwd '" << unusable
+                                      << "' for session '" << s->name << "' " << why
+                                      << "; falling back to '" << default_cwd << "'\n";
+                            s->saved_cwd = unusable;
+                            s->cwd = default_cwd;
+                            cwd_fell_back = true;
+                        };
                         if (saved_s.contains("cwd")) {
                             const auto& raw_cwd = saved_s.at("cwd").get_ref<const std::string&>();
                             if (const auto valid_cwd = normalize_existing_directory(raw_cwd)) {
                                 s->cwd = *valid_cwd;
                             } else {
-                                std::cerr << "shellstead-muxd: saved cwd '" << raw_cwd
-                                          << "' for session '" << s->name
-                                          << "' is unavailable; falling back to '" << default_cwd << "'\n";
-                                s->cwd = default_cwd;
+                                fall_back(raw_cwd, "is unavailable");
                             }
                         } else {
                             s->cwd = default_cwd;
                         }
+                        // After a fallback a saved command would run in another directory
+                        // than it was saved for, so only a plain shell starts there.
+                        const auto saved_command = [&](const char* key) {
+                            return (mode == "commands" && !cwd_fell_back) ? saved_s.value(key, std::string{})
+                                                                          : std::string{};
+                        };
                         s->flagged = saved_s.value("flagged", false);
                         s->name_locked = saved_s.value("nameLocked", false);
                         s->tint = saved_s.value("tint", "");
                         s->context = saved_s.value("context", "");
                         s->info = saved_s.value("info", "");
-                        s->primary = spawn(s->id, "left", s->cwd, mode == "commands" ? saved_s.value("command", "") : "", light);
+                        try {
+                            s->primary = spawn(s->id, "left", s->cwd, saved_command("command"), light);
+                        } catch (const std::exception& error) {
+                            // A directory that exists but cannot be entered fails only
+                            // here. One such entry must not stop the daemon on every start.
+                            // Without a usable default directory there is nothing to fall
+                            // back to, so the first error is reported.
+                            if (cwd_fell_back || s->cwd == default_cwd || !normalized_default_cwd) throw;
+                            const std::string unusable = s->cwd;
+                            fall_back(unusable, std::string("could not be used to start a pane (") + error.what() + ")");
+                            s->primary = spawn(s->id, "left", s->cwd, saved_command("command"), light);
+                        }
                         s->primary->command = saved_s.value("command", "");
                         if (saved_s.value("split", false)) {
-                            s->split = spawn(s->id, "right", s->cwd, mode == "commands" ? saved_s.value("splitCommand", "") : "", light);
-                            s->split_visible = saved_s.value("splitVisible", true);
-                            s->axis = parse_axis(saved_s.value("axis", std::string("vertical"))).value_or(SplitAxis::vertical);
-                            s->ratio = saved_s.value("ratio", .5);
-                            s->split->command = saved_s.value("splitCommand", "");
+                            try {
+                                s->split = spawn(s->id, "right", s->cwd, saved_command("splitCommand"), light);
+                                s->split_visible = saved_s.value("splitVisible", true);
+                                s->axis = parse_axis(saved_s.value("axis", std::string("vertical"))).value_or(SplitAxis::vertical);
+                                s->ratio = saved_s.value("ratio", .5);
+                                s->split->command = saved_s.value("splitCommand", "");
+                            } catch (const std::exception& error) {
+                                std::cerr << "shellstead-muxd: failed to restore split pane for session '"
+                                          << s->name << "': " << error.what() << '\n';
+                            }
                         }
                         if (saved_s.value("scratch", false)) {
-                            s->scratch = spawn(s->id, "scratch", s->cwd, mode == "commands" ? saved_s.value("scratchCommand", "") : "", light);
-                            s->scratch->command = saved_s.value("scratchCommand", "");
+                            try {
+                                s->scratch = spawn(s->id, "scratch", s->cwd, saved_command("scratchCommand"), light);
+                                s->scratch->command = saved_s.value("scratchCommand", "");
+                            } catch (const std::exception& error) {
+                                std::cerr << "shellstead-muxd: failed to restore scratch pane for session '"
+                                          << s->name << "': " << error.what() << '\n';
+                            }
                         }
                         const auto& saved_id = saved_s.at("id").get_ref<const std::string&>();
                         ids.emplace(saved_id, s->id);
@@ -2561,47 +2615,91 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             const auto deadline = args.contains("timeoutMs")
                 ? Clock::now() + std::chrono::milliseconds(args.at("timeoutMs").get<int>())
                 : Clock::time_point::max();
+            struct PreparedBatchOp {
+                std::string cmd;
+                std::optional<Json> early_error;
+                bool charge_peer_op = false;
+            };
+            std::vector<PreparedBatchOp> prepared;
+            prepared.reserve(ops.size());
+            std::size_t peer_ops_needed = 0;
+            const bool is_rate_limited_peer = resolved.state == TokenState::live &&
+                (resolved.origin == PeerOrigin::pane || resolved.origin == PeerOrigin::external);
+            for (const auto& op : ops) {
+                PreparedBatchOp item;
+                const auto sub_validation = validate_request(op);
+                if (!sub_validation) {
+                    Json invalid_op = failure(sub_validation.error().message);
+                    invalid_op["code"] = sub_validation.error().code ? sub_validation.error().code : -32602;
+                    item.early_error = std::move(invalid_op);
+                    prepared.push_back(std::move(item));
+                    continue;
+                }
+                item.cmd = *sub_validation;
+                if (item.cmd == "batch") {
+                    item.early_error = failure("nested batch is not allowed");
+                    prepared.push_back(std::move(item));
+                    continue;
+                }
+                const auto& sub_args = detail::object_or_empty(op, "args");
+                const bool sub_blocking = item.cmd == "msg.wait" || item.cmd == "session.wait" ||
+                    item.cmd == "shellstead.wait" || detail::bool_or_false(sub_args, "block") ||
+                    (item.cmd == "msg.read" && detail::bool_or_false(sub_args, "wait"));
+                if (sub_blocking) {
+                    item.early_error = failure("batch only supports non-blocking commands", "blocking_not_allowed");
+                    prepared.push_back(std::move(item));
+                    continue;
+                }
+                if (auto denied = check_origin_gate(item.cmd, resolved)) {
+                    item.early_error = std::move(*denied);
+                    prepared.push_back(std::move(item));
+                    continue;
+                }
+                if (is_rate_limited_peer) {
+                    const bool is_special_peer = item.cmd == "peer" &&
+                        (sub_args.value("action", std::string{}) == "join" ||
+                         sub_args.value("action", std::string{}) == "heartbeat");
+                    if (!is_special_peer) {
+                        item.charge_peer_op = true;
+                        ++peer_ops_needed;
+                    }
+                }
+                prepared.push_back(std::move(item));
+            }
+            if (is_rate_limited_peer && peer_ops_needed > 0 &&
+                !rate_limiter.allow_peer_ops(resolved.pane_id, resolved.origin == PeerOrigin::external,
+                                             peer_ops_needed, steady_now_ms())) {
+                return failure("peer rate limit exceeded for batch", error_code::rate_limited);
+            }
             Json results = Json::array();
             std::size_t succeeded = 0;
             std::size_t failed = 0;
-            for (const auto& op : ops) {
+            for (std::size_t i = 0; i < ops.size(); ++i) {
                 if (Clock::now() >= deadline) {
                     results.push_back(failure("batch timeout exceeded", "timeout"));
                     ++failed;
                     break;
                 }
-                const auto& sub_cmd = op.at("cmd").get_ref<const std::string&>();
-                if (sub_cmd == "batch") {
-                    results.push_back(failure("nested batch is not allowed"));
+                auto& item = prepared.at(i);
+                if (item.early_error) {
+                    results.push_back(std::move(*item.early_error));
                     ++failed;
                     if (stop_on_error) break;
                     continue;
                 }
+                const auto& op = ops.at(i);
                 const auto& sub_args = detail::object_or_empty(op, "args");
-                const bool sub_blocking = sub_cmd == "msg.wait" || sub_cmd == "session.wait" ||
-                    sub_cmd == "shellstead.wait" || sub_args.value("block", false) ||
-                    (sub_cmd == "msg.read" && sub_args.value("wait", false));
-                if (sub_blocking) {
-                    results.push_back(failure("batch only supports non-blocking commands", "blocking_not_allowed"));
-                    ++failed;
-                    if (stop_on_error) break;
-                    continue;
-                }
-                if (auto denied = check_origin_gate(sub_cmd, resolved)) {
-                    results.push_back(std::move(*denied));
-                    ++failed;
-                    if (stop_on_error) break;
-                    continue;
-                }
-                if (auto limited = check_rate_limit(sub_cmd, sub_args, resolved, steady_now_ms())) {
-                    results.push_back(std::move(*limited));
-                    ++failed;
-                    if (stop_on_error) break;
-                    continue;
+                if (!item.charge_peer_op) {
+                    if (auto limited = check_rate_limit(item.cmd, sub_args, resolved, steady_now_ms())) {
+                        results.push_back(std::move(*limited));
+                        ++failed;
+                        if (stop_on_error) break;
+                        continue;
+                    }
                 }
                 ControlReply sub_reply = failure("batch op failed");
                 try {
-                    sub_reply = dispatch_locked(op, Preprocessed{}, nullptr, &resolved, deferred_cancellations);
+                    sub_reply = dispatch_locked(op, Preprocessed{}, &item.cmd, &resolved, deferred_cancellations);
                 } catch (const std::exception& error) {
                     sub_reply = failure(error.what());
                 }

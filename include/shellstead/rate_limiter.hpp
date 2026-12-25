@@ -24,7 +24,7 @@ struct RateLimiterConfig {
 // Two-tier fixed-size rate limiter with isolated failure & heartbeat lanes,
 // fixed 64-slot per-peer buckets (deterministic oldest-idle eviction, zero dynamic growth),
 // and shared external send/register ceilings.
-// Leaf mutex: never nested with TokenRegistry or mux::mutex.
+// Lock order: leaf mutex with respect to TokenRegistry; may be acquired under mux::mutex (never reverse).
 class RateLimiter {
 public:
     static constexpr std::size_t max_peer_slots = 64UZ;
@@ -39,6 +39,7 @@ public:
     [[nodiscard]] bool allow_failure(std::int64_t now_ms);
     [[nodiscard]] bool allow_heartbeat(std::string_view peer_key, std::int64_t now_ms);
     [[nodiscard]] bool allow_peer_op(std::string_view peer_key, bool is_external, std::int64_t now_ms);
+    [[nodiscard]] bool allow_peer_ops(std::string_view peer_key, bool is_external, std::size_t count, std::int64_t now_ms);
     [[nodiscard]] bool allow_external_register(std::int64_t now_ms);
 
     [[nodiscard]] std::size_t active_peer_slots() const noexcept;
@@ -51,6 +52,7 @@ private:
         bool initialized = false;
 
         [[nodiscard]] bool consume(double burst, double refill_per_sec, std::int64_t now_ms) noexcept;
+        [[nodiscard]] bool consume_n(double burst, double refill_per_sec, std::size_t count, std::int64_t now_ms) noexcept;
     };
 
     struct PeerSlotEntry {
