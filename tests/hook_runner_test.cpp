@@ -78,10 +78,18 @@ int main() {
                   << "with open(sys.argv[1], 'w') as out:\n"
                   << "    out.write(os.environ.get('SHELLSTEAD_EVENT_KIND','') + '|' + "
                   << "os.environ.get('SHELLSTEAD_EVENT_SESSION','') + '|' + "
-                  << "str(data.get('seq',0)) + '|' + sys.argv[2])\n";
+                  << "str(data.get('seq',0)) + '|' + sys.argv[2] + '|' + "
+                  << "os.environ.get('SHELLSTEAD_SOCKET','') + '|' + "
+                  << "os.environ.get('SHELLSTEAD_TOKEN_FILE','') + '|' + "
+                  << "os.environ.get('SHELLSTEAD_PANE_TOKEN_FILE','none'))\n";
             }
+            // The configured values must win over what the test itself inherited,
+            // and the pane token file of the parent must not reach the hook.
+            const shellstead::test::ScopedEnvVar inherited_socket("SHELLSTEAD_SOCKET", "/tmp/inherited.sock");
+            const shellstead::test::ScopedEnvVar inherited_token("SHELLSTEAD_TOKEN_FILE", "/tmp/inherited.token");
+            const shellstead::test::ScopedEnvVar inherited_pane("SHELLSTEAD_PANE_TOKEN_FILE", "/tmp/inherited-pane.tok");
             HookRunner runner;
-            runner.configure_environment("/tmp/test.sock", fs_string(tmp_dir));
+            runner.configure_environment("/tmp/test.sock", fs_string(tmp_dir), "/tmp/test.token");
             // Argument contains shell metacharacters; direct spawn must pass it literally without executing touch.
             const std::string evil_arg = ";touch " + fs_string(marker_file);
 #ifdef _WIN32
@@ -107,9 +115,94 @@ int main() {
             std::ifstream in(out_file);
             std::string captured;
             std::getline(in, captured);
-            require(captured == "message|s1|2|" + evil_arg, "hook env, stdin and literal arg mismatch");
+            // A hook that calls shellsteadctl needs the endpoint and, for a TCP
+            // endpoint, the token file. Without the latter it is refused.
+            require(captured == "message|s1|2|" + evil_arg + "|/tmp/test.sock|/tmp/test.token|none",
+                    "hook env, stdin and literal arg mismatch: " + captured);
             runner.shutdown();
         }
+
+        // 2a. Inherited SHELLSTEAD_TOKEN_FILE must be stripped when daemon sets none.
+        {
+            const auto out_file = tmp_dir / "hook_env_empty_token.txt";
+            const auto script = tmp_dir / "emit_token.py";
+            {
+                std::ofstream f(script);
+                f << "import os, sys\n"
+                  << "with open(sys.argv[1], 'w') as out:\n"
+                  << "    out.write(os.environ.get('SHELLSTEAD_TOKEN_FILE', 'MISSING'))\n";
+            }
+            const shellstead::test::ScopedEnvVar inherited_token("SHELLSTEAD_TOKEN_FILE", "/tmp/leaked.token");
+            HookRunner runner;
+            runner.configure_environment("/tmp/test.sock", fs_string(tmp_dir));
+            HookRule rule;
+            rule.kind = "message";
+            rule.kind_mask = hook_event_kind_mask("message");
+#ifdef _WIN32
+            rule.argv = {"python", fs_string(script), fs_string(out_file)};
+#else
+            rule.argv = {"python3", fs_string(script), fs_string(out_file)};
+#endif
+            rule.timeout_ms = 5000;
+            rule.stdin_mode = HookStdinMode::none;
+            runner.set_rules({rule});
+            runner.enqueue({{"seq", 21}, {"kind", "message"}, {"session", "s1"}, {"payload", Json::object()}}, "run-1");
+            wait_until([&] { return runner.stats().executed == 1U; });
+            std::ifstream in(out_file);
+            std::string captured;
+            std::getline(in, captured);
+            require(captured == "MISSING", "inherited SHELLSTEAD_TOKEN_FILE leaked into hook: " + captured);
+            runner.shutdown();
+        }
+
+#ifndef _WIN32
+        // 2c. Bare executable placed in CWD must not be executed when CWD is not on PATH.
+        {
+            const auto cwd_exe = tmp_dir / "shadow-hook-bin";
+            {
+                std::ofstream f(cwd_exe);
+                f << "#!/bin/sh\nexit 0\n";
+            }
+            std::filesystem::permissions(cwd_exe,
+                std::filesystem::perms::owner_all);
+            const auto old_cwd = std::filesystem::current_path();
+            const shellstead::test::ScopeExit restore_cwd([&]() noexcept {
+                std::error_code ec;
+                std::filesystem::current_path(old_cwd, ec);
+            });
+            std::filesystem::current_path(tmp_dir);
+            HookRunner runner;
+            HookRule rule;
+            rule.kind = "message";
+            rule.kind_mask = hook_event_kind_mask("message");
+            rule.argv = {"shadow-hook-bin"};
+            rule.timeout_ms = 1000;
+            rule.stdin_mode = HookStdinMode::none;
+            runner.set_rules({rule});
+            runner.enqueue({{"seq", 22}, {"kind", "message"}, {"session", "s1"}, {"payload", Json::object()}}, "run-1");
+            wait_until([&] { return runner.stats().failed == 1U; });
+            runner.shutdown();
+        }
+#endif
+
+#ifdef _WIN32
+        // 2b. A program name that is not valid UTF-8 cannot be converted for
+        // CreateProcessW. The rule must fail alone. Before, the exception left
+        // the worker thread and ended the whole process.
+        {
+            HookRunner runner;
+            HookRule rule;
+            rule.kind = "message";
+            rule.kind_mask = hook_event_kind_mask("message");
+            rule.argv = {std::string("C:\\Users\\M\xFCller\\hook.exe")};
+            rule.timeout_ms = 1000;
+            rule.stdin_mode = HookStdinMode::none;
+            runner.set_rules({rule});
+            runner.enqueue({{"seq", 3}, {"kind", "message"}, {"session", "s1"}, {"payload", Json::object()}}, "run-1");
+            wait_until([&] { return runner.stats().failed == 1U; });
+            runner.shutdown();
+        }
+#endif
 
 #ifndef _WIN32
         // 3. Timeout & process-group kill (child spawns a background grandchild that would linger without pgid kill).

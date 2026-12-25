@@ -66,8 +66,10 @@ public:
     HookRunner(HookRunner&&) = delete;
     HookRunner& operator=(HookRunner&&) = delete;
 
-    // Configures environment metadata pinned into child hook processes.
-    void configure_environment(std::string socket_endpoint, std::string state_dir);
+    // Configures environment metadata pinned into child hook processes. The
+    // token file is the one of the daemon; without it a hook that calls
+    // shellsteadctl has no token when the endpoint is a TCP one.
+    void configure_environment(std::string socket_endpoint, std::string state_dir, std::string token_file = {});
 
     // Loads rules from a hooks.conf file (silently returns false if file does not exist).
     // Rejects symlinks or group/world-writable files on POSIX.
@@ -109,6 +111,7 @@ private:
     std::vector<DebouncedItem> debounced_;
     std::string socket_endpoint_;
     std::string state_dir_;
+    std::string token_file_;
     HookStats stats_{};
     bool stopping_ = false;
     std::jthread worker_;
