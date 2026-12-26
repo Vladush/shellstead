@@ -43,6 +43,12 @@ PtySession::PtySession(std::unique_ptr<IPtyProcess> process) : process_(std::mov
 
 PtySession::~PtySession() { stop(); }
 
+void PtySession::set_revision_observer(std::function<void()> observer) {
+    std::scoped_lock lifecycle(lifecycle_mutex_);
+    if (spawned_) throw std::runtime_error("cannot set revision observer after spawn");
+    on_revision_ = std::move(observer);
+}
+
 void PtySession::spawn(const SpawnOptions& options, IPtyProcess::Exit on_exit) {
     if (!options.cols || !options.rows || options.cols > 32767 || options.rows > 32767 ||
         static_cast<std::size_t>(options.cols) * static_cast<std::size_t>(options.rows) > 1'000'000UZ) {
@@ -67,9 +73,12 @@ void PtySession::spawn(const SpawnOptions& options, IPtyProcess::Exit on_exit) {
         last_output_ms_.store(steady_now_ms(), std::memory_order_relaxed);
         process_->spawn(options, [this](std::string_view data) {
             last_output_ms_.store(steady_now_ms(), std::memory_order_relaxed);
-            std::scoped_lock lock(vt_mutex_);
-            ghostty_terminal_vt_write(vt_.get(), as_u8_ptr(data.data()), data.size());
-            ++revision_;
+            {
+                std::scoped_lock lock(vt_mutex_);
+                ghostty_terminal_vt_write(vt_.get(), as_u8_ptr(data.data()), data.size());
+                ++revision_;
+            }
+            if (on_revision_) on_revision_();
         }, std::move(on_exit));
         child_pid_.store(process_->child_pid(), std::memory_order_release);
         writer_ = std::jthread([this] {
@@ -180,6 +189,10 @@ void PtySession::resize(std::uint16_t cols, std::uint16_t rows) {
     }
     std::scoped_lock lifecycle(lifecycle_mutex_);
     if (!running_) return;
+    {
+        std::scoped_lock lock(vt_mutex_);
+        if (cols == cols_ && rows == rows_) return;
+    }
     // Resize the OS backend first and drain must remain unlocked from vt_mutex_.
     process_->resize(cols, rows);
     {
@@ -189,16 +202,20 @@ void PtySession::resize(std::uint16_t cols, std::uint16_t rows) {
         rows_ = rows;
         resized_ = ++revision_;
     }
+    if (on_revision_) on_revision_();
 }
 
 void PtySession::set_theme(bool light) {
-    std::scoped_lock lock(vt_mutex_);
-    GhosttyColorRgb foreground = light ? GhosttyColorRgb{23, 32, 46} : GhosttyColorRgb{228, 233, 242};
-    GhosttyColorRgb background = light ? GhosttyColorRgb{244, 245, 247} : GhosttyColorRgb{16, 21, 30};
-    check(ghostty_terminal_set(vt_.get(), GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground), "theme foreground");
-    check(ghostty_terminal_set(vt_.get(), GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background), "theme background");
-    check(ghostty_terminal_set(vt_.get(), GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &foreground), "theme cursor");
-    resized_ = ++revision_;
+    {
+        std::scoped_lock lock(vt_mutex_);
+        GhosttyColorRgb foreground = light ? GhosttyColorRgb{23, 32, 46} : GhosttyColorRgb{228, 233, 242};
+        GhosttyColorRgb background = light ? GhosttyColorRgb{244, 245, 247} : GhosttyColorRgb{16, 21, 30};
+        check(ghostty_terminal_set(vt_.get(), GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground), "theme foreground");
+        check(ghostty_terminal_set(vt_.get(), GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background), "theme background");
+        check(ghostty_terminal_set(vt_.get(), GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &foreground), "theme cursor");
+        resized_ = ++revision_;
+    }
+    if (on_revision_) on_revision_();
 }
 
 void PtySession::stop() noexcept {

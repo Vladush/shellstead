@@ -91,6 +91,7 @@ public:
     PtySession(PtySession&&) = delete;
     PtySession& operator=(PtySession&&) = delete;
     void spawn(const SpawnOptions&, IPtyProcess::Exit on_exit = {});
+    void set_revision_observer(std::function<void()> observer);
     [[nodiscard]] bool write_input(std::string_view);
     [[nodiscard]] bool key_input(const Json&);
     [[nodiscard]] bool paste_input(std::string_view);
@@ -128,6 +129,7 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<std::int64_t> last_output_ms_{0};
     bool bracketed_paste_ = true;
+    std::function<void()> on_revision_;
     std::jthread writer_;
 };
 }
