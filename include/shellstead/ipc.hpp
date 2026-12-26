@@ -17,16 +17,18 @@ struct ControlReply {
     Json response;
     std::shared_future<Json> completion;
     std::function<void()> cancel;
+    bool is_viewer = false;
     ControlReply(Json value) : response(std::move(value)) {}
-    ControlReply(std::shared_future<Json> future, std::function<void()> cleanup)
-        : completion(std::move(future)), cancel(std::move(cleanup)) {}
+    ControlReply(std::shared_future<Json> future, std::function<void()> cleanup, bool viewer = false)
+        : completion(std::move(future)), cancel(std::move(cleanup)), is_viewer(viewer) {}
 };
 struct ServerOptions {
     std::string socket_path;
     std::optional<std::uint16_t> tcp_port; // nullopt: disabled; 0: OS-assigned port
     std::string token_path;
     bool unix_enabled = true; // Explicit TCP-only testing/embedding mode; never an automatic fallback.
-    std::size_t max_deferred_requests = 64; // Shared by every deferred reply type.
+    std::size_t max_deferred_requests = 64; // Shared by agent/non-viewer deferred replies.
+    std::size_t max_viewer_deferred = 32; // Dedicated budget for GUI viewer long-poll snapshots.
     std::size_t max_keepalive_connections = 64; // Idle persistent connections parked outside worker pool.
     int keepalive_idle_ms = 60000; // Idle eviction timeout for parked keep-alive sockets.
 };
@@ -67,7 +69,7 @@ public:
     KeepAliveClient(KeepAliveClient&&) = delete;
     KeepAliveClient& operator=(KeepAliveClient&&) = delete;
 
-    [[nodiscard]] std::string rpc(const Json& request, int timeout_seconds = 5, std::stop_token cancel = {});
+    [[nodiscard]] std::string rpc(const Json& request, int timeout_seconds = 5, std::stop_token cancel = {}, bool read_only = false);
     void close() noexcept;
 
 private:
