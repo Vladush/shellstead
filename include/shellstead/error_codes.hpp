@@ -27,6 +27,7 @@ inline constexpr std::string_view inbox_full = "inbox_full";
 inline constexpr std::string_view peer_limit_reached = "peer_limit_reached";
 inline constexpr std::string_view unread_messages = "unread_messages";
 inline constexpr std::string_view rate_limited = "rate_limited";
+inline constexpr std::string_view busy = "busy";
 inline constexpr std::string_view external_unregistered = "external_unregistered";
 inline constexpr std::string_view external_to_external = "external_to_external";
 inline constexpr std::string_view name_locked = "name_locked";
