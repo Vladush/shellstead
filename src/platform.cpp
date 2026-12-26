@@ -457,6 +457,9 @@ std::string read_ready_endpoint(std::string_view ready_file, bool require_loopba
     if (!fd || ::fstat(fd.get(), &st) < 0 || !S_ISREG(st.st_mode)) {
         throw std::runtime_error("invalid or unreadable readiness metadata file");
     }
+    if (st.st_uid != ::geteuid() || (st.st_mode & 0077) != 0) {
+        throw std::runtime_error("readiness metadata file has unsafe ownership or permissions");
+    }
     std::array<char, 8192> chunk{};
     while (content.size() <= request_limit) {
         const auto n = ::read(fd.get(), chunk.data(), chunk.size());
@@ -473,6 +476,10 @@ std::string read_ready_endpoint(std::string_view ready_file, bool require_loopba
     const auto ready = parse_json_bounded(content);
     if (!ready.is_object() || !ready.contains("socket") || !ready.at("socket").is_string()) {
         throw std::runtime_error("readiness metadata missing socket string");
+    }
+    if (const auto ready_it = ready.find("ready"); ready_it != ready.end() &&
+        (!ready_it->is_boolean() || !ready_it->get<bool>())) {
+        throw std::runtime_error("readiness metadata reports daemon not ready");
     }
     auto endpoint = ready.at("socket").get<std::string>();
     if (require_loopback_tcp && !is_loopback_tcp_endpoint(endpoint)) {
