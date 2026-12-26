@@ -76,6 +76,7 @@ class TerminalRenderer final : public QQuickRhiItemRenderer {
     QList<quint32> lastRenderPassFormat_;
     std::uint32_t defaultFg_ = 0xE4E9F2U;
     std::uint32_t defaultBg_ = 0x10151EU;
+    QColor clearColor_{0x10, 0x15, 0x1E};
     std::uint64_t frameCounter_ = 0;
     static constexpr int atlasSize = GlyphAtlas::defaultAtlasSize;
 
@@ -274,10 +275,12 @@ protected:
         cursorOn_ = terminal->cursorOn();
         viewOnly_ = terminal->viewOnly();
 
+        const QColor themeClear = terminal->clearColor();
         const auto fgIt = frame.constFind(QStringLiteral("defaultFg"));
-        const std::uint32_t newDefaultFg = (fgIt != frame.constEnd()) ? fgIt->toUInt() : defaultFg_;
+        const std::uint32_t newDefaultFg = (fgIt != frame.constEnd()) ? fgIt->toUInt() : (frame.isEmpty() ? (themeClear.lightness() > 128 ? 0x17202EU : 0xE4E9F2U) : defaultFg_);
         const auto bgIt = frame.constFind(QStringLiteral("defaultBg"));
-        const std::uint32_t newDefaultBg = (bgIt != frame.constEnd()) ? bgIt->toUInt() : defaultBg_;
+        const std::uint32_t newDefaultBg = (bgIt != frame.constEnd()) ? bgIt->toUInt() : (frame.isEmpty() ? (themeClear.rgb() & 0xFFFFFFU) : defaultBg_);
+        clearColor_ = (bgIt != frame.constEnd()) ? QColor::fromRgb(newDefaultBg) : themeClear;
         if (newDefaultFg != defaultFg_ || newDefaultBg != defaultBg_) {
             defaultFg_ = newDefaultFg;
             defaultBg_ = newDefaultBg;
@@ -514,7 +517,7 @@ protected:
                                          static_cast<quint32>(cursor.size() * sizeof(Vertex)), cursor.data());
         }
 
-        cb->beginPass(renderTarget(), QColor("#10151e"), {1.f, 0}, updates.release());
+        cb->beginPass(renderTarget(), clearColor_, {1.f, 0}, updates.release());
         cb->setGraphicsPipeline(pipeline_.get());
         cb->setShaderResources(bindings_.get());
         cb->setViewport({0, 0, static_cast<float>(pixels.width()), static_cast<float>(pixels.height())});
