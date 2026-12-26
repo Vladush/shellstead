@@ -2264,6 +2264,16 @@ ApplicationWindow {
                 sourceComponent: Item {
                     id: dashboardRoot
                     readonly property var workspaceGroups: app.dashboardGroupsFor(controller.dashboard)
+                    function workspaceGroupById(wsId) {
+                        const groups = dashboardRoot.workspaceGroups || []
+                        for (let i = 0; i < groups.length; ++i) {
+                            if (groups[i] && groups[i].workspaceID === wsId) return groups[i]
+                        }
+                        return ({ workspaceID: wsId || "", workspaceName: wsId || "", workspaceTint: "", workspaceFlagged: false, shells: 0, panels: 0, items: [] })
+                    }
+                    ListModel { id: dashboardWorkspaceModel }
+                    onWorkspaceGroupsChanged: app.syncIdListModel(dashboardWorkspaceModel, (workspaceGroups || []).map(g => g.workspaceID), "workspaceID")
+                    Component.onCompleted: app.syncIdListModel(dashboardWorkspaceModel, (workspaceGroups || []).map(g => g.workspaceID), "workspaceID")
                     ScrollView {
                         id: dashboardScroll
                         objectName: "dashboardScroll"
@@ -2275,11 +2285,21 @@ ApplicationWindow {
                             width: dashboardScroll.availableWidth
                             spacing: 16
                             Repeater {
-                                model: dashboardRoot.workspaceGroups
+                                model: dashboardWorkspaceModel
                                 delegate: ColumnLayout {
                                     id: wsSection
-                                    required property var modelData
-                                    readonly property var wsGroup: modelData
+                                    required property string workspaceID
+                                    readonly property var wsGroup: dashboardRoot.workspaceGroupById(workspaceID)
+                                    function itemById(targetId) {
+                                        const list = wsSection.wsGroup.items || []
+                                        for (let i = 0; i < list.length; ++i) {
+                                            if (list[i] && list[i].id === targetId) return list[i]
+                                        }
+                                        return ({ id: targetId || "", name: "", workspaceID: wsSection.workspaceID, workspaceName: wsSection.wsGroup.workspaceName, workspaceTint: "", status: "idle", active: false, flagged: false, surfaces: [], overlays: [], companions: [] })
+                                    }
+                                    ListModel { id: wsItemsModel }
+                                    onWsGroupChanged: app.syncIdListModel(wsItemsModel, (wsGroup.items || []).map(x => x.id), "itemId")
+                                    Component.onCompleted: app.syncIdListModel(wsItemsModel, (wsGroup.items || []).map(x => x.id), "itemId")
                                     readonly property int cardCols: wsGroup.items.length <= 1 ? 1 : (wsGroup.items.length <= 4 ? 2 : (wsGroup.items.length <= 9 ? 3 : 4))
                                     readonly property int rowCount: Math.max(1, Math.ceil(wsGroup.items.length / Math.max(1, cardCols)))
                                     readonly property int singleWsHeight: Math.max(190, Math.floor((Math.max(240, dashboardScroll.height - 46) - (rowCount - 1) * 10) / rowCount))
@@ -2324,10 +2344,11 @@ ApplicationWindow {
                                         rowSpacing: 10
                                         columnSpacing: 10
                                         Repeater {
-                                            model: wsSection.wsGroup.items
+                                            model: wsItemsModel
                                             delegate: Rectangle {
                                                 id: dashTile
-                                                required property var modelData
+                                                required property string itemId
+                                                readonly property var modelData: wsSection.itemById(itemId)
                                                 readonly property bool isPanel: !!modelData.parentID
                                                 objectName: "dashboardTile-" + modelData.id
                                                 Layout.fillWidth: true
