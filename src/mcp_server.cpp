@@ -32,7 +32,9 @@ std::optional<std::string> mcp_gate_rejection(const Json& wire, bool allow_peer_
     if (!wire.is_object() || !wire.contains("cmd") || !wire.at("cmd").is_string()) {
         return std::nullopt;
     }
-    const auto& cmd = wire.at("cmd").get_ref<const std::string&>();
+    const auto& raw_cmd = wire.at("cmd").get_ref<const std::string&>();
+    const std::string resolved = canonical_command_name(raw_cmd);
+    const std::string_view cmd = resolved.empty() ? std::string_view(raw_cmd) : std::string_view(resolved);
     if (internal(cmd)) {
         return std::string("internal GUI presentation commands are not allowed via raw_rpc");
     }
@@ -44,7 +46,11 @@ std::optional<std::string> mcp_gate_rejection(const Json& wire, bool allow_peer_
         if (const auto ops_it = args.find("ops"); ops_it != args.end() && ops_it->is_array()) {
             for (const auto& op : *ops_it) {
                 if (!op.is_object() || !op.contains("cmd") || !op.at("cmd").is_string()) continue;
-                if (op.at("cmd").get_ref<const std::string&>() == "batch") {
+                const auto& nested_raw = op.at("cmd").get_ref<const std::string&>();
+                const std::string nested_resolved = canonical_command_name(nested_raw);
+                const std::string_view nested_cmd =
+                    nested_resolved.empty() ? std::string_view(nested_raw) : std::string_view(nested_resolved);
+                if (nested_cmd == "batch") {
                     return std::string("nested batch is not allowed");
                 }
                 if (auto nested = mcp_gate_rejection(op, allow_peer_join)) {
@@ -54,6 +60,18 @@ std::optional<std::string> mcp_gate_rejection(const Json& wire, bool allow_peer_
         }
     }
     return std::nullopt;
+}
+
+void sleep_cancellable(std::chrono::milliseconds delay,
+                       std::chrono::steady_clock::time_point deadline,
+                       std::stop_token cancel) {
+    const auto now = std::chrono::steady_clock::now();
+    if (cancel.stop_requested() || now >= deadline) return;
+    const auto wake_at = std::min(now + delay, deadline);
+    std::mutex mu;
+    std::condition_variable_any cv;
+    std::unique_lock lock(mu);
+    cv.wait_until(lock, cancel, wake_at, [&cancel] { return cancel.stop_requested(); });
 }
 
 std::string family(std::string_view cmd, const Json& spec) {
@@ -511,10 +529,9 @@ int run_mcp_server(const McpOptions& options) {
                 }
             }
             const auto& args = detail::object_or_empty(wire, "args");
-            const auto& cmd = wire.at("cmd").get_ref<const std::string&>();
-            const bool blocking = args.value("block", false) || cmd == "session.wait" ||
-                cmd == "shellstead.wait" || cmd == "msg.wait" || cmd == "batch" ||
-                (cmd == "msg.read" && args.value("wait", false));
+            const std::string& cmd = *valid;
+            const int computed_timeout = command_timeout_seconds(cmd, args);
+            const bool blocking = computed_timeout == 0 || cmd == "batch";
             auto invoke_transport = [&](const Json& req) -> Json {
                 if (blocking) {
                     if (!blocking_lane_slots.try_acquire_for(std::chrono::seconds(5))) {
@@ -523,9 +540,10 @@ int run_mcp_server(const McpOptions& options) {
                     const ScopeExit release_slot([&blocking_lane_slots]() noexcept {
                         blocking_lane_slots.release();
                     });
-                    return parse_json_bounded(rpc(endpoint, req, cmd == "batch" ? 60 : 0, cancel));
+                    return parse_json_bounded(rpc(endpoint, req, computed_timeout, cancel));
                 }
-                return parse_json_bounded(fast_client.rpc(req, 10, cancel));
+                const bool read_only = is_strictly_read_only_request(cmd, args);
+                return parse_json_bounded(fast_client.rpc(req, std::max(10, computed_timeout), cancel, read_only));
             };
             auto reply = invoke_transport(wire);
             // IMP-1: generation-gated single retry when the pane token file rotated on respawn.
@@ -756,8 +774,8 @@ int run_mcp_server(const McpOptions& options) {
         const bool submit = args.value("submit", true);
         const bool wants_status = args.contains("status");
         const std::string requested_status = args.value("status", std::string{});
-        std::set<std::string> capabilities;
-        if (guard_active || bracketed_paste) capabilities = daemon_capabilities();
+        const std::set<std::string> capabilities = daemon_capabilities();
+        const bool long_poll = capabilities.contains("long-poll");
         const bool wire_guards = capabilities.contains("session-type-guards");
         if (guard_active && !wire_guards) {
             std::string status = before.at("result").value("status", std::string{});
@@ -843,25 +861,61 @@ int run_mcp_server(const McpOptions& options) {
             restore_prior_status();
             return written;
         }
+        // From here on the text is typed. A request that the rate limit of a pane
+        // token refuses must not fail the call: a caller that got this error would
+        // type the text a second time. A refused request was not carried out, so
+        // it is sent again, until the time limit of the call.
+        using Clock = std::chrono::steady_clock;
+        // Each poll counts for the rate limit (a burst of 60, then 30 a second).
+        // At this pace the settle loop stays below the refill rate.
+        constexpr auto settle_poll_interval = std::chrono::milliseconds(50);
+        const auto deadline = Clock::now() + std::chrono::milliseconds(args.value("timeoutMs", 30000));
+        const auto rate_limited = [](const Json& reply) {
+            const auto code_it = reply.find("code");
+            return code_it != reply.end() && code_it->is_string() &&
+                   code_it->get_ref<const std::string&>() == error_code::rate_limited;
+        };
+        const auto send_after_typing = [&](const Json& request) -> Json {
+            for (;;) {
+                auto reply = send(request, cancel);
+                if (!rate_limited(reply) || cancel.stop_requested() || Clock::now() >= deadline) return reply;
+                sleep_cancellable(settle_poll_interval * 4, deadline, cancel);
+            }
+        };
+        // Still refused at the time limit: the answer must not be the rate limit,
+        // because that one tells the caller to send the whole call again.
+        const auto failed_after_typing = [&](Json reply) -> Json {
+            if (!rate_limited(reply)) return reply;
+            return failure(cancel.stop_requested() ? "request cancelled"
+                                                   : "text was typed, but the pane rate limit held until the timeout");
+        };
         if (bracketed_paste && submit) {
-            auto submitted = send({{"cmd", "session.type"}, {"target", pinned},
-                {"args", {{"paneID", read_args.at("paneID")}, {"text", "\r"}}}}, cancel);
+            auto submitted = send_after_typing({{"cmd", "session.type"}, {"target", pinned},
+                {"args", {{"paneID", read_args.at("paneID")}, {"text", "\r"}}}});
             if (!submitted.value("ok", false)) {
                 restore_prior_status();
-                return submitted;
+                return failed_after_typing(std::move(submitted));
             }
         }
         if (wants_status) {
-            auto waited = send({{"cmd", "session.wait"}, {"target", pinned},
-                {"args", {{"paneID", read_args.at("paneID")}, {"status", requested_status}, {"timeoutMs", args.value("timeoutMs", 30000)}}}}, cancel);
+            // The wait gets the time that is left of the call. A wait that is sent
+            // again after a refusal must not start the whole time limit anew.
+            Json waited;
+            for (;;) {
+                const auto left_ms = std::max<std::int64_t>(
+                    1, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count());
+                waited = send({{"cmd", "session.wait"}, {"target", pinned},
+                    {"args", {{"paneID", read_args.at("paneID")}, {"status", requested_status}, {"timeoutMs", left_ms}}}}, cancel);
+                if (!rate_limited(waited) || cancel.stop_requested() || Clock::now() >= deadline) break;
+                sleep_cancellable(settle_poll_interval * 4, deadline, cancel);
+            }
             if (!waited.value("ok", false)) {
                 restore_prior_status();
-                return waited;
+                return failed_after_typing(std::move(waited));
             }
-            return send({{"cmd", "session.text"}, {"target", pinned}, {"args", std::move(read_args)}}, cancel);
+            return failed_after_typing(
+                send_after_typing({{"cmd", "session.text"}, {"target", pinned}, {"args", std::move(read_args)}}));
         }
-        using Clock = std::chrono::steady_clock;
-        const auto deadline = Clock::now() + std::chrono::milliseconds(args.value("timeoutMs", 30000));
         auto changed = Clock::now();
         auto previous = before.at("result").at("text");
         auto last_revision = before.at("result").value("revision", std::uint64_t{0});
@@ -869,8 +923,17 @@ int run_mcp_server(const McpOptions& options) {
         while (Clock::now() < deadline && !cancel.stop_requested()) {
             Json poll_args = read_args;
             if (last_revision > 0) poll_args["afterRevision"] = last_revision;
-            auto current = send({{"cmd", "session.text"}, {"target", pinned}, {"args", std::move(poll_args)}}, cancel);
-            if (!current.value("ok", false)) return current;
+            const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            if (long_poll && last_revision > 0 && remaining_ms > 0) {
+                poll_args["waitMs"] = std::clamp<std::int64_t>(args.value("settleMs", 300), 50, std::min<std::int64_t>(remaining_ms, 5000));
+            }
+            auto current = send_after_typing({{"cmd", "session.text"}, {"target", pinned}, {"args", std::move(poll_args)}});
+            if (!current.value("ok", false)) {
+                // Still refused at the time limit: report the timeout below, not
+                // the rate limit.
+                if (rate_limited(current)) break;
+                return current;
+            }
             auto& cur_res = current.at("result");
             if (!cur_res.value("unchanged", false)) {
                 last_revision = cur_res.value("revision", last_revision);
@@ -889,7 +952,9 @@ int run_mcp_server(const McpOptions& options) {
                 cur_res["settled"] = true;
                 return current;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            if (!long_poll || last_revision == 0) {
+                sleep_cancellable(settle_poll_interval, deadline, cancel);
+            }
         }
         return failure(cancel.stop_requested() ? "request cancelled" : "output did not settle before timeout");
     };
