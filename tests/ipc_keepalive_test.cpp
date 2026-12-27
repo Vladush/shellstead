@@ -440,9 +440,11 @@ void test_ready_endpoint_validation() {
 int main(int argc, char** argv) {
     bool tcp_only = false;
     const std::span<char*> args(argv, static_cast<std::size_t>(argc));
-    for (std::size_t i = 1; i < args.size(); ++i) {
-        if (std::string_view(args[i]) == "--tcp-only") {
-            tcp_only = true;
+    if (args.size() > 1) {
+        for (const char* arg : args.subspan(1)) {
+            if (std::string_view(arg) == "--tcp-only") {
+                tcp_only = true;
+            }
         }
     }
     try {
