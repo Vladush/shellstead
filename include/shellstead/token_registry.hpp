@@ -1,11 +1,13 @@
 #pragma once
 #include "shellstead/error_codes.hpp"
-#include "shellstead/protocol.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#ifdef __linux__
 #include <mutex>
+#endif
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -205,6 +207,7 @@ public:
         return check_descendant(peer_pid, ancestor_pid) == AncestryStatus::ok;
     }
 
+#ifdef __linux__
 private:
     struct Entry {
         int pid = -1;
@@ -217,6 +220,7 @@ private:
     std::mutex mutex_;
     std::array<Entry, capacity> entries_{};
     std::size_t next_slot_ = 0;
+#endif
 };
 
 } // namespace shellstead

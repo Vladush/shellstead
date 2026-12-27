@@ -27,7 +27,9 @@
 #include <utility>
 #ifndef _WIN32
 #include <arpa/inet.h>
+#include <cerrno>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -1344,23 +1346,32 @@ void test_long_poll_and_connection_reuse() {
         std::atomic<int> accepted{0};
         std::atomic<int> snapshots{0};
         std::atomic<bool> done{false};
-        std::mutex fd_mutex;
-        std::vector<int> client_fds;
         std::jthread server_thread([&](std::stop_token stop) {
             std::vector<std::jthread> workers;
             while (!stop.stop_requested() && !done.load()) {
+                pollfd lpfd{listener.get(), POLLIN, 0};
+                const int lrc = ::poll(&lpfd, 1, 25);
+                if (lrc <= 0) continue;
                 UniqueFd c(::accept(listener.get(), nullptr, nullptr));
-                if (!c) break;
+                if (!c) continue;
                 accepted.fetch_add(1, std::memory_order_relaxed);
-                {
-                    std::scoped_lock lock(fd_mutex);
-                    client_fds.push_back(c.get());
-                }
                 workers.emplace_back([&, fd = std::move(c)](std::stop_token wstop) mutable {
                     std::string buf;
                     std::array<char, 4096> tmp{};
                     std::uint64_t rev = 1;
+#ifdef MSG_NOSIGNAL
+                    constexpr int send_flags = MSG_NOSIGNAL;
+#else
+                    constexpr int send_flags = 0;
+#endif
                     while (!wstop.stop_requested() && !done.load()) {
+                        pollfd cpfd{fd.get(), POLLIN, 0};
+                        const int crc = ::poll(&cpfd, 1, 25);
+                        if (crc == 0) continue;
+                        if (crc < 0) {
+                            if (errno == EINTR) continue;
+                            break;
+                        }
                         const auto n = ::recv(fd.get(), tmp.data(), tmp.size(), 0);
                         if (n <= 0) break;
                         buf.append(tmp.data(), static_cast<std::size_t>(n));
@@ -1384,7 +1395,7 @@ void test_long_poll_and_connection_reuse() {
                                 reply = failure("unexpected command: " + cmd);
                             }
                             const std::string wire = reply.dump() + '\n';
-                            (void)::send(fd.get(), wire.data(), wire.size(), MSG_NOSIGNAL);
+                            (void)::send(fd.get(), wire.data(), wire.size(), send_flags);
                         }
                     }
                 });
@@ -1392,13 +1403,6 @@ void test_long_poll_and_connection_reuse() {
         });
         const shellstead::test::ScopeExit stop_raw([&] {
             done.store(true);
-            ::shutdown(listener.get(), SHUT_RDWR);
-            {
-                std::scoped_lock lock(fd_mutex);
-                for (const int cfd : client_fds) {
-                    ::shutdown(cfd, SHUT_RDWR);
-                }
-            }
             server_thread.request_stop();
             server_thread.join();
         });

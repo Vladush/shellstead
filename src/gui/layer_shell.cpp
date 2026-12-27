@@ -9,6 +9,7 @@
 
 namespace shellstead {
 
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
 namespace {
 
 bool isWaylandPlatform() {
@@ -22,6 +23,7 @@ bool isGnomeDesktop() {
 }
 
 } // namespace
+#endif
 
 bool layer_shell_available() {
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
@@ -35,7 +37,8 @@ bool layer_shell_available() {
 #endif
 }
 
-bool configure_quick_layer_shell(QQuickWindow* window, const QuickLayerOptions& opts) {
+bool configure_quick_layer_shell(QQuickWindow* window,
+                                 [[maybe_unused]] const QuickLayerOptions& opts) {
     if (!window || !layer_shell_available())
         return false;
 
