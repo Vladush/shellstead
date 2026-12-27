@@ -15,8 +15,10 @@
 #include <QWindow>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <iostream>
 #include <limits>
 #include <numeric>
 #include <ranges>
@@ -333,6 +335,7 @@ Bridge::Bridge(std::string endpoint, std::string token, std::string window,
         emit stateChanged();
     });
     worker_ = std::jthread([this](std::stop_token stop) { loop(stop); });
+    commandWorker_ = std::jthread([this](std::stop_token stop) { commandLoop(stop); });
 }
 Bridge::~Bridge() {
     if (metadataCoalesceTimer_) {
@@ -343,7 +346,10 @@ Bridge::~Bridge() {
         trayRetryTimer_->stop();
         trayRetryTimer_.reset();
     }
+    commandWorker_.request_stop();
     worker_.request_stop();
+    commandCv_.notify_all();
+    if (commandWorker_.joinable()) commandWorker_.join();
     if (worker_.joinable()) worker_.join();
     if (tray_) {
         tray_->hide();
@@ -366,12 +372,14 @@ void Bridge::command(const QString& name, const QVariantMap& args, const QString
         if (!connected_.load() && !isShutdown && isTransientTerminalCommand(cmdName)) return;
         if (isShutdown) {
             commands_.push_front(std::move(payload));
+            commandCv_.notify_one();
             return;
         }
         if (cmdName == "shellstead.resize" && !commands_.empty() &&
             commands_.back().value("cmd", std::string{}) == "shellstead.resize" &&
             commands_.back().value("target", std::string{}) == payload.value("target", std::string{})) {
             commands_.back() = std::move(payload);
+            commandCv_.notify_one();
             return;
         }
         if (cmdName == "shellstead.scroll" && !commands_.empty() &&
@@ -385,16 +393,19 @@ void Bridge::command(const QString& name, const QVariantMap& args, const QString
                 std::numeric_limits<int>::max());
             if (total == 0) commands_.pop_back();
             else commands_.back()["args"]["rows"] = static_cast<int>(total);
+            commandCv_.notify_one();
             return;
         }
         if (cmdName == "shellstead.wheel" && !commands_.empty() && mergeableWheel(commands_.back(), payload)) {
             const auto total = commands_.back().at("args").value("rows", std::int64_t{0}) +
                 payload.at("args").value("rows", std::int64_t{0});
             commands_.back()["args"]["rows"] = static_cast<int>(total);
+            commandCv_.notify_one();
             return;
         }
         if (commands_.size() < 256) {
             commands_.push_back(std::move(payload));
+            commandCv_.notify_one();
             return;
         }
     }
@@ -626,8 +637,11 @@ void Bridge::trimCache() {
 }
 void Bridge::beginEpoch(std::uint64_t epoch) {
     if (epoch != epoch_) return;
+    resetForNewRun();
+}
+void Bridge::resetForNewRun() {
     if (metadataCoalesceTimer_) metadataCoalesceTimer_->stop();
-    stateRevision_ = 0; activation_ = 0; runId_.clear(); lastTotalUnread_ = 0;
+    stateRevision_ = 0; activation_ = 0; activationInitialized_ = false; runId_.clear(); lastTotalUnread_ = 0;
     externalPeers_.clear(); ownedPanes_.clear(); cache_.clear(); cacheBytes_ = 0;
     std::vector<QString> reset;
     {
@@ -642,30 +656,143 @@ void Bridge::beginEpoch(std::uint64_t epoch) {
     }
     for (const auto& id : reset) emit frameReset(id);
 }
+void Bridge::commandLoop(std::stop_token stop) {
+    std::unique_ptr<shellstead::KeepAliveClient> cmdClient;
+    std::string activeEndpoint;
+    while (!stop.stop_requested()) {
+        std::deque<Json> batch;
+        std::string endpoint, token, window, client;
+        {
+            std::unique_lock lock(mutex_);
+            commandCv_.wait(lock, stop, [this] {
+                return !commands_.empty() && !clientId_.empty();
+            });
+            if (stop.stop_requested()) break;
+            if (commands_.empty() || clientId_.empty()) continue;
+            batch.swap(commands_);
+            endpoint = endpoint_;
+            token = token_;
+            window = window_;
+            client = clientId_;
+        }
+        if (!cmdClient || activeEndpoint != endpoint) {
+            cmdClient = std::make_unique<shellstead::KeepAliveClient>(endpoint);
+            activeEndpoint = endpoint;
+        }
+        const auto epoch = epoch_.load();
+        for (std::size_t idx = 0; idx < batch.size(); ++idx) {
+            if (stop.stop_requested()) {
+                std::scoped_lock lock(mutex_);
+                for (std::size_t k = batch.size(); k > idx; --k) {
+                    commands_.push_front(std::move(batch.at(k - 1)));
+                }
+                break;
+            }
+            auto request = batch.at(idx);
+            if (!request.contains("args")) request["args"] = Json::object();
+            auto name = request.at("cmd").get<std::string>();
+            if (name == "shellstead.answer") request["args"]["client"] = client;
+            if (!window.empty() && !request["args"].contains("window") &&
+                windowScopedCommands().contains(name)) {
+                request["args"]["window"] = window;
+            }
+            if (!token.empty()) request["token"] = token;
+            const auto timeout_s = std::max(5, shellstead::command_timeout_seconds(name, request.at("args")));
+            const bool read_only = shellstead::is_strictly_read_only_request(name, request.at("args"));
+            try {
+                auto response = shellstead::parse_json_bounded(cmdClient->rpc(request, timeout_s, stop, read_only));
+                if (!response.value("ok", false)) throw RpcAppError(response.value("error", "request failed"));
+                const bool isShutdown = name == "shellstead.shutdown";
+                if (isShutdown) {
+                    {
+                        std::scoped_lock lock(mutex_);
+                        clientId_.clear();
+                    }
+                    worker_.request_stop();
+                    commandCv_.notify_all();
+                }
+                QMetaObject::invokeMethod(this, [this, epoch, name = std::move(name), response = std::move(response), isShutdown] {
+                    if (epoch != epoch_) return;
+                    if (!error_.isEmpty()) { error_.clear(); emit connectionChanged(); }
+                    emit commandFinished(QString::fromStdString(name), variant(response));
+                    if (shuttingDown_ && isShutdown) emit windowClosedRequested();
+                }, Qt::QueuedConnection);
+                if (isShutdown) return;
+            } catch (const RpcAppError& error) {
+                std::string message = error.what();
+                QMetaObject::invokeMethod(this, [this, epoch, message = std::move(message)] {
+                    if (epoch == epoch_) failure(QString::fromUtf8(message));
+                }, Qt::QueuedConnection);
+            } catch (const std::exception&) {
+                cmdClient->close();
+                {
+                    std::scoped_lock lock(mutex_);
+                    for (std::size_t k = batch.size(); k > idx + 1; --k) {
+                        commands_.push_front(std::move(batch.at(k - 1)));
+                    }
+                }
+                if (!stop.stop_requested()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                }
+                break;
+            }
+        }
+    }
+}
 void Bridge::loop(std::stop_token stop) {
     std::string client;
+    std::string endpoint;
+    std::string token;
+    std::string window;
+    {
+        std::scoped_lock lock(mutex_);
+        endpoint = endpoint_;
+        token = token_;
+        window = window_;
+    }
+    std::unique_ptr<shellstead::KeepAliveClient> snapClient;
+    std::string activeEndpoint;
     std::uint64_t metadataRevision = 0;
     std::size_t nextSurface = 0;
     bool metadataCursor = false;
     bool frameRuns = false;
+    bool longPoll = false;
+    std::chrono::steady_clock::time_point disconnectedSince{};
+    auto logDiag = [](std::string_view event, std::string_view detail) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        std::cerr << "[shellstead-bridge " << ms << "] " << event << ": " << detail << '\n';
+    };
     auto refreshEndpointAndToken = [&] {
         if (!readyFile_.empty()) {
             try {
-                endpoint_ = shellstead::read_ready_endpoint(readyFile_, true);
+                endpoint = shellstead::read_ready_endpoint(readyFile_, true);
             } catch (...) {}
         }
         if (!tokenFile_.empty()) {
-            try { token_ = shellstead::read_token(tokenFile_); } catch (...) {}
+            try { token = shellstead::read_token(tokenFile_); } catch (...) {}
         }
+        std::scoped_lock lock(mutex_);
+        endpoint_ = endpoint;
+        token_ = token;
     };
-    auto send = [&](Json request) {
-        if (!request.contains("args")) request["args"] = Json::object();
-        if (!window_.empty() && !request["args"].contains("window") &&
-            windowScopedCommands().contains(request.at("cmd").get_ref<const std::string&>())) {
-            request["args"]["window"] = window_;
+    auto ensureClient = [&]() -> shellstead::KeepAliveClient& {
+        if (!snapClient || activeEndpoint != endpoint) {
+            snapClient = std::make_unique<shellstead::KeepAliveClient>(endpoint);
+            activeEndpoint = endpoint;
         }
-        if (!token_.empty()) request["token"] = token_;
-        auto result = shellstead::parse_json_bounded(shellstead::rpc(endpoint_, request, 5, stop));
+        return *snapClient;
+    };
+    auto send = [&](Json request, bool read_only = false) {
+        if (!request.contains("args")) request["args"] = Json::object();
+        const auto& cmd_name = request.at("cmd").get_ref<const std::string&>();
+        if (!window.empty() && !request["args"].contains("window") &&
+            windowScopedCommands().contains(cmd_name)) {
+            request["args"]["window"] = window;
+        }
+        if (!token.empty()) request["token"] = token;
+        const auto timeout_s = std::max(5, shellstead::command_timeout_seconds(cmd_name, request.at("args")));
+        auto result = shellstead::parse_json_bounded(ensureClient().rpc(request, timeout_s, stop, read_only));
         if (!result.value("ok", false)) throw RpcAppError(result.value("error", "request failed"));
         return result;
     };
@@ -674,42 +801,38 @@ void Bridge::loop(std::stop_token stop) {
         try {
             if (client.empty()) {
                 semanticWheel_.store(false);
-                const auto capabilities = send({{"cmd", "version"}}).at("result").value("capabilities", Json::array());
+                const auto capabilities = send({{"cmd", "version"}}, true).at("result").value("capabilities", Json::array());
                 metadataCursor = std::ranges::contains(capabilities, "snapshot-metadata-cursor");
                 frameRuns = std::ranges::contains(capabilities, "snapshot-frame-runs");
+                longPoll = std::ranges::contains(capabilities, "long-poll");
                 semanticWheel_.store(std::ranges::contains(capabilities, "semantic-wheel"));
-                auto attached = send({{"cmd", "shellstead.attach"},
-                                      {"args", {{"platform", platform_}, {"webengine", webengineEnabled_}}}}).at("result");
-                client = attached.at("client"); window_ = attached.at("window"); metadataRevision = 0;
-                const auto epoch = ++epoch_;
-                if (!deliver(stop, [this, epoch] { beginEpoch(epoch); })) break;
+                Json attached;
+                try {
+                    attached = send({{"cmd", "shellstead.attach"},
+                                     {"args", {{"platform", platform_}, {"webengine", webengineEnabled_}}}}, false).at("result");
+                } catch (const RpcAppError& error) {
+                    if (std::string_view(error.what()) == "window not found" && !window.empty()) {
+                        logDiag("reattach", "saved window missing after daemon restart; clearing window ID");
+                        window.clear();
+                        attached = send({{"cmd", "shellstead.attach"},
+                                         {"args", {{"platform", platform_}, {"webengine", webengineEnabled_}}}}, false).at("result");
+                    } else {
+                        throw;
+                    }
+                }
+                client = attached.at("client"); window = attached.at("window"); metadataRevision = 0;
+                {
+                    std::scoped_lock lock(mutex_);
+                    clientId_ = client;
+                    window_ = window;
+                    endpoint_ = endpoint;
+                    token_ = token;
+                    ++attachGeneration_;
+                }
+                commandCv_.notify_all();
+                logDiag("attached", "client=" + client + " window=" + window);
             }
             const auto epoch = epoch_.load();
-            std::deque<Json> commands;
-            { std::scoped_lock lock(mutex_); commands.swap(commands_); }
-            for (auto& request : commands) {
-                if (stop.stop_requested()) break;
-                auto name = request.at("cmd").get<std::string>();
-                if (name == "shellstead.answer") request["args"]["client"] = client;
-                try {
-                    auto response = send(request);
-                    const bool isShutdown = name == "shellstead.shutdown";
-                    if (isShutdown) client.clear();
-                    if (!deliver(stop, [this, epoch, name = std::move(name), response = std::move(response), isShutdown] {
-                        if (epoch != epoch_) return;
-                        if (!error_.isEmpty()) { error_.clear(); emit connectionChanged(); }
-                        emit commandFinished(QString::fromStdString(name), variant(response));
-                        if (shuttingDown_ && isShutdown) emit windowClosedRequested();
-                    })) break;
-                    if (isShutdown) return;
-                } catch (const RpcAppError& error) {
-                    std::string message = error.what();
-                    if (!deliver(stop, [this, epoch, message = std::move(message)] {
-                        if (epoch == epoch_) failure(QString::fromUtf8(message));
-                    })) break;
-                }
-            }
-            if (stop.stop_requested()) break;
             Json frames = Json::array();
             std::map<std::string, std::uint64_t, std::less<>> tickets;
             { std::scoped_lock lock(mutex_);
@@ -724,32 +847,56 @@ void Bridge::loop(std::stop_token stop) {
             Json args = {{"client", client}, {"frames", frames}};
             if (metadataCursor) args["sinceRevision"] = metadataRevision;
             if (frameRuns) args["frameFormat"] = "runs";
-            auto response = send({{"cmd", "shellstead.snapshot"}, {"args", std::move(args)}}).at("result");
+            if (longPoll) args["waitMs"] = 3000;
+            auto response = send({{"cmd", "shellstead.snapshot"}, {"args", std::move(args)}}, true).at("result");
             metadataRevision = response.at("revision");
+            disconnectedSince = {};
             if (!deliver(stop, [this, epoch, tickets = std::move(tickets), response = std::move(response)]() mutable {
                 apply(std::move(response), epoch, tickets);
             })) break;
         } catch (const std::exception& error) {
-            if (!client.empty() && std::string_view(error.what()) == "window not found") {
+            const std::string message = error.what();
+            if (!client.empty() && std::string_view(message) == "window not found") {
                 semanticWheel_.store(false);
                 deliver(stop, [this] { emit windowClosedRequested(); }); break;
             }
-            client.clear(); std::string message = error.what();
-            semanticWheel_.store(false);
-            const auto epoch = ++epoch_;
-            if (!deliver(stop, [this, epoch, message = std::move(message)] {
-                if (epoch != epoch_) return;
-                beginEpoch(epoch); connected_ = false; failure(QString::fromUtf8(message));
-            })) break;
+            logDiag("error", message);
+            const auto now = std::chrono::steady_clock::now();
+            if (disconnectedSince == std::chrono::steady_clock::time_point{}) {
+                disconnectedSince = now;
+            }
+            client.clear();
+            metadataRevision = 0;
+            if (snapClient) snapClient->close();
+            {
+                std::scoped_lock lock(mutex_);
+                clientId_.clear();
+            }
+            const bool showDisconnected = (now - disconnectedSince) >= std::chrono::milliseconds(1000);
+            if (showDisconnected) {
+                const auto epoch = epoch_.load();
+                if (!deliver(stop, [this, epoch, message] {
+                    if (epoch != epoch_) return;
+                    if (connected_) { connected_ = false; emit connectionChanged(); }
+                    failure(QString::fromUtf8(message));
+                })) break;
+            }
             refreshEndpointAndToken();
-            for (int i = 0; i < 20 && !stop.stop_requested(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            for (int i = 0; i < 10 && !stop.stop_requested(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            continue;
         }
-        // 120 Hz capture target; presentation remains synchronized to the display refresh rate.
-        std::this_thread::sleep_until(began + std::chrono::microseconds(8333));
+        if (!longPoll) {
+            // Legacy fallback when the peer does not advertise long-poll.
+            std::this_thread::sleep_until(began + std::chrono::microseconds(8333));
+        }
+    }
+    {
+        std::scoped_lock lock(mutex_);
+        clientId_.clear();
     }
     // Stop cancels an active RPC, but still attempt the small lease release when live.
     if (!client.empty() && connected_.load()) {
-        try { std::ignore = shellstead::rpc(endpoint_, {{"cmd", "shellstead.detach"}, {"target", client}, {"token", token_}}, 1); } catch (...) {}
+        try { std::ignore = shellstead::rpc(endpoint, {{"cmd", "shellstead.detach"}, {"target", client}, {"token", token}}, 1); } catch (...) {}
     }
 }
 void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, std::uint64_t, std::less<>>& tickets) {
@@ -771,8 +918,11 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         : QString{};
     const bool runChanged = !incomingRun.isEmpty() && !runId_.isEmpty() && incomingRun != runId_;
     if (runChanged) {
-        stateRevision_ = 0;
-        lastTotalUnread_ = 0;
+        std::cerr << "[shellstead-bridge] daemon run changed (" << runId_.toStdString()
+                  << " -> " << incomingRun.toStdString() << "); resetting frame cache\n";
+        ++epoch_;
+        resetForNewRun();
+        runId_ = incomingRun;
     }
     if (metadataIncluded && (revision != stateRevision_ || runChanged)) {
         QSet<QString> owned;
@@ -821,14 +971,22 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         const std::uint64_t activation = (data.contains("activation") && data["activation"].is_number_unsigned())
             ? data["activation"].get<std::uint64_t>()
             : 0;
-        if (activation != activation_) { activation_ = activation; emit windowActivationRequested(); }
-        ui_ = value.value("ui").toMap(); geometry_ = value.value("geometry").toMap(); windowName_ = value.value("windowName").toString();
-        if (tray_) tray_->setToolTip(windowName_.isEmpty() || windowName_ == QStringLiteral("shellstead")
-            ? QStringLiteral("Shellstead") : QStringLiteral("Shellstead — ") + windowName_);
+        if (!activationInitialized_) {
+            activation_ = activation;
+            activationInitialized_ = true;
+        } else if (activation != activation_) {
+            activation_ = activation;
+            emit windowActivationRequested();
+        }
+        const auto newUi = value.value("ui").toMap();
+        const auto newGeometry = value.value("geometry").toMap();
+        const auto newWindowName = value.value("windowName").toString();
         const auto treeMap = value.value("tree").toMap();
-        workspaces_ = treeMap.value("workspaces").toList();
-        externalPeers_ = treeMap.value("externalPeers").toList();
-        dialogs_ = value.value("dialogs").toList(); quickPane_ = value.value("quickPane").toString(); quickVisible_ = value.value("quickVisible").toBool();
+        const auto newWorkspaces = treeMap.value("workspaces").toList();
+        const auto newExternalPeers = treeMap.value("externalPeers").toList();
+        const auto newDialogs = value.value("dialogs").toList();
+        const auto newQuickPane = value.value("quickPane").toString();
+        const bool newQuickVisible = value.value("quickVisible").toBool();
         const QString prevShortcut = quickShortcutDisplay();
         QVariantMap mergedPrefs = defaultQuickPrefs();
         if (const QVariant prefsVar = value.value(QStringLiteral("quickPrefs")); prefsVar.typeId() == QMetaType::QVariantMap) {
@@ -837,9 +995,21 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
                 mergedPrefs.insert(it.key(), it.value());
             }
         }
-        quickPrefs_ = std::move(mergedPrefs);
         const QString incomingStatus = value.value(QStringLiteral("quickStatus")).toString();
-        quickStatus_ = incomingStatus.isEmpty() ? QStringLiteral("idle") : incomingStatus;
+        const QString newQuickStatus = incomingStatus.isEmpty() ? QStringLiteral("idle") : incomingStatus;
+        const bool metadataChanged = runChanged || newUi != ui_ || newGeometry != geometry_ ||
+            newWindowName != windowName_ || newWorkspaces != workspaces_ ||
+            newExternalPeers != externalPeers_ || newDialogs != dialogs_ ||
+            newQuickPane != quickPane_ || newQuickVisible != quickVisible_ ||
+            mergedPrefs != quickPrefs_ || newQuickStatus != quickStatus_;
+        ui_ = newUi; geometry_ = newGeometry; windowName_ = newWindowName;
+        if (tray_) tray_->setToolTip(windowName_.isEmpty() || windowName_ == QStringLiteral("shellstead")
+            ? QStringLiteral("Shellstead") : QStringLiteral("Shellstead — ") + windowName_);
+        workspaces_ = newWorkspaces;
+        externalPeers_ = newExternalPeers;
+        dialogs_ = newDialogs; quickPane_ = newQuickPane; quickVisible_ = newQuickVisible;
+        quickPrefs_ = std::move(mergedPrefs);
+        quickStatus_ = newQuickStatus;
         selected_.clear(); dashboard_.clear();
         int totalUnread = 0;
         for (const auto& ep : externalPeers_) totalUnread += ep.toMap().value(QStringLiteral("unreadMessages")).toInt();
@@ -875,12 +1045,14 @@ void Bridge::apply(Json data, std::uint64_t epoch, const std::map<std::string, s
         lastTotalUnread_ = totalUnread;
         const bool elapsed = lastMetadataEmit_ == std::chrono::steady_clock::time_point{} ||
             (now - lastMetadataEmit_) >= std::chrono::milliseconds(16);
-        if (unreadChanged || runChanged || elapsed || !metadataCoalesceTimer_) {
-            if (metadataCoalesceTimer_) metadataCoalesceTimer_->stop();
-            lastMetadataEmit_ = now;
-            emit stateChanged();
-        } else if (!metadataCoalesceTimer_->isActive()) {
-            metadataCoalesceTimer_->start();
+        if (metadataChanged || unreadChanged) {
+            if (unreadChanged || runChanged || elapsed || !metadataCoalesceTimer_) {
+                if (metadataCoalesceTimer_) metadataCoalesceTimer_->stop();
+                lastMetadataEmit_ = now;
+                emit stateChanged();
+            } else if (!metadataCoalesceTimer_->isActive()) {
+                metadataCoalesceTimer_->start();
+            }
         }
         if (quickShortcutDisplay() != prevShortcut) emit quickShortcutChanged();
     }

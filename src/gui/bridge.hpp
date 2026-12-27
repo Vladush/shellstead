@@ -8,6 +8,7 @@
 class QSystemTrayIcon;
 #include <deque>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <thread>
@@ -150,14 +151,18 @@ signals:
     void quickActivationTokenReceived(const QString& token);
 private:
     void loop(std::stop_token);
+    void commandLoop(std::stop_token);
     bool deliver(std::stop_token, std::function<void()>);
     void beginEpoch(std::uint64_t);
+    void resetForNewRun();
     void apply(shellstead::Json, std::uint64_t, const std::map<std::string, std::uint64_t, std::less<>>&);
     void dropFrame(const QString&, bool resetSurface);
     void trimCache();
     void failure(const QString&);
-    std::string endpoint_, token_, window_, platform_, readyFile_, tokenFile_;
+    std::string endpoint_, token_, window_, clientId_, platform_, readyFile_, tokenFile_;
+    std::uint64_t attachGeneration_ = 0;
     mutable std::mutex mutex_;
+    std::condition_variable_any commandCv_;
     std::deque<shellstead::Json> commands_;
     struct Subscription { int references = 0; std::uint64_t generation = 0, revision = 0; bool owned = false; };
     std::map<std::string, Subscription, std::less<>> surfaces_;
@@ -200,5 +205,7 @@ private:
     // tests can inspect exactly what a widget would enqueue. Never affects the wire.
     QVariantList capturedCommands_; // guarded by mutex_
     std::uint64_t stateRevision_ = 0, activation_ = 0, lastQuickActivationSeq_ = 0;
+    bool activationInitialized_ = false;
     std::jthread worker_;
+    std::jthread commandWorker_;
 };
