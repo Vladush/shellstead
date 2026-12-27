@@ -489,9 +489,11 @@ def run(opts):
             marker = 'SHELLSTEAD_GREP_MARKER_1B'
             call('session.type',{'text':f'echo {marker}\r\n' if os.name=='nt' else f'echo {marker}\n'},sid)
             eventually(lambda: marker in call('session.text',{'grep':marker},sid)['text'])
-            cur = call('session.text',{'all':True},sid)
-            tail_after = call('session.text',{'sinceLine':cur['totalLines']},sid)
-            assert tail_after['text']==''
+            def steady_tail_empty():
+                cur = call('session.text',{'all':True},sid)
+                tail_after = call('session.text',{'sinceLine':cur['totalLines']},sid)
+                return tail_after['revision']==cur['revision'] and tail_after['text']==''
+            eventually(steady_tail_empty)
             ws=call('workspace.new',{'name':'work'})['id']
             call('workspace.rename',{'name':'renamed-space'},ws)
             call('workspace.select',{},ws)
