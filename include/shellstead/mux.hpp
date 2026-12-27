@@ -1,6 +1,7 @@
 #pragma once
 #include "shellstead/ipc.hpp"
 #include "shellstead/token_registry.hpp"
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <vector>
@@ -33,7 +34,9 @@ public:
     [[nodiscard]] ControlReply dispatch(const Json&);
     [[nodiscard]] ControlReply dispatch(const Json&, const PeerCredentials&);
     void tick();
+    void wait_for_tick(std::chrono::milliseconds max_wait);
     [[nodiscard]] bool should_stop() const;
+    [[nodiscard]] std::string run_id() const;
 private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
