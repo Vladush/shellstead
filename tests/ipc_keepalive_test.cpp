@@ -216,8 +216,10 @@ void test_safe_retry_and_silent_tcp_clients() {
         std::string mode = "mutating-eof";
         std::jthread mock([&](std::stop_token stop) {
             while (!stop.stop_requested()) {
+                pollfd lpfd{listener.get(), POLLIN, 0};
+                if (::poll(&lpfd, 1, 25) <= 0) continue;
                 UniqueFd c(::accept(listener.get(), nullptr, nullptr));
-                if (!c) break;
+                if (!c) continue;
                 const int id = accepted.fetch_add(1, std::memory_order_relaxed) + 1;
                 std::string buf;
                 std::array<char, 1024> tmp{};
@@ -274,7 +276,6 @@ void test_safe_retry_and_silent_tcp_clients() {
             require(threw && executed.load() == 2, "mutating RPC must execute once and not retry on in-flight EOF");
         }
         mock.request_stop();
-        ::shutdown(listener.get(), SHUT_RDWR);
         mock.join();
 
         // Case B: read_only = true retries once on EOF before first reply byte.
@@ -285,10 +286,13 @@ void test_safe_retry_and_silent_tcp_clients() {
         len = sizeof(addr);
         require(::getsockname(l2.get(), reinterpret_cast<sockaddr*>(&addr), &len) == 0, "getsockname2"); // NOLINT
         accepted = 0; executed = 0; mode = "readonly-eof";
-        std::jthread mock2([&](std::stop_token) {
-            for (int i = 0; i < 2; ++i) {
+        std::jthread mock2([&](std::stop_token stop) {
+            for (int i = 0; i < 2 && !stop.stop_requested();) {
+                pollfd lpfd{l2.get(), POLLIN, 0};
+                if (::poll(&lpfd, 1, 25) <= 0) continue;
                 UniqueFd c(::accept(l2.get(), nullptr, nullptr));
-                if (!c) break;
+                if (!c) continue;
+                ++i;
                 std::string buf;
                 std::array<char, 1024> tmp{};
                 bool drop = false;
