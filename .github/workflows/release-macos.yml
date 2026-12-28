@@ -1,0 +1,232 @@
+name: release-macos
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Optional package revision override (for example 19)
+        type: string
+        required: false
+        default: ''
+      prerelease:
+        description: Mark published GitHub Release as a prerelease
+        type: boolean
+        required: false
+        default: false
+      draft:
+        description: Create GitHub Release as a draft
+        type: boolean
+        required: false
+        default: false
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  package:
+    timeout-minutes: 45
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: tests/requirements.txt
+      - name: Install build tools and test dependencies
+        run: python -m pip install cmake==4.4.4 ninja==1.13.2 ziglang==0.17.1 aqtinstall==3.3.0 -r tests/requirements.txt
+      - name: Cache Qt SDK
+        id: cache-qt
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-6.8.3-macos-15-clang_64-v4-webengine-all
+      - name: Install matching Qt SDK
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          AVAILABLE_MODS=$(python -m aqt list-qt mac desktop --modules 6.8.3 clang_64)
+          QT_MODS=(qtshadertools)
+          for mod in qtwaylandcompositor qtwayland qtsvg; do
+            if printf '%s\n' "$AVAILABLE_MODS" | grep -qw "$mod"; then
+              QT_MODS+=("$mod")
+            fi
+          done
+          python -m aqt install-qt mac desktop 6.8.3 clang_64 -O "$RUNNER_TEMP/Qt" -m "${QT_MODS[@]}"
+      - name: Locate Zig
+        shell: bash
+        run: |
+          python -c 'import os, pathlib, ziglang; p=pathlib.Path(ziglang.__file__).parent / ("zig.exe" if os.name == "nt" else "zig"); cache=pathlib.Path(os.environ["RUNNER_TEMP"]) / "zig-cache"; open(os.environ["GITHUB_ENV"], "a").write(f"SHELLSTEAD_ZIG={p}\nZIG_GLOBAL_CACHE_DIR={cache}\n")'
+      - name: Cache Zig package cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/zig-cache
+          key: zig-0.17.1-macos-15-${{ hashFiles('CMakeLists.txt', 'scripts/prefetch_ghostty.py') }}
+      - name: Restore build cache for this tag
+        id: cache-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build
+          key: release-build-macos-15-clang_64-${{ github.sha }}-${{ github.ref_name }}-${{ inputs.revision }}-${{ hashFiles('.github/workflows/release-macos.yml') }}
+      - name: Prefetch pinned dependencies
+        if: steps.cache-build.outputs.cache-hit != 'true'
+        shell: bash
+        run: python scripts/prefetch_ghostty.py --zig "$SHELLSTEAD_ZIG"
+      - name: Configure
+        if: steps.cache-build.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          INPUT_REVISION: ${{ inputs.revision }}
+        run: |
+          REV_ARGS=()
+          if [ -n "$INPUT_REVISION" ]; then
+            if [[ ! "$INPUT_REVISION" =~ ^[0-9]+$ ]]; then
+              echo "Invalid revision: $INPUT_REVISION" >&2
+              exit 1
+            fi
+            REV_ARGS=(-DSHELLSTEAD_PACKAGE_REVISION="$INPUT_REVISION")
+          elif [[ "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)($|[-+]) ]]; then
+            REV_ARGS=(-DSHELLSTEAD_PACKAGE_REVISION="${BASH_REMATCH[1]}")
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHELLSTEAD_BUILD_GUI=ON -DZIG_EXECUTABLE="$SHELLSTEAD_ZIG" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.8.3/macos" "${REV_ARGS[@]}"
+      - name: Build
+        if: steps.cache-build.outputs.cache-hit != 'true'
+        run: cmake --build build --config Release --parallel
+      - name: Save build cache for this tag
+        if: steps.cache-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: build
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
+      - name: Run native validation suite
+        shell: bash
+        run: |
+          export TMPDIR=/tmp
+          python scripts/validate_native.py --build-dir build --configuration Release --expect-platform Darwin --output build/native-evidence
+      - name: Build and smoke-test macOS .dmg and .zip packages
+        shell: bash
+        run: |
+          python scripts/collect_package_notices.py --platform macos --qt-version 6.8.3 --ghostty build/_deps/ghostty-src --json build/_deps/json-src --cli11 build/_deps/cli11-src --uucode "$ZIG_GLOBAL_CACHE_DIR/p/uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg" --zlib "$ZIG_GLOBAL_CACHE_DIR/p/N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o" --output build/package-notices
+          python scripts/package_macos.py --build build --qt "$RUNNER_TEMP/Qt/6.8.3/macos" --notices build/package-notices --output-dir build/packages
+          python -c 'import hashlib, pathlib; d=pathlib.Path("build/packages"); lines=[f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in sorted(list(d.glob("*.dmg"))+list(d.glob("*.zip")))]; (d/"SHA256SUMS-macos.txt").write_text("\n".join(lines)+"\n", encoding="utf8")'
+      - name: Upload macOS .dmg and .zip packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages-macos-arm64
+          path: build/packages/*
+          if-no-files-found: error
+      - name: Upload native validation receipt and logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-failure-logs-Darwin
+          path: build/native-evidence
+          if-no-files-found: ignore
+
+  publish:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: packages-macos-arm64
+          path: dist
+      - name: Verify macOS release assets
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          dist = pathlib.Path("dist")
+          for old in dist.glob("SHA256SUMS-*.txt"):
+              old.unlink()
+          dmgs = sorted(dist.glob("shellstead-*-macos-*.dmg"))
+          mac_zips = sorted(dist.glob("shellstead-*-macos-*.zip"))
+          assert len(dmgs) == 1 and len(mac_zips) == 1, (dmgs, mac_zips)
+          dmg_m = re.fullmatch(r"shellstead-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-macos-(arm64|x86_64)\.dmg", dmgs[0].name)
+          mac_zip_m = re.fullmatch(r"shellstead-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-macos-(arm64|x86_64)\.zip", mac_zips[0].name)
+          assert dmg_m and mac_zip_m
+          assert dmg_m.groups() == mac_zip_m.groups(), (dmg_m.groups(), mac_zip_m.groups())
+          ver, rev, _ = dmg_m.groups()
+          expected_files = set(dmgs + mac_zips)
+          unexpected = [p.name for p in dist.iterdir() if p not in expected_files]
+          assert not unexpected, f"Unexpected release files: {unexpected}"
+          tag = os.environ["GITHUB_REF_NAME"]
+          tag_m = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9]+))?(?:[-+].*)?", tag)
+          assert tag_m and tag_m.group(1) == ver, f"Tag {tag} does not match package version {ver}"
+          if tag_m.group(2) is not None:
+              assert tag_m.group(2) == rev, f"Tag revision {tag_m.group(2)} does not match package revision {rev}"
+          print("Verified macOS release assets:", sorted(p.name for p in expected_files))
+          PY
+      - name: Wait for primary release workflow to finish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 1500))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            active=$(gh run list --repo "$REPO" --workflow release.yml --branch "$GITHUB_REF_NAME" --event push --limit 10 \
+              --json status --jq '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested")] | length')
+            if [ "$active" -eq 0 ]; then
+              echo "No active release.yml runs remaining for $GITHUB_REF_NAME."
+              exit 0
+            fi
+            echo "Waiting for $active active release.yml run(s) on $GITHUB_REF_NAME..."
+            sleep 15
+          done
+          echo "Timed out waiting for release.yml on $GITHUB_REF_NAME; continuing."
+      - name: Attach macOS assets to GitHub Release and merge SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(dist/*.dmg dist/*.zip)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No macOS release assets found in dist/" >&2
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${ASSETS[@]}" --verify-tag --generate-notes --draft
+          fi
+          mkdir -p existing
+          gh release download "$GITHUB_REF_NAME" -p SHA256SUMS.txt -D existing 2>/dev/null || true
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > existing/live-assets.txt
+          python3 - <<'PY'
+          import hashlib, pathlib
+          dist = pathlib.Path("dist")
+          existing_sums = pathlib.Path("existing/SHA256SUMS.txt")
+          live_assets = {
+              line.strip()
+              for line in pathlib.Path("existing/live-assets.txt").read_text(encoding="utf8").splitlines()
+              if line.strip() and line.strip() != "SHA256SUMS.txt"
+          }
+          checksums: dict[str, str] = {}
+          if existing_sums.is_file():
+              for line in existing_sums.read_text(encoding="utf8").splitlines():
+                  parts = line.split(None, 1)
+                  if len(parts) == 2:
+                      digest, name = parts[0].strip(), parts[1].strip()
+                      if name in live_assets:
+                          checksums[name] = digest
+          for path in sorted(dist.iterdir()):
+              if path.is_file() and path.name != "SHA256SUMS.txt":
+                  checksums[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+          out = "\n".join(f"{checksums[name]}  {name}" for name in sorted(checksums)) + "\n"
+          (dist / "SHA256SUMS.txt").write_text(out, encoding="utf8")
+          print(out)
+          PY
+          gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS.txt --clobber

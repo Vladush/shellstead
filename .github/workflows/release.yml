@@ -37,11 +37,6 @@ jobs:
             qt_host: linux
             qt_arch: linux_gcc_64
             qt_dir: gcc_64
-          - os: macos-15
-            native_platform: Darwin
-            qt_host: mac
-            qt_arch: clang_64
-            qt_dir: macos
           - os: windows-2025
             native_platform: Windows
             qt_host: windows
@@ -147,11 +142,7 @@ jobs:
           key: ${{ steps.cache-build.outputs.cache-primary-key }}
       - name: Run native validation suite
         shell: bash
-        run: |
-          if [ "${{ matrix.native_platform }}" = "Darwin" ]; then
-            export TMPDIR=/tmp
-          fi
-          python scripts/validate_native.py --build-dir build --configuration Release --expect-platform ${{ matrix.native_platform }} --output build/native-evidence
+        run: python scripts/validate_native.py --build-dir build --configuration Release --expect-platform ${{ matrix.native_platform }} --output build/native-evidence
       - name: Exercise Qt controls and live GUI restart
         if: runner.os == 'Linux'
         env:
@@ -176,13 +167,6 @@ jobs:
           dpkg-deb --extract build/packages/shellstead_*_amd64.deb "$RUNNER_TEMP/deb-extract"
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" python tests/package_smoke.py --root "$RUNNER_TEMP/deb-extract" --output build/package-results
           python -c 'import hashlib, pathlib; d=pathlib.Path("build/packages"); lines=[f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in sorted(d.glob("*.deb"))]; (d/"SHA256SUMS-linux-amd64.txt").write_text("\n".join(lines)+"\n", encoding="utf8")'
-      - name: Build and smoke-test macOS .dmg and .zip packages
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          python scripts/collect_package_notices.py --platform macos --qt-version 6.8.3 --ghostty build/_deps/ghostty-src --json build/_deps/json-src --cli11 build/_deps/cli11-src --uucode "$ZIG_GLOBAL_CACHE_DIR/p/uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg" --zlib "$ZIG_GLOBAL_CACHE_DIR/p/N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o" --output build/package-notices
-          python scripts/package_macos.py --build build --qt "$RUNNER_TEMP/Qt/6.8.3/${{ matrix.qt_dir }}" --notices build/package-notices --output-dir build/packages
-          python -c 'import hashlib, pathlib; d=pathlib.Path("build/packages"); lines=[f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in sorted(list(d.glob("*.dmg"))+list(d.glob("*.zip")))]; (d/"SHA256SUMS-macos.txt").write_text("\n".join(lines)+"\n", encoding="utf8")'
       - name: Build and smoke-test Windows .exe installer and portable .zip
         if: runner.os == 'Windows'
         shell: bash
@@ -198,13 +182,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: packages-linux-amd64
-          path: build/packages/*
-          if-no-files-found: error
-      - name: Upload macOS .dmg and .zip packages
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: packages-macos-arm64
           path: build/packages/*
           if-no-files-found: error
       - name: Upload Windows .exe and .zip packages
@@ -235,11 +212,11 @@ jobs:
           pattern: packages-*
           path: dist
           merge-multiple: true
-      - name: Verify release assets and generate SHA256SUMS.txt
+      - name: Verify release assets
         shell: bash
         run: |
           python3 - <<'PY'
-          import hashlib, os, pathlib, re
+          import os, pathlib, re
           dist = pathlib.Path("dist")
           for old in dist.glob("SHA256SUMS-*.txt"):
               old.unlink()
@@ -247,34 +224,25 @@ jobs:
           webengine_debs = sorted(dist.glob("shellstead-webengine_*_amd64.deb"))
           exes = sorted(dist.glob("shellstead-*-windows-x64-setup.exe"))
           win_zips = sorted(dist.glob("shellstead-*-windows-x64-portable.zip"))
-          dmgs = sorted(dist.glob("shellstead-*-macos-*.dmg"))
-          mac_zips = sorted(dist.glob("shellstead-*-macos-*.zip"))
           assert (
               len(debs) == 1
               and len(webengine_debs) <= 1
               and len(exes) == 1
               and len(win_zips) == 1
-              and len(dmgs) == 1
-              and len(mac_zips) == 1
-          ), (debs, webengine_debs, exes, win_zips, dmgs, mac_zips)
+          ), (debs, webengine_debs, exes, win_zips)
           deb_m = re.fullmatch(r"shellstead_([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)_amd64\.deb", debs[0].name)
           exe_m = re.fullmatch(r"shellstead-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-windows-x64-setup\.exe", exes[0].name)
           win_zip_m = re.fullmatch(r"shellstead-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-windows-x64-portable\.zip", win_zips[0].name)
-          dmg_m = re.fullmatch(r"shellstead-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-macos-(arm64|x86_64)\.dmg", dmgs[0].name)
-          mac_zip_m = re.fullmatch(r"shellstead-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-macos-(arm64|x86_64)\.zip", mac_zips[0].name)
-          assert deb_m and exe_m and win_zip_m and dmg_m and mac_zip_m
-          assert (
-              deb_m.groups()
-              == exe_m.groups()
-              == win_zip_m.groups()
-              == dmg_m.groups()[:2]
-              == mac_zip_m.groups()[:2]
-          ), (deb_m.groups(), exe_m.groups(), win_zip_m.groups(), dmg_m.groups(), mac_zip_m.groups())
-          assert dmg_m.group(3) == mac_zip_m.group(3), (dmgs[0].name, mac_zips[0].name)
+          assert deb_m and exe_m and win_zip_m
+          assert deb_m.groups() == exe_m.groups() == win_zip_m.groups(), (
+              deb_m.groups(),
+              exe_m.groups(),
+              win_zip_m.groups(),
+          )
           ver, rev = deb_m.groups()
           if webengine_debs:
               assert webengine_debs[0].name == f"shellstead-webengine_{ver}-{rev}_amd64.deb", webengine_debs
-          expected_files = set(debs + webengine_debs + exes + win_zips + dmgs + mac_zips)
+          expected_files = set(debs + webengine_debs + exes + win_zips)
           unexpected = [p.name for p in dist.iterdir() if p not in expected_files]
           assert not unexpected, f"Unexpected release files: {unexpected}"
           tag = os.environ["GITHUB_REF_NAME"]
@@ -282,19 +250,27 @@ jobs:
           assert tag_m and tag_m.group(1) == ver, f"Tag {tag} does not match package version {ver}"
           if tag_m.group(2) is not None:
               assert tag_m.group(2) == rev, f"Tag revision {tag_m.group(2)} does not match package revision {rev}"
-          lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in (debs + webengine_debs + exes + win_zips + dmgs + mac_zips)]
-          (dist / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf8")
-          print((dist / "SHA256SUMS.txt").read_text(encoding="utf8"))
+          print("Verified release assets:", sorted(p.name for p in expected_files))
           PY
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release and merge SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_DRAFT: ${{ inputs.draft }}
         shell: bash
         run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(dist/*.deb dist/*.exe dist/*.zip)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release assets found in dist/" >&2
+            exit 1
+          fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release upload "$GITHUB_REF_NAME" "${ASSETS[@]}" --clobber
+            if [ "$INPUT_DRAFT" != "true" ]; then
+              gh release edit "$GITHUB_REF_NAME" --draft=false
+            fi
           else
             FLAGS=(--verify-tag --generate-notes)
             if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$GITHUB_REF_NAME" =~ -(alpha|beta|rc) ]]; then
@@ -303,5 +279,33 @@ jobs:
             if [ "$INPUT_DRAFT" = "true" ]; then
               FLAGS+=(--draft)
             fi
-            gh release create "$GITHUB_REF_NAME" dist/* "${FLAGS[@]}"
+            gh release create "$GITHUB_REF_NAME" "${ASSETS[@]}" "${FLAGS[@]}"
           fi
+          mkdir -p existing
+          gh release download "$GITHUB_REF_NAME" -p SHA256SUMS.txt -D existing 2>/dev/null || true
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > existing/live-assets.txt
+          python3 - <<'PY'
+          import hashlib, pathlib
+          dist = pathlib.Path("dist")
+          existing_sums = pathlib.Path("existing/SHA256SUMS.txt")
+          live_assets = {
+              line.strip()
+              for line in pathlib.Path("existing/live-assets.txt").read_text(encoding="utf8").splitlines()
+              if line.strip() and line.strip() != "SHA256SUMS.txt"
+          }
+          checksums: dict[str, str] = {}
+          if existing_sums.is_file():
+              for line in existing_sums.read_text(encoding="utf8").splitlines():
+                  parts = line.split(None, 1)
+                  if len(parts) == 2:
+                      digest, name = parts[0].strip(), parts[1].strip()
+                      if name in live_assets:
+                          checksums[name] = digest
+          for path in sorted(dist.iterdir()):
+              if path.is_file() and path.name != "SHA256SUMS.txt":
+                  checksums[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+          out = "\n".join(f"{checksums[name]}  {name}" for name in sorted(checksums)) + "\n"
+          (dist / "SHA256SUMS.txt").write_text(out, encoding="utf8")
+          print(out)
+          PY
+          gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS.txt --clobber
