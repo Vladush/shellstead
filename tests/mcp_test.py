@@ -221,6 +221,7 @@ def run(opts):
                 ('raw_rpc', {'cmd': 'peer', 'args': {'action': 'join', 'name': 'blocked'}}),
                 ('raw_rpc', {'cmd': 'batch', 'args': {'ops': [{'cmd': 'peer', 'args': {'action': 'join', 'name': 'batched'}}]}}),
                 ('raw_rpc', {'cmd': 'batch', 'args': {'ops': [{'cmd': 'shellstead.attach'}]}}),
+                ('raw_rpc', {'cmd': 'batch', 'args': {'ops': [{'cmd': 'batch', 'args': {'ops': []}}]}}),
                 ('shellstead_message', {'operation': 'peer', 'action': 'join', 'name': 'via-msg'}),
             ]:
                 gated = request('tools/call', {'_meta': META, 'name': gate_tool, 'arguments': gate_args})
@@ -337,6 +338,86 @@ def run(opts):
                 retry_proc.wait(timeout=5)
             finally:
                 if retry_proc.poll() is None: retry_proc.kill(); retry_proc.wait()
+            # Verify send_and_read survives pane-token rate_limited replies after typing without double-typing.
+            import socket as _socket, threading as _threading
+            rl_type_count = 0
+            rl_poll_count = 0
+            rl_sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+            rl_sock.bind(('127.0.0.1', 0))
+            rl_port = rl_sock.getsockname()[1]
+            rl_sock.listen(8)
+            rl_stop = _threading.Event()
+            def _rl_serve():
+                nonlocal rl_type_count, rl_poll_count
+                rl_sock.settimeout(0.2)
+                while not rl_stop.is_set():
+                    try:
+                        conn, _ = rl_sock.accept()
+                    except OSError:
+                        continue
+                    with conn:
+                        conn.settimeout(1.0)
+                        buf = b''
+                        while not rl_stop.is_set():
+                            try:
+                                chunk = conn.recv(4096)
+                            except OSError:
+                                break
+                            if not chunk:
+                                break
+                            buf += chunk
+                            while b'\n' in buf:
+                                line, buf = buf.split(b'\n', 1)
+                                if not line.strip():
+                                    continue
+                                req = json.loads(line.decode('utf-8'))
+                                cmd = req.get('cmd', '')
+                                if cmd == 'version':
+                                    rep = {'ok': True, 'result': {'app': 'shellstead', 'protocol': 1, 'capabilities': []}}
+                                elif cmd == 'session.inspect':
+                                    rep = {'ok': True, 'result': {'id': 's1', 'status': 'idle', 'surfaces': [{'kind': 'left', 'paneID': 'p1', 'status': 'idle'}]}}
+                                elif cmd == 'session.text':
+                                    if rl_type_count == 0:
+                                        rep = {'ok': True, 'result': {'id': 's1', 'sessionID': 's1', 'paneID': 'p1', 'text': 'before', 'revision': 1, 'status': 'idle'}}
+                                    elif rl_poll_count < 2:
+                                        rl_poll_count += 1
+                                        rep = {'ok': False, 'error': 'peer rate limit exceeded', 'code': 'rate_limited'}
+                                    else:
+                                        rep = {'ok': True, 'result': {'id': 's1', 'sessionID': 's1', 'paneID': 'p1', 'text': 'after-rl', 'revision': 2, 'status': 'idle'}}
+                                elif cmd == 'session.type':
+                                    rl_type_count += 1
+                                    rep = {'ok': True, 'result': {'sessionID': 's1', 'paneID': 'p1'}}
+                                else:
+                                    rep = {'ok': True, 'result': {'id': 's1', 'sessionID': 's1', 'paneID': 'p1'}}
+                                conn.sendall((json.dumps(rep) + '\n').encode('utf-8'))
+            rl_thread = _threading.Thread(target=_rl_serve, daemon=True)
+            rl_thread.start()
+            rl_tok = Path(directory) / 'rl.token'
+            rl_tok.write_text(('a' * 64) + '\n', encoding='utf-8')
+            if os.name != 'nt':
+                os.chmod(rl_tok, 0o600)
+            rl_proc = subprocess.Popen(
+                [opts.cli, 'mcp', '--socket', f'tcp://127.0.0.1:{rl_port}', '--token-file', str(rl_tok)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                rl_proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25', 'capabilities': {}, 'clientInfo': {'name': 'rl-test', 'version': '1'}}}) + '\n')
+                rl_proc.stdin.flush()
+                assert 'result' in json.loads(rl_proc.stdout.readline())
+                rl_proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}) + '\n')
+                rl_proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'send_and_read', 'arguments': {'target': 's1', 'text': 'hi', 'settleMs': 100, 'timeoutMs': 3000}}}) + '\n')
+                rl_proc.stdin.flush()
+                rl_resp = json.loads(rl_proc.stdout.readline())['result']
+                assert not rl_resp['isError'], rl_resp
+                assert rl_resp['structuredContent']['result']['text'] == 'after-rl', rl_resp
+                assert rl_type_count == 1, f'expected 1 type, got {rl_type_count}'
+                assert rl_poll_count >= 2, f'expected rate_limited retries, got {rl_poll_count}'
+                rl_proc.stdin.close()
+                rl_proc.wait(timeout=5)
+            finally:
+                rl_stop.set()
+                rl_sock.close()
+                rl_thread.join(timeout=2)
+                if rl_proc.poll() is None: rl_proc.kill(); rl_proc.wait()
             print('PASS: official MCP SDK legacy/modern clients, grouped schemas, malformed input, metadata, concurrent ping, cancellation, and --external-peer')
         finally:
             if proc and proc.poll() is None:proc.kill();proc.wait()

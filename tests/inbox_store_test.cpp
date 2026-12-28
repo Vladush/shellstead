@@ -178,15 +178,13 @@ void test_seq_after_headers_and_generation_ack() {
 }
 
 void test_concurrent_atomic_unread_tsan() {
-    std::mutex mu;
     PaneInbox inbox(256, PaneGeneration{1});
-    std::atomic<bool> done{false};
     std::atomic<bool> reader_failed{false};
 
     // Reader calls unread() lock-free concurrently with writer mutations to exercise
     // the acquire/release atomic contract under ThreadSanitizer.
-    std::thread reader([&] {
-        while (!done.load(std::memory_order_acquire)) {
+    std::jthread reader([&](std::stop_token stop) {
+        while (!stop.stop_requested()) {
             const auto u = inbox.unread();
             if (u > 256) {
                 reader_failed.store(true, std::memory_order_relaxed);
@@ -196,7 +194,6 @@ void test_concurrent_atomic_unread_tsan() {
     });
 
     for (int i = 0; i < 400; ++i) {
-        std::scoped_lock lock(mu);
         auto body = std::make_shared<const std::string>("payload");
         const auto& stored = inbox.push(make_msg("t-" + std::to_string(i), "s", "tsan-pane", body));
         if (i % 4 == 3) {
@@ -205,7 +202,7 @@ void test_concurrent_atomic_unread_tsan() {
             require(acked.acknowledged == 4, "concurrent ack count == 4");
         }
     }
-    done.store(true, std::memory_order_release);
+    reader.request_stop();
     reader.join();
     require(!reader_failed.load(std::memory_order_relaxed), "reader observed unread count above capacity");
     require(inbox.unread() == 0, "final unread == 0");

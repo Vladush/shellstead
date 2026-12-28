@@ -31,7 +31,11 @@ public:
         if (viewOnly_ == value) return;
         viewOnly_ = value;
         resetScrollRemainders();
+        if (!viewOnly_) scheduleResize();
         emit viewOnlyChanged();
+    }
+    [[nodiscard]] QColor clearColor() const noexcept {
+        return lightTheme_ ? QColor(0xF4, 0xF6, 0xF9) : QColor(0x10, 0x15, 0x1E);
     }
     [[nodiscard]] QVariantMap frame() const { return frame_; }
     [[nodiscard]] QSize cellSize() const { return cellSize_; }
@@ -98,7 +102,7 @@ private:
     int fontSize_ = 14;
     int scrollRemainderPx_ = 0;
     int scrollRemainderAngle_ = 0;
-    bool viewOnly_ = false, cursorOn_ = true;
+    bool viewOnly_ = false, cursorOn_ = true, lightTheme_ = false, resizePending_ = false;
     QTimer resizeTimer_, blinkTimer_;
     QPoint selectionStart_{-1, -1}, selectionEnd_{-1, -1};
     AtlasStats atlasStats_;

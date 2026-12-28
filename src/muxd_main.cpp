@@ -1,9 +1,16 @@
 #include "shellstead/mux.hpp"
+#include "shellstead/raii.hpp"
 #include "shellstead/signal_flag.hpp"
 #include <CLI/CLI.hpp>
 #include <csignal>
+#include <filesystem>
 #include <iostream>
 #include <thread>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 int main(int argc, char** argv) {
     CLI::App app{"shellstead detached PTY and VT owner"};
@@ -73,13 +80,29 @@ int main(int argc, char** argv) {
         std::signal(SIGHUP, SIG_IGN);
         std::signal(SIGPIPE, SIG_IGN);
 #endif
+        if (!ready_file.empty()) {
+            std::error_code rm_ec;
+            std::filesystem::remove(shellstead::fs_path(ready_file), rm_ec);
+        }
+        const shellstead::ScopeExit cleanup_ready([&ready_file]() noexcept {
+            if (!ready_file.empty()) {
+                std::error_code rm_ec;
+                std::filesystem::remove(shellstead::fs_path(ready_file), rm_ec);
+            }
+        });
         server.start();
         if (tcp_only) options.child_endpoint = "tcp://127.0.0.1:" + std::to_string(server.tcp_port());
         state = std::make_unique<shellstead::MuxState>(options);
         state->start();
         ready = true;
+#ifdef _WIN32
+        const auto self_pid = static_cast<std::int64_t>(_getpid());
+#else
+        const auto self_pid = static_cast<std::int64_t>(::getpid());
+#endif
         shellstead::Json info = {{"ready", true}, {"socket", options.child_endpoint},
-            {"tcp_port", server.tcp_port()}, {"protocol", 1}};
+            {"tcp_port", server.tcp_port()}, {"protocol", 1},
+            {"pid", self_pid}, {"run", state->run_id()}};
         if (!ready_file.empty()) shellstead::write_private_file(ready_file, info.dump() + "\n");
         std::cout << info.dump() << '\n' << std::flush;
         int exit_code = 0;
@@ -91,7 +114,7 @@ int main(int argc, char** argv) {
                 exit_code = 1;
                 break;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            state->wait_for_tick(std::chrono::milliseconds(20));
         }
         server.stop();
         const auto persistence = state->shutdown();

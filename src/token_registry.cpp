@@ -1,11 +1,10 @@
 #include "shellstead/token_registry.hpp"
+#include "shellstead/protocol.hpp"
 #include "shellstead/raii.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cctype>
 #include <cerrno>
-#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -13,7 +12,6 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
-#include <utility>
 #ifdef _WIN32
 #include "windows_util.hpp"
 #else
@@ -99,29 +97,28 @@ struct Sha256Ctx {
 
     void update(std::span<const std::byte> data) noexcept {
         total_bits += static_cast<std::uint64_t>(data.size()) * 8ULL;
-        std::size_t offset = 0;
         if (block_len > 0) {
             const std::size_t take = std::min(64UZ - block_len, data.size());
-            for (std::size_t i = 0; i < take; ++i) {
-                block.at(block_len + i) = std::to_integer<std::uint8_t>(data[offset + i]);
+            for (const std::byte b : data.first(take)) {
+                block.at(block_len++) = std::to_integer<std::uint8_t>(b);
             }
-            block_len += take;
-            offset += take;
+            data = data.subspan(take);
             if (block_len == 64UZ) {
                 compress(block);
                 block_len = 0;
             }
         }
-        while (offset + 64UZ <= data.size()) {
+        while (data.size() >= 64UZ) {
             std::array<std::uint8_t, 64> chunk{};
-            for (std::size_t i = 0; i < 64UZ; ++i) {
-                chunk.at(i) = std::to_integer<std::uint8_t>(data[offset + i]);
+            std::size_t i = 0;
+            for (const std::byte b : data.first<64>()) {
+                chunk.at(i++) = std::to_integer<std::uint8_t>(b);
             }
             compress(chunk);
-            offset += 64UZ;
+            data = data.subspan(64UZ);
         }
-        while (offset < data.size()) {
-            block.at(block_len++) = std::to_integer<std::uint8_t>(data[offset++]);
+        for (const std::byte b : data) {
+            block.at(block_len++) = std::to_integer<std::uint8_t>(b);
         }
     }
 

@@ -245,8 +245,123 @@ void frame_runs_contract() {
     std::cout << "MEASURE: 160x48 frame payload: cells=" << cells_bytes << " bytes, runs=" << runs_bytes << " bytes\n";
     std::cout << "PASS: snapshot frameFormat=runs lossless parity and payload reduction\n";
 }
+void long_poll_contract() {
+    Fixture f;
+    std::jthread ticker([&](std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            f.state.wait_for_tick(5ms);
+            f.state.tick();
+        }
+    });
+    const shellstead::test::ScopeExit stop_ticker([&] {
+        ticker.request_stop();
+        ticker.join();
+    });
+
+    const auto capabilities = f.call("version").at("capabilities");
+    require(std::ranges::contains(capabilities, "long-poll"), "long-poll capability advertised");
+
+    // 1. shellstead.snapshot waitMs: immediate return when stale, clean timeout, immediate wakeup.
+    const auto base_snap = f.snapshot(0);
+    const auto base_rev = base_snap.at("revision").get<std::uint64_t>();
+    const auto immediate = f.call("shellstead.snapshot",
+        {{"client", f.client}, {"sinceRevision", base_rev - 1}, {"waitMs", 5000}});
+    require(immediate.at("metadataIncluded").get<bool>(), "stale snapshot sinceRevision returns immediately");
+
+    const auto timeout_start = std::chrono::steady_clock::now();
+    const auto timed_out = f.call("shellstead.snapshot",
+        {{"client", f.client}, {"sinceRevision", base_rev}, {"waitMs", 120}});
+    const auto timeout_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - timeout_start).count();
+    require(!timed_out.at("metadataIncluded").get<bool>() && timeout_ms >= 80,
+        "snapshot long-poll timeout returns unchanged metadata after waitMs");
+
+    auto wake_reply = f.state.dispatch({{"cmd", "shellstead.snapshot"},
+        {"args", {{"client", f.client}, {"sinceRevision", base_rev}, {"waitMs", 5000}}},
+        {"target", "active"}});
+    require(wake_reply.completion.valid(), "unchanged snapshot with waitMs returns deferred future");
+    const auto snap_wake_start = std::chrono::steady_clock::now();
+    f.call("session.rename", {{"name", "lp-renamed"}}, f.session);
+    require(wake_reply.completion.wait_for(1s) == std::future_status::ready,
+        "snapshot long-poll must wake in < 1s on metadata mutation");
+    const auto snap_woke = wake_reply.completion.get();
+    require(snap_woke.value("ok", false) && snap_woke.at("result").at("metadataIncluded").get<bool>() &&
+            snap_woke.at("result").at("tree").at("workspaces")[0].at("sessions")[0].at("name") == "lp-renamed",
+        "snapshot long-poll wakeup payload reflects updated metadata");
+    require(std::chrono::steady_clock::now() - snap_wake_start < 1s, "snapshot wakeup elapsed < 1s");
+
+    // 2. session.text waitMs: clean timeout and immediate wakeup on PTY output.
+    const auto text_base = f.call("session.text", {}, f.session);
+    const auto text_rev = text_base.at("revision").get<std::uint64_t>();
+    const auto text_timed = f.call("session.text",
+        {{"afterRevision", text_rev}, {"waitMs", 120}}, f.session);
+    require(text_timed.at("unchanged").get<bool>(), "session.text long-poll timeout returns unchanged");
+
+    auto text_wait = f.state.dispatch({{"cmd", "session.text"},
+        {"args", {{"afterRevision", text_rev}, {"waitMs", 5000}}},
+        {"target", f.session}});
+    require(text_wait.completion.valid(), "unchanged session.text with waitMs returns deferred future");
+    const auto text_wake_start = std::chrono::steady_clock::now();
+    f.call("shellstead.input", {{"text", "echo LONGPOLL_TEXT\r"}}, f.pane);
+    require(text_wait.completion.wait_for(1s) == std::future_status::ready,
+        "session.text long-poll must wake in < 1s on PTY output");
+    const auto text_woke = text_wait.completion.get();
+    require(text_woke.value("ok", false) && !text_woke.at("result").at("unchanged").get<bool>() &&
+            std::chrono::steady_clock::now() - text_wake_start < 1s,
+        "session.text long-poll wakeup returns updated content quickly");
+
+    // 3. events.read waitMs: clean timeout and immediate wakeup on matching event.
+    const auto ev_base = f.call("events.read", {{"limit", 1}}).at("events");
+    const std::string ev_run = ev_base.at("run");
+    const std::string ev_next = std::to_string(ev_base.at("next").get<std::uint64_t>());
+    const auto ev_timed = f.call("events.read",
+        {{"run", ev_run}, {"after", ev_next}, {"waitMs", 120}}).at("events");
+    require(ev_timed.at("items").empty(), "events.read long-poll timeout returns empty items");
+
+    auto ev_wait = f.state.dispatch({{"cmd", "events.read"},
+        {"args", {{"run", ev_run}, {"after", ev_next}, {"waitMs", 5000}}},
+        {"target", "active"}});
+    require(ev_wait.completion.valid(), "empty events.read with waitMs returns deferred future");
+    const auto ev_wake_start = std::chrono::steady_clock::now();
+    f.call("notify", {{"title", "lp"}, {"message", "event-wake"}});
+    require(ev_wait.completion.wait_for(1s) == std::future_status::ready,
+        "events.read long-poll must wake in < 1s on new event");
+    const auto ev_woke = ev_wait.completion.get();
+    require(ev_woke.value("ok", false) && !ev_woke.at("result").at("events").at("items").empty() &&
+            std::chrono::steady_clock::now() - ev_wake_start < 1s,
+        "events.read long-poll wakeup delivers new event");
+
+    // 4. Viewer snapshot waiter budget (32) isolated from agent waiters (64).
+    const auto latest_rev = f.snapshot(0).at("revision").get<std::uint64_t>();
+    std::vector<ControlReply> viewer_waits;
+    viewer_waits.reserve(32);
+    for (int i = 0; i < 32; ++i) {
+        auto r = f.state.dispatch({{"cmd", "shellstead.snapshot"},
+            {"args", {{"client", f.client}, {"sinceRevision", latest_rev}, {"waitMs", 5000}}},
+            {"target", "active"}});
+        require(r.is_viewer && r.completion.valid(), "snapshot waiter flagged as viewer and deferred");
+        viewer_waits.push_back(std::move(r));
+    }
+    const auto overflow = f.call("shellstead.snapshot",
+        {{"client", f.client}, {"sinceRevision", latest_rev}, {"waitMs", 5000}}, "active", false);
+    require(overflow.value("code", "") == "busy", "33rd viewer snapshot waiter rejected with code=busy");
+
+    // Agent waiters must still succeed while viewer snapshot waiter cap is saturated.
+    const auto ev_cur = f.call("events.read", {{"limit", 1}}).at("events");
+    const auto agent_ok = f.call("events.read",
+        {{"run", ev_cur.at("run")}, {"after", std::to_string(ev_cur.at("next").get<std::uint64_t>())}, {"waitMs", 120}}).at("events");
+    require(agent_ok.at("items").empty(), "agent events.read waiter unaffected by viewer saturation");
+
+    // Bump metadata so all 32 viewer waiters drain cleanly before teardown.
+    f.call("session.rename", {{"name", "lp-drained"}}, f.session);
+    for (auto& vw : viewer_waits) {
+        require(vw.completion.wait_for(2s) == std::future_status::ready, "viewer waiter drained on mutation");
+        require(vw.completion.get().value("ok", false), "viewer waiter completed ok");
+    }
+    std::cout << "PASS: long-poll snapshot, session.text, events.read, and viewer/agent waiter isolation\n";
+}
 }
 int main() {
-    try { metadata_contract(); independent_frames(); metadata_measurement(); frame_runs_contract(); }
+    try { metadata_contract(); independent_frames(); metadata_measurement(); frame_runs_contract(); long_poll_contract(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

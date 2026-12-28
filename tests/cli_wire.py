@@ -13,6 +13,9 @@ cases = [
     (['ask', 'Review?'], {'cmd':'ask.open','args':{'title':'Review?','block':True}}),
     (['tree'], {'cmd': 'tree'}),
     (['workspace', 'new', 'work'], {'cmd':'workspace.new','args':{'name':'work'}}),
+    # A relative --cwd means the directory of the caller. The CLI sends it absolute,
+    # because the daemon would resolve it against its own working directory.
+    (['session', 'new', '--cwd', '.'], {'cmd':'session.new','target':'active','args':{'cwd':os.getcwd()}}),
     (['session', 'split', 'on', '--axis', 'horizontal'], {'cmd':'session.split','target':'active','args':{'mode':'on','axis':'horizontal'}}),
     (['session', 'overlay', 'open', 'echo done'], {'cmd':'session.overlay.open','target':'active','args':{'command':'echo done'}}),
     (['quick', 'show'], {'cmd':'quick','args':{'mode':'show'}}),

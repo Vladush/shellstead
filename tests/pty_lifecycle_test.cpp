@@ -760,6 +760,20 @@ void wheel_routing_vectors() {
         require(f.raw->write_calls() == 0, "stopped session must not write");
     }
 }
+void noop_resize_does_not_bump_revision() {
+    auto state = std::make_shared<State>();
+    PtySession session(std::make_unique<BlockedProcess>(state));
+    SpawnOptions opts;
+    opts.cols = 80;
+    opts.rows = 24;
+    session.spawn(opts);
+    const auto rev_before = session.revision();
+    session.resize(80, 24);
+    require(session.revision() == rev_before, "same-size resize must not bump revision");
+    require(!state->resizing, "same-size resize must not call backend resize");
+    session.stop();
+}
+
 }
 
 
@@ -776,6 +790,7 @@ int main(int argc, char** argv) {
 #endif
         cancellation_precedes_join(); lifecycle_serializes_resize_stop(); backpressure_timeout_recovers();
         spawn_validation_and_failed_queue_reset();
+        noop_resize_does_not_bump_revision();
         wheel_routing_vectors();
 #ifndef _WIN32
         const auto executable = std::filesystem::absolute(args[0]).string();

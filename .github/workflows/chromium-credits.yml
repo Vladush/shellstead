@@ -1,0 +1,36 @@
+name: Chromium credits
+
+# Writes the credits page for one Qt WebEngine version. Start it by hand when
+# the pinned Qt version changes, then commit the two files of the artifact
+# under packaging/chromium-credits/. It downloads the qtwebengine source
+# archive (566 MB for Qt 6.8.3), so it is not part of the normal CI.
+on:
+  workflow_dispatch:
+    inputs:
+      qt_version:
+        description: Qt version, for example 6.8.3
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Generate the page
+        env:
+          QT_VERSION: ${{ inputs.qt_version }}
+        run: python scripts/generate_chromium_credits.py --qt-version "$QT_VERSION" --output-dir "$RUNNER_TEMP/chromium-credits"
+      - name: Upload the page
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: chromium-credits-qt-${{ inputs.qt_version }}
+          path: ${{ runner.temp }}/chromium-credits/
+          if-no-files-found: error

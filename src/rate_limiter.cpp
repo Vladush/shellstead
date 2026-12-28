@@ -5,6 +5,11 @@
 namespace shellstead {
 
 bool RateLimiter::TokenBucket::consume(double burst, double refill_per_sec, std::int64_t now_ms) noexcept {
+    return consume_n(burst, refill_per_sec, 1UZ, now_ms);
+}
+
+bool RateLimiter::TokenBucket::consume_n(double burst, double refill_per_sec, std::size_t count, std::int64_t now_ms) noexcept {
+    if (count == 0UZ) return true;
     if (!initialized) {
         tokens = burst;
         last_ms = now_ms;
@@ -14,8 +19,9 @@ bool RateLimiter::TokenBucket::consume(double burst, double refill_per_sec, std:
         tokens = std::min(burst, tokens + elapsed_sec * refill_per_sec);
         last_ms = now_ms;
     }
-    if (tokens < 1.0) return false;
-    tokens -= 1.0;
+    const auto needed = static_cast<double>(count);
+    if (tokens < needed) return false;
+    tokens -= needed;
     return true;
 }
 
@@ -63,13 +69,21 @@ bool RateLimiter::allow_heartbeat(std::string_view peer_key, std::int64_t now_ms
 }
 
 bool RateLimiter::allow_peer_op(std::string_view peer_key, bool is_external, std::int64_t now_ms) {
+    return allow_peer_ops(peer_key, is_external, 1UZ, now_ms);
+}
+
+bool RateLimiter::allow_peer_ops(std::string_view peer_key, bool is_external, std::size_t count, std::int64_t now_ms) {
+    if (count == 0UZ) return true;
     std::scoped_lock lock(mutex_);
     auto& slot = find_or_evict_locked(peer_key, now_ms);
-    if (!slot.op_bucket.consume(config_.peer_burst, config_.peer_refill_per_sec, now_ms)) {
+    if (!slot.op_bucket.consume_n(config_.peer_burst, config_.peer_refill_per_sec, count, now_ms)) {
         return false;
     }
     if (is_external) {
-        return external_send_bucket_.consume(config_.external_send_burst, config_.external_send_refill_per_sec, now_ms);
+        if (!external_send_bucket_.consume_n(config_.external_send_burst, config_.external_send_refill_per_sec, count, now_ms)) {
+            slot.op_bucket.tokens = std::min(config_.peer_burst, slot.op_bucket.tokens + static_cast<double>(count));
+            return false;
+        }
     }
     return true;
 }

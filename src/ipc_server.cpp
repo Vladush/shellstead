@@ -1,4 +1,5 @@
 #include "shellstead/ipc.hpp"
+#include "shellstead/error_codes.hpp"
 #include "shellstead/raii.hpp"
 #include <algorithm>
 #include <array>
@@ -147,6 +148,121 @@ sockaddr_un unix_address(std::string_view path) {
     return address;
 }
 
+struct DisconnectedBeforeReply final : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+class WakeupHandle {
+public:
+    WakeupHandle() {
+#ifdef _WIN32
+        initialize_network();
+        UniqueSocket listener(create_socket(AF_INET, SOCK_STREAM, 0));
+        if (!listener) throw std::runtime_error("wakeup listener failed");
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        if (::bind(listener.get(), as_sockaddr(addr), sizeof(addr)) != 0 || ::listen(listener.get(), 1) != 0) {
+            throw std::runtime_error("wakeup bind/listen failed");
+        }
+        int len = sizeof(addr);
+        if (getsockname(listener.get(), as_sockaddr(addr), &len) != 0) {
+            throw std::runtime_error("wakeup getsockname failed");
+        }
+        UniqueSocket writer(create_socket(AF_INET, SOCK_STREAM, 0));
+        if (!writer || ::connect(writer.get(), as_sockaddr(addr), sizeof(addr)) != 0) {
+            throw std::runtime_error("wakeup connect failed");
+        }
+        UniqueSocket reader(::accept(listener.get(), nullptr, nullptr));
+        if (!reader) throw std::runtime_error("wakeup accept failed");
+        nonblocking(reader.get());
+        nonblocking(writer.get());
+        read_ = std::move(reader);
+        write_ = std::move(writer);
+#else
+        std::array<int, 2> fds{-1, -1};
+        if (::pipe(fds.data()) != 0) throw std::runtime_error("wakeup pipe failed");
+        (void)::fcntl(fds.at(0), F_SETFD, FD_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        (void)::fcntl(fds.at(1), F_SETFD, FD_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        (void)::fcntl(fds.at(0), F_SETFL, O_NONBLOCK); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        (void)::fcntl(fds.at(1), F_SETFL, O_NONBLOCK); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        read_.reset(fds.at(0));
+        write_.reset(fds.at(1));
+#endif
+    }
+    ~WakeupHandle() noexcept = default;
+    WakeupHandle(const WakeupHandle&) = delete;
+    WakeupHandle& operator=(const WakeupHandle&) = delete;
+    WakeupHandle(WakeupHandle&&) = delete;
+    WakeupHandle& operator=(WakeupHandle&&) = delete;
+
+    void signal() noexcept {
+        // Nonblocking 1-byte write: if the pipe/socket buffer is already full
+        // the monitor is guaranteed to wake and drain it, so EAGAIN is safe.
+        const char byte = 1;
+#ifdef _WIN32
+        (void)send(write_.get(), &byte, 1, 0);
+#else
+        (void)::write(write_.get(), &byte, 1);
+#endif
+    }
+    void drain() noexcept {
+        std::array<char, 64> buf{};
+        for (;;) {
+#ifdef _WIN32
+            const int n = recv(read_.get(), buf.data(), static_cast<int>(buf.size()), 0);
+#else
+            const auto n = ::read(read_.get(), buf.data(), buf.size());
+#endif
+            if (n <= 0) break;
+        }
+    }
+    [[nodiscard]] Socket poll_fd() const noexcept { return read_.get(); }
+
+private:
+#ifdef _WIN32
+    UniqueSocket read_;
+    UniqueSocket write_;
+#else
+    UniqueFd read_;
+    UniqueFd write_;
+#endif
+};
+
+void send_frame_best_effort(Socket socket, std::string_view frame) noexcept {
+#ifdef MSG_NOSIGNAL
+    int flags = MSG_NOSIGNAL;
+#else
+    int flags = 0;
+#endif
+#ifdef MSG_DONTWAIT
+    flags |= MSG_DONTWAIT;
+#endif
+    (void)send(socket, frame.data(), static_cast<int>(frame.size()), flags);
+}
+
+void send_busy_best_effort(Socket socket) noexcept {
+    static constexpr std::string_view busy_frame =
+        "{\"ok\":false,\"error\":\"server busy\",\"code\":\"busy\"}\n";
+    send_frame_best_effort(socket, busy_frame);
+}
+
+bool peer_closed_before_send(Socket socket) noexcept {
+    std::array<PollFd, 1> p{PollFd{socket, POLLIN, 0}};
+    const int ready = poll_fds(p, 0);
+    if (ready < 0) return !again(socket_error());
+    if (ready == 0) return false;
+    if ((p.at(0).revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) return true;
+    if ((p.at(0).revents & POLLIN) != 0) {
+        char byte = 0;
+        const auto n = recv(socket, &byte, 1, MSG_PEEK);
+        if (n == 0) return true;
+        if (n < 0 && !again(socket_error())) return true;
+    }
+    return false;
+}
+
 std::string read_line_buffered(Socket socket, std::string& rx_buffer, std::size_t cap,
                                int timeout_seconds = 5, std::stop_token cancel = {}) {
     if (const auto newline = rx_buffer.find('\n'); newline != std::string::npos) {
@@ -170,7 +286,10 @@ std::string read_line_buffered(Socket socket, std::string& rx_buffer, std::size_
         if (!ready) continue;
         const int n = static_cast<int>(recv(socket, chunk.data(), static_cast<int>(chunk.size()), 0));
         if (n < 0 && again(socket_error())) continue;
-        if (n <= 0) throw std::runtime_error("connection ended before newline");
+        if (n <= 0) {
+            if (rx_buffer.empty()) throw DisconnectedBeforeReply("connection ended before newline");
+            throw std::runtime_error("connection ended mid-frame");
+        }
         rx_buffer.append(chunk.data(), static_cast<std::size_t>(n));
         if (const auto newline = rx_buffer.find('\n'); newline != std::string::npos) {
             if (newline > cap) throw std::runtime_error("JSON frame too large");
@@ -195,6 +314,7 @@ void send_all(Socket socket, std::string_view bytes, int timeout_seconds = 5, st
     int yes = 1;
     setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
 #endif
+    std::size_t sent = 0;
     while (!bytes.empty()) {
         if (cancel.stop_requested()) throw std::runtime_error("request cancelled");
         if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("response write timeout");
@@ -211,7 +331,11 @@ void send_all(Socket socket, std::string_view bytes, int timeout_seconds = 5, st
         const int n = static_cast<int>(send(
             socket, bytes.data(), static_cast<int>(std::min<std::size_t>(bytes.size(), 65536)), flags));
         if (n < 0 && again(socket_error())) continue;
-        if (n <= 0) throw std::runtime_error("socket write failed");
+        if (n <= 0) {
+            if (sent == 0) throw DisconnectedBeforeReply("socket closed before write");
+            throw std::runtime_error("socket write failed");
+        }
+        sent += static_cast<std::size_t>(n);
         bytes.remove_prefix(static_cast<std::size_t>(n));
     }
 }
@@ -379,6 +503,13 @@ struct ControlServer::Impl {
         std::chrono::steady_clock::time_point idle_deadline;
         bool retired = false;
     };
+    struct IngressClient {
+        PendingClient client;
+        std::chrono::steady_clock::time_point deadline;
+        std::size_t scan_offset = 0;
+        bool retired = false;
+    };
+    static constexpr std::size_t max_unauthed_tcp_ingress = 64UZ;
     ServerOptions options;
     ContextHandler handler;
     std::string token;
@@ -389,29 +520,35 @@ struct ControlServer::Impl {
     bool bound = false;
     std::mutex mutex;
     std::condition_variable cv;
-    std::condition_variable deferred_cv;
-    std::condition_variable keepalive_cv;
+    WakeupHandle ingress_wakeup;
+    WakeupHandle deferred_wakeup;
+    WakeupHandle keepalive_wakeup;
     std::deque<PendingClient> unix_pending, tcp_pending;
+    std::deque<IngressClient> incoming_ingress;
+    std::size_t unauthed_tcp_ingress_count = 0;
     std::deque<IdleKeepAlive> incoming_keepalives;
     std::size_t keepalive_count = 0;
     std::size_t active_tcp_workers = 0;
     std::set<Socket> active;
     struct Deferred {
-        UniqueSocket client;
+        PendingClient client;
         std::shared_future<Json> completion;
         std::function<void()> cancel;
         std::string wire;
         std::size_t sent = 0;
         std::chrono::steady_clock::time_point deadline;
+        bool is_viewer = false;
         bool retired = false;
     };
     std::deque<Deferred> incoming_deferred;
     std::size_t deferred_count = 0;
+    std::size_t viewer_deferred_count = 0;
 #ifdef _WIN32
     win::Handle lock;
 #else
     UniqueFd lock;
 #endif
+    std::jthread ingress_monitor;
     std::jthread completion_monitor;
     std::jthread keepalive_monitor;
     std::vector<std::jthread> workers;
@@ -514,9 +651,6 @@ struct ControlServer::Impl {
             nonblocking(unix_listener.get());
         }
         if (options.tcp_port) {
-            token = random_hex(32);
-            if (options.token_path.empty()) options.token_path = fs_string(path.parent_path() / "shellstead.token");
-            write_private_file(options.token_path, token + "\n");
             tcp_listener.reset(create_socket(AF_INET, SOCK_STREAM, 0));
 #ifdef _WIN32
             if (tcp_listener) {
@@ -539,9 +673,15 @@ struct ControlServer::Impl {
             if (getsockname(tcp_listener.get(), as_sockaddr(addr), &len)) throw std::runtime_error("getsockname failed");
             port.store(ntohs(addr.sin_port), std::memory_order_release);
             nonblocking(tcp_listener.get());
+            // Write the token only after bind/listen succeed so a failed start
+            // never overwrites a live daemon's token file.
+            token = random_hex(32);
+            if (options.token_path.empty()) options.token_path = fs_string(path.parent_path() / "shellstead.token");
+            write_private_file(options.token_path, token + "\n");
         }
-        completion_monitor = std::jthread([this] { monitor(); });
         keepalive_monitor = std::jthread([this] { monitor_keepalives(); });
+        completion_monitor = std::jthread([this] { monitor(); });
+        ingress_monitor = std::jthread([this] { monitor_ingress(); });
         for (int i = 0; i < 8; ++i) workers.emplace_back([this] { worker(); });
         const std::size_t pending_cap = std::min<std::size_t>(256UZ, std::max<std::size_t>(64UZ, options.max_deferred_requests + 16UZ));
         acceptor = std::jthread([this, pending_cap] {
@@ -573,17 +713,29 @@ struct ControlServer::Impl {
                     if (!is_tcp.at(i) && !verify_unix_peer(client.get(), peer_pid)) {
                         continue;
                     }
-                    std::scoped_lock guard(mutex);
-                    if (!stopping) {
-                        if (is_tcp.at(i)) {
-                            if (tcp_pending.size() < pending_cap) {
-                                tcp_pending.push_back({std::move(client), PeerCredentials{-1, true}, false, false, {}, {}});
-                                cv.notify_one();
+                    UniqueSocket rejected;
+                    {
+                        std::scoped_lock guard(mutex);
+                        if (!stopping) {
+                            const bool tcp_conn = is_tcp.at(i);
+                            if (tcp_conn && (tcp_pending.size() >= pending_cap ||
+                                             unauthed_tcp_ingress_count >= max_unauthed_tcp_ingress)) {
+                                rejected = std::move(client);
+                            } else if (!tcp_conn && unix_pending.size() >= pending_cap) {
+                                rejected = std::move(client);
+                            } else {
+                                if (tcp_conn) ++unauthed_tcp_ingress_count;
+                                const auto deadline = std::chrono::steady_clock::now() +
+                                    std::chrono::seconds(tcp_conn ? 2 : 5);
+                                incoming_ingress.push_back(
+                                    {{std::move(client), PeerCredentials{peer_pid, tcp_conn}, false, false, {}, {}},
+                                     deadline, 0, false});
+                                ingress_wakeup.signal();
                             }
-                        } else if (unix_pending.size() < pending_cap) {
-                            unix_pending.push_back({std::move(client), PeerCredentials{peer_pid, false}, false, false, {}, {}});
-                            cv.notify_one();
                         }
+                    }
+                    if (rejected) {
+                        send_busy_best_effort(rejected.get());
                     }
                 }
             }
@@ -657,24 +809,31 @@ struct ControlServer::Impl {
                         // Short off-model operations usually finish immediately; avoid the deferred poll interval.
                         response = reply.completion.get();
                     } else {
+                        pending.keep_alive = keep_alive;
+                        const bool is_viewer = reply.is_viewer;
                         {
                             std::scoped_lock transfer(mutex);
-                            if (!stopping && deferred_count < options.max_deferred_requests) {
+                            const bool has_slot = is_viewer
+                                ? (viewer_deferred_count < options.max_viewer_deferred)
+                                : (deferred_count < options.max_deferred_requests);
+                            if (!stopping && has_slot) {
                                 const Socket raw = pending.socket.get();
                                 active.erase(raw);
                                 if (tcp && active_tcp_workers > 0) --active_tcp_workers;
-                                ++deferred_count;
+                                if (is_viewer) ++viewer_deferred_count;
+                                else ++deferred_count;
                                 retire_active.release(); // The monitor now exclusively owns this socket.
                                 incoming_deferred.push_back(
-                                    {std::move(pending.socket), std::move(reply.completion), std::move(reply.cancel),
-                                     {}, 0, {}, false});
+                                    {std::move(pending), std::move(reply.completion), std::move(reply.cancel),
+                                     {}, 0, {}, is_viewer, false});
                                 cv.notify_all();
-                                deferred_cv.notify_one();
+                                deferred_wakeup.signal();
                                 return;
                             }
                         }
                         cancel_reply(reply.cancel);
-                        response = failure(stopping ? "server stopping" : "too many deferred requests");
+                        response = failure(stopping ? "server stopping" : "too many deferred requests",
+                                           stopping ? std::string_view{} : error_code::busy);
                         keep_alive = false;
                     }
                 }
@@ -703,7 +862,153 @@ struct ControlServer::Impl {
                     std::chrono::milliseconds(std::max(100, options.keepalive_idle_ms));
                 incoming_keepalives.push_back({std::move(pending), deadline, false});
                 cv.notify_all();
-                keepalive_cv.notify_one();
+                keepalive_wakeup.signal();
+            }
+        }
+    }
+
+    void monitor_ingress() {
+        std::vector<IngressClient> entries;
+        const std::size_t pending_cap = std::min<std::size_t>(
+            256UZ, std::max<std::size_t>(64UZ, options.max_deferred_requests + 16UZ));
+        std::array<char, 65536> chunk{};
+        for (;;) {
+            bool stop_seen = false;
+            {
+                std::scoped_lock guard(mutex);
+                while (!incoming_ingress.empty()) {
+                    entries.push_back(std::move(incoming_ingress.front()));
+                    incoming_ingress.pop_front();
+                }
+                stop_seen = stopping.load(std::memory_order_relaxed);
+            }
+            if (stop_seen) {
+                std::size_t dropped_unauthed = 0;
+                for (auto& e : entries) {
+                    if (e.client.peer.is_tcp && !e.client.tcp_authed) ++dropped_unauthed;
+                    e.client.socket.reset();
+                }
+                entries.clear();
+                if (dropped_unauthed > 0) {
+                    std::scoped_lock guard(mutex);
+                    unauthed_tcp_ingress_count = (unauthed_tcp_ingress_count >= dropped_unauthed)
+                        ? (unauthed_tcp_ingress_count - dropped_unauthed) : 0;
+                }
+                return;
+            }
+            // Fast-path entries that already hold a complete frame in rx_buffer.
+            const auto now = std::chrono::steady_clock::now();
+            std::vector<PendingClient> ready_unix;
+            std::vector<PendingClient> ready_tcp;
+            std::size_t retired_unauthed = 0;
+            std::size_t retired_count = 0;
+            auto next_deadline = std::chrono::steady_clock::time_point::max();
+            for (auto& entry : entries) {
+                const auto nl = entry.client.rx_buffer.find('\n', entry.scan_offset);
+                if (nl != std::string::npos) {
+                    if (entry.client.peer.is_tcp && !entry.client.tcp_authed) ++retired_unauthed;
+                    if (entry.client.peer.is_tcp) ready_tcp.push_back(std::move(entry.client));
+                    else ready_unix.push_back(std::move(entry.client));
+                    entry.retired = true;
+                    ++retired_count;
+                } else {
+                    entry.scan_offset = entry.client.rx_buffer.size();
+                    if (entry.deadline < next_deadline) next_deadline = entry.deadline;
+                }
+            }
+            if (retired_count == 0) {
+                int wait_ms = -1;
+                if (next_deadline != std::chrono::steady_clock::time_point::max()) {
+                    const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(next_deadline - now).count();
+                    wait_ms = static_cast<int>(std::clamp<std::int64_t>(rem, 1, 1000));
+                }
+                std::vector<PollFd> polls;
+                polls.reserve(entries.size() + 1);
+                polls.push_back({ingress_wakeup.poll_fd(), POLLIN, 0});
+                for (const auto& entry : entries) {
+                    polls.push_back({entry.client.socket.get(), POLLIN, 0});
+                }
+                const int rc = poll_fds(polls, wait_ms);
+                if (rc > 0 && (polls.at(0).revents & POLLIN) != 0) {
+                    ingress_wakeup.drain();
+                } else if (rc < 0 && !again(socket_error())) {
+                    for (std::size_t i = 1; i < polls.size(); ++i) polls.at(i).revents = POLLERR;
+                }
+                const auto after = std::chrono::steady_clock::now();
+                for (std::size_t i = 0; i < entries.size(); ++i) {
+                    auto& entry = entries.at(i);
+                    const auto revents = polls.at(i + 1).revents;
+                    bool drop = after >= entry.deadline || (revents & (POLLERR | POLLNVAL)) != 0;
+                    std::string_view error_frame;
+                    if (!drop && (revents & POLLIN) != 0) {
+                        const int n = static_cast<int>(recv(entry.client.socket.get(), chunk.data(), static_cast<int>(chunk.size()), 0));
+                        if (n > 0) {
+                            entry.client.rx_buffer.append(chunk.data(), static_cast<std::size_t>(n));
+                            const auto nl = entry.client.rx_buffer.find('\n', entry.scan_offset);
+                            if (nl != std::string::npos) {
+                                if (nl > request_limit) {
+                                    error_frame = "{\"ok\":false,\"error\":\"JSON frame too large\"}\n";
+                                    drop = true;
+                                } else {
+                                    if (entry.client.peer.is_tcp && !entry.client.tcp_authed) ++retired_unauthed;
+                                    if (entry.client.peer.is_tcp) ready_tcp.push_back(std::move(entry.client));
+                                    else ready_unix.push_back(std::move(entry.client));
+                                    entry.retired = true;
+                                    ++retired_count;
+                                    continue;
+                                }
+                            } else {
+                                entry.scan_offset = entry.client.rx_buffer.size();
+                                if (entry.client.rx_buffer.size() > request_limit) {
+                                    error_frame = "{\"ok\":false,\"error\":\"JSON frame too large\"}\n";
+                                    drop = true;
+                                }
+                            }
+                        } else if (n == 0 || !again(socket_error())) {
+                            if (n == 0 && !entry.client.rx_buffer.empty()) {
+                                error_frame = "{\"ok\":false,\"error\":\"connection ended mid-frame\"}\n";
+                            }
+                            drop = true;
+                        }
+                    } else if (!drop && (revents & POLLHUP) != 0) {
+                        if (!entry.client.rx_buffer.empty()) {
+                            error_frame = "{\"ok\":false,\"error\":\"connection ended mid-frame\"}\n";
+                        }
+                        drop = true;
+                    }
+                    if (drop) {
+                        if (!error_frame.empty() && entry.client.socket) {
+                            send_frame_best_effort(entry.client.socket.get(), error_frame);
+                        }
+                        if (entry.client.peer.is_tcp && !entry.client.tcp_authed) ++retired_unauthed;
+                        entry.client.socket.reset();
+                        entry.retired = true;
+                        ++retired_count;
+                    }
+                }
+            }
+            if (retired_count > 0) {
+                std::erase_if(entries, [](const IngressClient& e) { return e.retired; });
+                std::vector<UniqueSocket> overflow;
+                {
+                    std::scoped_lock guard(mutex);
+                    if (retired_unauthed > 0) {
+                        unauthed_tcp_ingress_count = (unauthed_tcp_ingress_count >= retired_unauthed)
+                            ? (unauthed_tcp_ingress_count - retired_unauthed) : 0;
+                    }
+                    for (auto& c : ready_unix) {
+                        if (!stopping && unix_pending.size() < pending_cap) unix_pending.push_back(std::move(c));
+                        else overflow.push_back(std::move(c.socket));
+                    }
+                    for (auto& c : ready_tcp) {
+                        if (!stopping && tcp_pending.size() < pending_cap) tcp_pending.push_back(std::move(c));
+                        else overflow.push_back(std::move(c.socket));
+                    }
+                    if (!ready_unix.empty() || !ready_tcp.empty()) cv.notify_all();
+                }
+                for (auto& s : overflow) {
+                    if (s) send_busy_best_effort(s.get());
+                }
             }
         }
     }
@@ -711,17 +1016,10 @@ struct ControlServer::Impl {
     void monitor_keepalives() {
         std::vector<IdleKeepAlive> entries;
         entries.reserve(options.max_keepalive_connections);
-        const std::size_t pending_cap = std::min<std::size_t>(
-            256UZ, std::max<std::size_t>(64UZ, options.max_deferred_requests + 16UZ));
         for (;;) {
             bool stop_seen = false;
             {
-                std::unique_lock guard(mutex);
-                if (entries.empty()) {
-                    keepalive_cv.wait(guard, [this] {
-                        return stopping || !incoming_keepalives.empty();
-                    });
-                }
+                std::scoped_lock guard(mutex);
                 while (!incoming_keepalives.empty()) {
                     entries.push_back(std::move(incoming_keepalives.front()));
                     incoming_keepalives.pop_front();
@@ -738,22 +1036,34 @@ struct ControlServer::Impl {
                 }
                 return;
             }
-            if (entries.empty()) continue;
+            const auto now = std::chrono::steady_clock::now();
+            auto next_deadline = std::chrono::steady_clock::time_point::max();
+            for (const auto& entry : entries) {
+                if (entry.idle_deadline < next_deadline) next_deadline = entry.idle_deadline;
+            }
+            int wait_ms = -1;
+            if (next_deadline != std::chrono::steady_clock::time_point::max()) {
+                const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(next_deadline - now).count();
+                wait_ms = static_cast<int>(std::clamp<std::int64_t>(rem, 1, 1000));
+            }
             std::vector<PollFd> polls;
-            polls.reserve(entries.size());
+            polls.reserve(entries.size() + 1);
+            polls.push_back({keepalive_wakeup.poll_fd(), POLLIN, 0});
             for (const auto& entry : entries) {
                 polls.push_back({entry.client.socket.get(), POLLIN, 0});
             }
-            if (poll_fds(polls, 5) < 0 && !again(socket_error())) {
-                for (auto& p : polls) p.revents = POLLERR;
+            const int rc = poll_fds(polls, wait_ms);
+            if (rc > 0 && (polls.at(0).revents & POLLIN) != 0) {
+                keepalive_wakeup.drain();
+            } else if (rc < 0 && !again(socket_error())) {
+                for (std::size_t i = 1; i < polls.size(); ++i) polls.at(i).revents = POLLERR;
             }
-            const auto now = std::chrono::steady_clock::now();
-            std::vector<PendingClient> ready_unix;
-            std::vector<PendingClient> ready_tcp;
+            const auto after = std::chrono::steady_clock::now();
+            std::vector<PendingClient> ready_ingress;
             std::size_t retired_count = 0;
             for (std::size_t i = 0; i < entries.size(); ++i) {
                 auto& entry = entries.at(i);
-                const auto revents = polls.at(i).revents;
+                const auto revents = polls.at(i + 1).revents;
                 const bool has_buffered = !entry.client.rx_buffer.empty();
                 const bool has_error = !has_buffered && (revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
                 if (has_error) {
@@ -774,13 +1084,12 @@ struct ControlServer::Impl {
                         }
                         if (n < 0) continue;
                     }
-                    if (entry.client.peer.is_tcp) ready_tcp.push_back(std::move(entry.client));
-                    else ready_unix.push_back(std::move(entry.client));
+                    ready_ingress.push_back(std::move(entry.client));
                     entry.retired = true;
                     ++retired_count;
                     continue;
                 }
-                if (now >= entry.idle_deadline) {
+                if (after >= entry.idle_deadline) {
                     entry.client.socket.reset();
                     entry.retired = true;
                     ++retired_count;
@@ -790,12 +1099,14 @@ struct ControlServer::Impl {
                 std::erase_if(entries, [](const IdleKeepAlive& entry) { return entry.retired; });
                 std::scoped_lock guard(mutex);
                 keepalive_count -= retired_count;
-                for (auto& c : ready_unix) {
-                    if (!stopping && unix_pending.size() < pending_cap) unix_pending.push_back(std::move(c));
+                for (auto& c : ready_ingress) {
+                    if (!stopping) {
+                        const auto deadline = std::chrono::steady_clock::now() +
+                            std::chrono::seconds(c.peer.is_tcp ? 2 : 5);
+                        incoming_ingress.push_back({std::move(c), deadline, 0, false});
+                    }
                 }
-                for (auto& c : ready_tcp) {
-                    if (!stopping && tcp_pending.size() < pending_cap) tcp_pending.push_back(std::move(c));
-                }
+                if (!ready_ingress.empty()) ingress_wakeup.signal();
                 cv.notify_all();
             }
         }
@@ -805,16 +1116,13 @@ struct ControlServer::Impl {
         // Only this thread closes or polls admitted sockets. stop() never closes
         // them, so an fd cannot be reused underneath a monitor poll snapshot.
         std::vector<Deferred> entries;
-        entries.reserve(options.max_deferred_requests);
+        entries.reserve(options.max_deferred_requests + options.max_viewer_deferred);
         std::size_t buffered = 0;
         auto stop_deadline = std::chrono::steady_clock::time_point::max();
         for (;;) {
             bool stop_seen = false;
             {
-                std::unique_lock guard(mutex);
-                if (entries.empty()) {
-                    deferred_cv.wait(guard, [this] { return stopping || !incoming_deferred.empty(); });
-                }
+                std::scoped_lock guard(mutex);
                 while (!incoming_deferred.empty()) {
                     entries.push_back(std::move(incoming_deferred.front()));
                     incoming_deferred.pop_front();
@@ -827,28 +1135,35 @@ struct ControlServer::Impl {
             }
             if (entries.empty()) {
                 if (stop_seen) return;
+                std::array<PollFd, 1> wp{PollFd{deferred_wakeup.poll_fd(), POLLIN, 0}};
+                if (poll_fds(wp, -1) > 0 && (wp.at(0).revents & POLLIN) != 0) {
+                    deferred_wakeup.drain();
+                }
                 continue;
             }
             std::vector<PollFd> polls;
-            polls.reserve(entries.size());
+            polls.reserve(entries.size() + 1);
+            polls.push_back({deferred_wakeup.poll_fd(), POLLIN, 0});
             for (const auto& entry : entries) {
-                polls.push_back({entry.client.get(), static_cast<short>(POLLIN | (entry.wire.empty() ? 0 : POLLOUT)), 0});
+                polls.push_back({entry.client.socket.get(), static_cast<short>(POLLIN | (entry.wire.empty() ? 0 : POLLOUT)), 0});
             }
-            // Futures have no socket readiness notification. The bounded poll
-            // also detects their completion and new arrivals within 5 ms.
-            if (poll_fds(polls, 5) < 0 && !again(socket_error())) {
-                for (auto& p : polls) p.revents = POLLERR;
+            // Futures have no socket readiness notification; bounded 5 ms wait only when deferred requests exist.
+            const int rc = poll_fds(polls, 5);
+            if (rc > 0 && (polls.at(0).revents & POLLIN) != 0) {
+                deferred_wakeup.drain();
+            } else if (rc < 0 && !again(socket_error())) {
+                for (std::size_t i = 1; i < polls.size(); ++i) polls.at(i).revents = POLLERR;
             }
-            std::size_t retired_count = 0;
+            std::size_t retired_agent = 0;
+            std::size_t retired_viewer = 0;
             for (std::size_t i = 0; i < entries.size(); ++i) {
-                auto& entry = entries[i];
-                const auto ready = polls[i].revents;
+                auto& entry = entries.at(i);
+                const auto ready = polls.at(i + 1).revents;
                 bool remove = (ready & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+                bool completed_cleanly = false;
                 if (!remove && (ready & POLLIN)) {
                     char byte = 0;
-                    const auto n = recv(entry.client.get(), &byte, 1, MSG_PEEK);
-                    // There is exactly one request per connection. EOF and
-                    // trailing input both abandon this deferred response.
+                    const auto n = recv(entry.client.socket.get(), &byte, 1, MSG_PEEK);
                     remove = n >= 0 || !again(socket_error());
                 }
                 if (!remove && entry.completion.valid()) {
@@ -875,18 +1190,19 @@ struct ControlServer::Impl {
                     if (std::chrono::steady_clock::now() >= std::min(entry.deadline, stop_deadline)) {
                         remove = true;
                     } else {
-                        // One nonblocking chunk per entry per pass: a slow
-                        // reader cannot monopolize the completion service.
 #ifdef MSG_NOSIGNAL
                         constexpr int flags = MSG_NOSIGNAL;
 #else
                         constexpr int flags = 0;
 #endif
                         const auto remaining = std::string_view(entry.wire).substr(entry.sent, 65536);
-                        const auto n = send(entry.client.get(), remaining.data(), static_cast<int>(remaining.size()), flags);
+                        const auto n = send(entry.client.socket.get(), remaining.data(), static_cast<int>(remaining.size()), flags);
                         if (n > 0) {
                             entry.sent += static_cast<std::size_t>(n);
-                            remove = entry.sent == entry.wire.size();
+                            if (entry.sent == entry.wire.size()) {
+                                remove = true;
+                                completed_cleanly = true;
+                            }
                         } else if (!n || !again(socket_error())) {
                             remove = true;
                         }
@@ -895,15 +1211,30 @@ struct ControlServer::Impl {
                 if (remove) {
                     cancel_reply(entry.cancel); // No transport mutex is held.
                     buffered -= entry.wire.size();
-                    entry.client.reset();
+                    if (completed_cleanly && entry.client.keep_alive && !stopping.load(std::memory_order_relaxed)) {
+                        std::scoped_lock transfer(mutex);
+                        if (!stopping && keepalive_count < options.max_keepalive_connections) {
+                            ++keepalive_count;
+                            const auto deadline = std::chrono::steady_clock::now() +
+                                std::chrono::milliseconds(std::max(100, options.keepalive_idle_ms));
+                            incoming_keepalives.push_back({std::move(entry.client), deadline, false});
+                            keepalive_wakeup.signal();
+                        } else {
+                            entry.client.socket.reset();
+                        }
+                    } else {
+                        entry.client.socket.reset();
+                    }
                     entry.retired = true;
-                    ++retired_count;
+                    if (entry.is_viewer) ++retired_viewer;
+                    else ++retired_agent;
                 }
             }
-            if (retired_count > 0) {
+            if (retired_agent > 0 || retired_viewer > 0) {
                 std::erase_if(entries, [](const Deferred& entry) { return entry.retired; });
                 std::scoped_lock guard(mutex);
-                deferred_count -= retired_count;
+                deferred_count -= retired_agent;
+                viewer_deferred_count -= retired_viewer;
                 cv.notify_all();
             }
         }
@@ -916,16 +1247,15 @@ struct ControlServer::Impl {
             stopping = true;
         }
         cv.notify_all();
-        deferred_cv.notify_all();
-        keepalive_cv.notify_all();
+        ingress_wakeup.signal();
+        deferred_wakeup.signal();
+        keepalive_wakeup.signal();
         if (acceptor.joinable()) acceptor.join();
-        if (keepalive_monitor.joinable()) keepalive_monitor.join();
+        if (ingress_monitor.joinable()) ingress_monitor.join();
         {
             std::unique_lock guard(mutex);
             unix_pending.clear();
             tcp_pending.clear();
-            incoming_keepalives.clear();
-            keepalive_count = 0;
             // Give already-dispatched short replies (including shutdown) a bounded flush window.
             cv.wait_for(guard, std::chrono::milliseconds(100), [this] { return active.empty(); });
             write_stop.request_stop();
@@ -933,7 +1263,17 @@ struct ControlServer::Impl {
         }
         for (auto& w : workers) if (w.joinable()) w.join();
         workers.clear();
+        // Join completion_monitor BEFORE keepalive_monitor so neither workers nor
+        // completion_monitor can push into incoming_keepalives after it exits.
         if (completion_monitor.joinable()) completion_monitor.join();
+        if (keepalive_monitor.joinable()) keepalive_monitor.join();
+        {
+            std::scoped_lock guard(mutex);
+            incoming_keepalives.clear();
+            keepalive_count = 0;
+        }
+        secure_zero(std::as_writable_bytes(std::span<char>(token.data(), token.size())));
+        token.clear();
         unix_listener.reset();
         tcp_listener.reset();
         if (bound) {
@@ -1042,7 +1382,7 @@ void KeepAliveClient::close() noexcept {
     impl_->rx_buffer.clear();
 }
 
-std::string KeepAliveClient::rpc(const Json& request, int timeout_seconds, std::stop_token cancel) {
+std::string KeepAliveClient::rpc(const Json& request, int timeout_seconds, std::stop_token cancel, bool read_only) {
     Json framed_req = request;
     framed_req["keepAlive"] = true;
     auto payload = framed_req.dump();
@@ -1050,17 +1390,22 @@ std::string KeepAliveClient::rpc(const Json& request, int timeout_seconds, std::
     payload.push_back('\n');
 
     std::scoped_lock lock(impl_->mutex);
-    const bool reused = static_cast<bool>(impl_->socket);
+    bool reused = static_cast<bool>(impl_->socket);
+    // Detect already-closed idle sockets BEFORE sending any bytes so even
+    // mutating RPCs reconnect cleanly without risking duplicate execution.
+    if (reused && impl_->rx_buffer.empty() && peer_closed_before_send(impl_->socket.get())) {
+        impl_->socket.reset();
+        reused = false;
+    }
     if (!reused) {
         impl_->connect_locked(timeout_seconds, cancel);
     }
     try {
         return impl_->send_once(payload, timeout_seconds, cancel);
-    } catch (const std::exception&) {
+    } catch (const DisconnectedBeforeReply&) {
         impl_->socket.reset();
         impl_->rx_buffer.clear();
-        if (!reused || cancel.stop_requested()) throw;
-        // Reconnect once if the server closed an idle keep-alive socket.
+        if (!reused || !read_only || cancel.stop_requested()) throw;
         impl_->connect_locked(timeout_seconds, cancel);
         try {
             return impl_->send_once(payload, timeout_seconds, cancel);
@@ -1069,6 +1414,10 @@ std::string KeepAliveClient::rpc(const Json& request, int timeout_seconds, std::
             impl_->rx_buffer.clear();
             throw;
         }
+    } catch (...) {
+        impl_->socket.reset();
+        impl_->rx_buffer.clear();
+        throw;
     }
 }
 

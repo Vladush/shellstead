@@ -242,6 +242,9 @@ def run(opts):
                 ('workspace.close', 'active'),
                 ('restore.clear', None),
                 ('shellstead.attach', None),
+                # Aliases of denied commands are denied under their canonical name.
+                ('daemon.stop', None),
+                ('workspace.delete', 'active'),
             ):
                 denied_reply = rpc_with_pane_token(denied_cmd, target=denied_target, ok=False)
                 assert denied_reply.get('code') == 'identity_mismatch', (denied_cmd, denied_reply)
@@ -252,6 +255,24 @@ def run(opts):
             ]})
             assert batched_denied['succeeded'] == 0 and batched_denied['failed'] == 3, batched_denied
             assert all(not r['ok'] and r.get('code') == 'identity_mismatch' for r in batched_denied['results']), batched_denied
+            # The batch gate must see the canonical name too. Without that, the
+            # aliases pass the gate and the first one stops the daemon.
+            aliased_denied = rpc_with_pane_token('batch', {'ops': [
+                {'cmd': 'daemon.stop'},
+                {'cmd': 'shutdown'},
+                {'cmd': 'workspace.delete', 'target': 'active'},
+            ]})
+            assert aliased_denied['succeeded'] == 0 and aliased_denied['failed'] == 3, aliased_denied
+            assert all(not r['ok'] and r.get('code') == 'identity_mismatch' for r in aliased_denied['results']), aliased_denied
+            assert call('version')['app'] == 'shellstead', 'daemon must still run after the refused aliases'
+            # A sub-operation that is not valid fails alone; the others still run.
+            mixed_batch = rpc_with_pane_token('batch', {'ops': [
+                {'cmd': 'version'},
+                {'cmd': 'no.such.command'},
+                {'cmd': 'version', 'args': {'block': 'yes'}},
+                {'cmd': 'version'},
+            ]})
+            assert [r['ok'] for r in mixed_batch['results']] == [True, False, False, True], mixed_batch
             # CLI fail-closed when SHELLSTEAD_PANE_TOKEN_FILE is unreadable.
             cli_env = os.environ.copy()
             cli_env['SHELLSTEAD_PANE_TOKEN_FILE'] = str(Path(directory) / 'missing-pane.tok')
@@ -264,13 +285,18 @@ def run(opts):
             ver_with_unread = rpc_with_pane_token('version', raw_envelope=True)
             assert ver_with_unread.get('unread') == 1, ver_with_unread
             # Rate limit enforcement for pane tokens inside batch (burst is 60, 3x32=96 ops).
+            # Whole batch is refused upfront when insufficient tokens remain (no half-executed batch).
             saw_pane_rate_limit = False
+            rl_env = None
             for _ in range(3):
-                rl_batch = rpc_with_pane_token('batch', {'ops': [{'cmd': 'version'} for _ in range(32)]})
-                if any(not r['ok'] and r.get('code') == 'rate_limited' for r in rl_batch['results']):
+                rl_payload = {'cmd': 'batch', 'args': {'ops': [{'cmd': 'version'} for _ in range(32)]}, 'token': host.token, 'paneToken': pane_tok}
+                with socket.create_connection(('127.0.0.1', host.port), timeout=10) as conn:
+                    conn.sendall((json.dumps(rl_payload) + '\n').encode('utf-8'))
+                    rl_env = json.loads(conn.makefile('rb').readline())
+                if not rl_env.get('ok') and rl_env.get('code') == 'rate_limited':
                     saw_pane_rate_limit = True
                     break
-            assert saw_pane_rate_limit, 'expected rate_limited from pane batch burst'
+            assert saw_pane_rate_limit, f'expected whole-batch rate_limited from pane batch burst, got {rl_env}'
             call('session.type',{'text':'exit 0\r\n' if os.name=='nt' else 'exit 0\n'},ephemeral)
             eventually(lambda: next(s for s in host.sessions() if s['id']==ephemeral)['surfaces'][0]['exited'])
             # Zero grace window: exited pane token -> read-only version.identity stale=True, operational RPCs -> stale_pane_token.
@@ -463,9 +489,11 @@ def run(opts):
             marker = 'SHELLSTEAD_GREP_MARKER_1B'
             call('session.type',{'text':f'echo {marker}\r\n' if os.name=='nt' else f'echo {marker}\n'},sid)
             eventually(lambda: marker in call('session.text',{'grep':marker},sid)['text'])
-            cur = call('session.text',{'all':True},sid)
-            tail_after = call('session.text',{'sinceLine':cur['totalLines']},sid)
-            assert tail_after['text']==''
+            def steady_tail_empty():
+                cur = call('session.text',{'all':True},sid)
+                tail_after = call('session.text',{'sinceLine':cur['totalLines']},sid)
+                return tail_after['revision']==cur['revision'] and tail_after['text']==''
+            eventually(steady_tail_empty)
             ws=call('workspace.new',{'name':'work'})['id']
             call('workspace.rename',{'name':'renamed-space'},ws)
             call('workspace.select',{},ws)

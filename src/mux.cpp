@@ -63,7 +63,17 @@ constexpr std::size_t message_waiter_limit = 64;
     std::error_code ec;
     const auto raw_path = fs_path(raw_cwd);
     if (!std::filesystem::is_directory(raw_path, ec) || ec) return std::nullopt;
-    auto abs = std::filesystem::absolute(raw_path, ec);
+    const bool has_parent_segment = std::ranges::any_of(raw_path, [](const auto& part) { return part == ".."; });
+    std::filesystem::path abs;
+    if (has_parent_segment) {
+        abs = std::filesystem::canonical(raw_path, ec);
+        if (ec) {
+            ec.clear();
+            abs = std::filesystem::absolute(raw_path, ec);
+        }
+    } else {
+        abs = std::filesystem::absolute(raw_path, ec);
+    }
     if (ec) return std::nullopt;
     abs = abs.lexically_normal();
     if (abs.filename().empty() && abs.has_parent_path() && abs != abs.root_path()) {
@@ -338,6 +348,10 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
 
     struct Session {
         std::string id = uuid(), name, cwd, color, parent;
+        // The directory from the saved layout while the restore could not use it
+        // (missing, or it cannot be entered). The layout keeps it, so one start
+        // without the drive does not replace it by the fallback for good.
+        std::string saved_cwd;
         PaneStatus status = PaneStatus::idle;
         std::shared_ptr<Pane> primary, split, scratch;
         bool split_visible = false, scratch_visible = false, split_focused = false;
@@ -445,8 +459,156 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         std::string window, platform;
         bool webengine = false;
         Clock::time_point seen = Clock::now();
-        std::uint64_t metadata_revision = 0; // last full snapshot offered to this lease
+        std::uint64_t metadata_revision = 0;
+        Clock::time_point last_snapshot_reply;
     };
+    struct SnapshotWaiter {
+        std::string id = uuid();
+        std::string client_id;
+        std::string window_id;
+        bool opted_in = false;
+        std::uint64_t since_revision = 0;
+        PtySession::FrameFormat frame_format = PtySession::FrameFormat::Cells;
+        std::vector<std::pair<std::string, std::uint64_t>> requested_frames;
+        Clock::time_point min_reply_at;
+        Clock::time_point deadline = Clock::time_point::max();
+        std::promise<Json> promise;
+        std::shared_future<Json> future = promise.get_future().share();
+    };
+    struct TextWaiter {
+        std::string id = uuid();
+        std::shared_ptr<Pane> pane;
+        std::string sid;
+        SplitAxis axis = SplitAxis::vertical;
+        Json args;
+        std::uint64_t after_revision = 0;
+        Clock::time_point deadline = Clock::time_point::max();
+        std::promise<Json> promise;
+        std::shared_future<Json> future = promise.get_future().share();
+    };
+    struct EventWaiter {
+        std::string id = uuid();
+        std::optional<std::pair<std::string, std::uint64_t>> cursor;
+        std::set<std::string, std::less<>> kinds;
+        std::size_t limit = 100;
+        Clock::time_point deadline = Clock::time_point::max();
+        std::promise<Json> promise;
+        std::shared_future<Json> future = promise.get_future().share();
+    };
+    struct ReadySnapshotWaiter {
+        std::shared_ptr<SnapshotWaiter> waiter;
+        Json payload;
+        std::vector<std::pair<std::shared_ptr<Pane>, std::uint64_t>> captures;
+        PtySession::FrameFormat frame_format = PtySession::FrameFormat::Cells;
+    };
+    struct ReadyEventWaiter {
+        std::shared_ptr<EventWaiter> waiter;
+        Json payload;
+    };
+
+    [[nodiscard]] Json build_snapshot_metadata_locked(const Window& w, Client& client, bool opted_in, bool metadata) {
+        Json payload = {{"revision", revision}, {"window", w.id}, {"frames", Json::array()}};
+        if (opted_in) payload["metadataIncluded"] = metadata;
+        if (metadata) {
+            const auto tree_snapshot = cached_tree(w);
+            payload.update({{"run", events.run()}, {"activation", w.activation}, {"ui", w.ui}, {"geometry", w.geometry}, {"windowName", w.name},
+                {"selectedWindow", selected_window}, {"tree", *tree_snapshot}, {"selected", w.selected},
+                {"quickVisible", quick_visible && quick_window == w.id}, {"quickPane", quick ? quick->id : ""},
+                {"quickPrefs", quick_prefs}, {"quickStatus", quick ? status_name(quick->status) : "idle"},
+                {"dialogs", Json::array()}, {"windows", Json::array()}, {"notifications", Json::array()}});
+            if (quick_window == w.id) {
+                payload["quickActivationToken"] = quick_activation_token;
+                payload["quickActivationSeq"] = quick_activation_seq;
+            }
+            for (const auto& win : windows) payload["windows"].push_back({{"id", win.id}, {"name", win.name}});
+            for (const auto& [id, j] : jobs) {
+                if (!j->done && j->kind != JobKind::overlay && j->window == w.id) {
+                    payload["dialogs"].push_back({{"id", j->id}, {"kind", job_kind_name(j->kind)}, {"args", j->args}});
+                }
+            }
+            for (const auto& notification : notifications) {
+                if (notification.at("window") == w.id) payload["notifications"].push_back(notification);
+            }
+            client.metadata_revision = revision;
+        }
+        return payload;
+    }
+
+    [[nodiscard]] static Json format_session_text(const std::shared_ptr<Pane>& p, const std::string& sid,
+                                                  SplitAxis axis, const Json& args) {
+        const auto rev = p->terminal.revision();
+        const auto idle_ms = p->terminal.idle_ms();
+        const auto status = status_name(p->status);
+        if (args.contains("afterRevision") && args.at("afterRevision").get<std::uint64_t>() == rev) {
+            return success({{"id", sid}, {"pane", p->role}, {"position", pane_position(axis, p->role)}, {"paneID", p->id},
+                {"revision", rev}, {"unchanged", true}, {"idleMs", idle_ms}, {"text", ""},
+                {"status", status}, {"paneStatus", status}});
+        }
+        const bool full_dump = args.value("all", false) || args.contains("lines") ||
+            args.contains("sinceLine") || args.contains("grep");
+        auto text = p->terminal.dump_text(full_dump);
+        const bool trailing_newline = !text.empty() && text.back() == '\n';
+        std::vector<std::string_view> all_lines;
+        {
+            std::string_view sv(text);
+            if (trailing_newline) sv.remove_suffix(1);
+            if (!sv.empty()) {
+                std::size_t start = 0;
+                while (start <= sv.size()) {
+                    const auto nl = sv.find('\n', start);
+                    if (nl == std::string_view::npos) {
+                        all_lines.push_back(sv.substr(start));
+                        break;
+                    }
+                    all_lines.push_back(sv.substr(start, nl - start));
+                    start = nl + 1;
+                }
+            }
+        }
+        const std::size_t total_lines = all_lines.size();
+        std::size_t begin_line = 0;
+        bool truncated = false;
+        if (args.contains("lines")) {
+            const int count = args.at("lines");
+            if (count < 1) return failure("lines must be positive");
+            const auto take = static_cast<std::size_t>(count);
+            begin_line = total_lines > take ? total_lines - take : 0UZ;
+        } else if (args.contains("sinceLine")) {
+            const auto since = args.at("sinceLine").get<std::size_t>();
+            if (since > total_lines) {
+                truncated = true;
+                begin_line = 0UZ;
+            } else {
+                if (since < total_lines && total_lines >= 20000UZ) truncated = true;
+                begin_line = since;
+            }
+        }
+        const bool has_grep = args.contains("grep");
+        const std::string grep_needle = has_grep ? args.at("grep").get<std::string>() : std::string{};
+        if (begin_line > 0 || has_grep) {
+            constexpr std::size_t max_grep_matches = 2000UZ;
+            std::size_t match_count = 0;
+            std::string filtered;
+            for (std::size_t i = begin_line; i < total_lines; ++i) {
+                const auto line = all_lines.at(i);
+                if (has_grep && line.find(grep_needle) == std::string_view::npos) continue;
+                if (has_grep && match_count >= max_grep_matches) {
+                    truncated = true;
+                    break;
+                }
+                if (!filtered.empty()) filtered.push_back('\n');
+                filtered.append(line);
+                ++match_count;
+            }
+            if (!filtered.empty() && trailing_newline) filtered.push_back('\n');
+            text = std::move(filtered);
+        }
+        Json out = {{"id", sid}, {"pane", p->role}, {"position", pane_position(axis, p->role)}, {"paneID", p->id},
+            {"revision", rev}, {"unchanged", false}, {"idleMs", idle_ms}, {"totalLines", total_lines},
+            {"text", std::move(text)}, {"status", status}, {"paneStatus", status}};
+        if (truncated) out["truncated"] = true;
+        return success(std::move(out));
+    }
 
     struct ReadyMsgWaiter {
         std::shared_ptr<MessageWaiter> waiter;
@@ -491,6 +653,13 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
     std::map<std::string, std::shared_ptr<Job>, std::less<>> jobs;
     std::deque<std::string> completed;
     std::map<std::string, Client, std::less<>> clients;
+    std::map<std::string, std::shared_ptr<SnapshotWaiter>, std::less<>> snapshot_waiters;
+    std::map<std::string, std::shared_ptr<TextWaiter>, std::less<>> text_waiters;
+    std::map<std::string, std::shared_ptr<EventWaiter>, std::less<>> event_waiters;
+    // Leaf wakeup state for wait_for_tick(); never nest mutex inside tick_wakeup_mutex.
+    std::mutex tick_wakeup_mutex;
+    std::condition_variable tick_cv;
+    std::atomic<bool> tick_pending{false};
     Json quick_prefs = default_quick_prefs();
     std::shared_ptr<Pane> quick;
     std::string quick_window;
@@ -589,16 +758,33 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         });
     }
 
+    void wake_tick() noexcept {
+        tick_pending.store(true, std::memory_order_release);
+        std::scoped_lock lock(tick_wakeup_mutex);
+        tick_cv.notify_one();
+    }
+
+    void wait_for_tick(std::chrono::milliseconds max_wait) {
+        if (tick_pending.exchange(false, std::memory_order_acq_rel)) return;
+        std::unique_lock lock(tick_wakeup_mutex);
+        tick_cv.wait_for(lock, max_wait, [this] {
+            return tick_pending.load(std::memory_order_acquire);
+        });
+        tick_pending.store(false, std::memory_order_release);
+    }
+
     void changed() noexcept {
         ++revision;
         ++metadata_revision.value;
         tree_dirty = true;
+        wake_tick();
     }
     void persisted_changed() noexcept {
         ++revision;
         ++metadata_revision.value;
         layout_dirty = true;
         tree_dirty = true;
+        wake_tick();
     }
 
     static void notify_ready_msg_waiters(std::vector<ReadyMsgWaiter> ready) noexcept {
@@ -765,7 +951,11 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
 
     std::size_t close_session(Window& w, const std::shared_ptr<Session>& s) {
         auto capture = [](const std::shared_ptr<Session>& item) -> Json {
-            return {{"id", uuid()}, {"name", item->name}, {"cwd", item->cwd}, {"command", item->primary->command},
+            // A session that fell back at the restore is remembered with its saved
+            // directory. With the fallback, reopening it would run the saved command
+            // in the wrong directory; this way it fails until the directory is back.
+            return {{"id", uuid()}, {"name", item->name},
+                {"cwd", item->saved_cwd.empty() ? item->cwd : item->saved_cwd}, {"command", item->primary->command},
                 {"split", bool(item->split)}, {"axis", axis_name(item->axis)}, {"ratio", item->ratio},
                 {"scratch", bool(item->scratch)},
                 {"splitCommand", item->split ? item->split->command : ""},
@@ -1195,6 +1385,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         // The callback must never acquire the last Pane owner and destroy/join
         // its own PTY reader/waiter thread during concurrent session closure.
         pane->terminal.set_theme(light);
+        pane->terminal.set_revision_observer([weak = weak_from_this()] {
+            if (const auto self = weak.lock()) self->wake_tick();
+        });
         if (options.before_spawn) options.before_spawn();
         pane->terminal.spawn(opts, [state = pane->exit_state](int code) {
             state->code = code;
@@ -2016,7 +2209,8 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                 if (!ws.info.empty()) space["info"] = ws.info;
                 for (const auto& s : ws.sessions) {
                     Json item = {{"id", s->id}, {"parent", s->parent},
-                        {"name", s->name}, {"cwd", s->cwd}, {"command", s->primary->command}, {"split", bool(s->split)},
+                        {"name", s->name}, {"cwd", s->saved_cwd.empty() ? s->cwd : s->saved_cwd},
+                        {"command", s->primary->command}, {"split", bool(s->split)},
                         {"splitVisible", s->split_visible}, {"splitCommand", s->split ? s->split->command : ""},
                         {"axis", axis_name(s->axis)}, {"ratio", s->ratio}, {"scratch", bool(s->scratch)},
                         {"scratchCommand", s->scratch ? s->scratch->command : ""}};
@@ -2050,11 +2244,12 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         ensure_pane_token_dir();
         if (!options.socket.empty()) {
             const auto state_dir = fs_path(options.socket).parent_path();
-            hook_runner.configure_environment(options.child_endpoint, fs_string(state_dir));
+            hook_runner.configure_environment(options.child_endpoint, fs_string(state_dir), options.token_file);
             try { (void)hook_runner.load_file(state_dir / "hooks.conf"); } catch (const std::exception&) {}
         }
         events.set_observer([this](const Json& ev, std::string_view run_id) {
             hook_runner.enqueue(ev, run_id);
+            wake_tick();
         });
         orphan_sweeper = std::jthread([root = panes_token_root, run = events.run()] {
             sweep_orphan_pane_token_dirs(root, run);
@@ -2110,36 +2305,71 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
                     for (const auto& saved_s : saved_ws.at("sessions")) {
                         auto s = std::make_shared<Session>();
                         s->name = saved_s.value("name", "shell");
+                        // The session starts in the default directory, and the saved one
+                        // stays in the layout for a later start.
+                        bool cwd_fell_back = false;
+                        const auto fall_back = [&](const std::string& unusable, std::string_view why) {
+                            std::cerr << "shellstead-muxd: saved cwd '" << unusable
+                                      << "' for session '" << s->name << "' " << why
+                                      << "; falling back to '" << default_cwd << "'\n";
+                            s->saved_cwd = unusable;
+                            s->cwd = default_cwd;
+                            cwd_fell_back = true;
+                        };
                         if (saved_s.contains("cwd")) {
                             const auto& raw_cwd = saved_s.at("cwd").get_ref<const std::string&>();
                             if (const auto valid_cwd = normalize_existing_directory(raw_cwd)) {
                                 s->cwd = *valid_cwd;
                             } else {
-                                std::cerr << "shellstead-muxd: saved cwd '" << raw_cwd
-                                          << "' for session '" << s->name
-                                          << "' is unavailable; falling back to '" << default_cwd << "'\n";
-                                s->cwd = default_cwd;
+                                fall_back(raw_cwd, "is unavailable");
                             }
                         } else {
                             s->cwd = default_cwd;
                         }
+                        // After a fallback a saved command would run in another directory
+                        // than it was saved for, so only a plain shell starts there.
+                        const auto saved_command = [&](const char* key) {
+                            return (mode == "commands" && !cwd_fell_back) ? saved_s.value(key, std::string{})
+                                                                          : std::string{};
+                        };
                         s->flagged = saved_s.value("flagged", false);
                         s->name_locked = saved_s.value("nameLocked", false);
                         s->tint = saved_s.value("tint", "");
                         s->context = saved_s.value("context", "");
                         s->info = saved_s.value("info", "");
-                        s->primary = spawn(s->id, "left", s->cwd, mode == "commands" ? saved_s.value("command", "") : "", light);
+                        try {
+                            s->primary = spawn(s->id, "left", s->cwd, saved_command("command"), light);
+                        } catch (const std::exception& error) {
+                            // A directory that exists but cannot be entered fails only
+                            // here. One such entry must not stop the daemon on every start.
+                            // Without a usable default directory there is nothing to fall
+                            // back to, so the first error is reported.
+                            if (cwd_fell_back || s->cwd == default_cwd || !normalized_default_cwd) throw;
+                            const std::string unusable = s->cwd;
+                            fall_back(unusable, std::string("could not be used to start a pane (") + error.what() + ")");
+                            s->primary = spawn(s->id, "left", s->cwd, saved_command("command"), light);
+                        }
                         s->primary->command = saved_s.value("command", "");
                         if (saved_s.value("split", false)) {
-                            s->split = spawn(s->id, "right", s->cwd, mode == "commands" ? saved_s.value("splitCommand", "") : "", light);
-                            s->split_visible = saved_s.value("splitVisible", true);
-                            s->axis = parse_axis(saved_s.value("axis", std::string("vertical"))).value_or(SplitAxis::vertical);
-                            s->ratio = saved_s.value("ratio", .5);
-                            s->split->command = saved_s.value("splitCommand", "");
+                            try {
+                                s->split = spawn(s->id, "right", s->cwd, saved_command("splitCommand"), light);
+                                s->split_visible = saved_s.value("splitVisible", true);
+                                s->axis = parse_axis(saved_s.value("axis", std::string("vertical"))).value_or(SplitAxis::vertical);
+                                s->ratio = saved_s.value("ratio", .5);
+                                s->split->command = saved_s.value("splitCommand", "");
+                            } catch (const std::exception& error) {
+                                std::cerr << "shellstead-muxd: failed to restore split pane for session '"
+                                          << s->name << "': " << error.what() << '\n';
+                            }
                         }
                         if (saved_s.value("scratch", false)) {
-                            s->scratch = spawn(s->id, "scratch", s->cwd, mode == "commands" ? saved_s.value("scratchCommand", "") : "", light);
-                            s->scratch->command = saved_s.value("scratchCommand", "");
+                            try {
+                                s->scratch = spawn(s->id, "scratch", s->cwd, saved_command("scratchCommand"), light);
+                                s->scratch->command = saved_s.value("scratchCommand", "");
+                            } catch (const std::exception& error) {
+                                std::cerr << "shellstead-muxd: failed to restore scratch pane for session '"
+                                          << s->name << "': " << error.what() << '\n';
+                            }
                         }
                         const auto& saved_id = saved_s.at("id").get_ref<const std::string&>();
                         ids.emplace(saved_id, s->id);
@@ -2203,6 +2433,9 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         std::vector<std::function<void()>> cancellations;
         std::map<std::string, std::shared_ptr<Waiter>, std::less<>> pending_waiters;
         std::map<std::string, std::shared_ptr<MessageWaiter>, std::less<>> pending_msg_waiters;
+        std::map<std::string, std::shared_ptr<SnapshotWaiter>, std::less<>> pending_snapshot_waiters;
+        std::map<std::string, std::shared_ptr<TextWaiter>, std::less<>> pending_text_waiters;
+        std::map<std::string, std::shared_ptr<EventWaiter>, std::less<>> pending_event_waiters;
         {
             std::scoped_lock lock(mutex);
             if (initialized) save_layout();
@@ -2211,14 +2444,27 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             cancellations = cancel_pending_requests();
             pending_waiters.swap(waiters);
             pending_msg_waiters.swap(msg_waiters);
+            pending_snapshot_waiters.swap(snapshot_waiters);
+            pending_text_waiters.swap(text_waiters);
+            pending_event_waiters.swap(event_waiters);
             std::vector<std::shared_ptr<Job>> file_jobs;
             for (const auto& [id, job] : jobs) {
                 if (!job->done && (job->opening_file || job->read_ticket || !job->file.empty())) file_jobs.push_back(job);
             }
             for (const auto& job : file_jobs) finish(job, {{"result", "cancelled"}, {"reason", "daemon-stopped"}});
         }
+        wake_tick();
         for (const auto& [id, waiter] : pending_waiters) waiter->promise.set_value(failure("daemon stopped"));
         for (const auto& [id, waiter] : pending_msg_waiters) waiter->promise.set_value(failure("daemon stopped"));
+        for (const auto& [id, waiter] : pending_snapshot_waiters) {
+            try { waiter->promise.set_value(failure("daemon stopped")); } catch (...) {}
+        }
+        for (const auto& [id, waiter] : pending_text_waiters) {
+            try { waiter->promise.set_value(failure("daemon stopped")); } catch (...) {}
+        }
+        for (const auto& [id, waiter] : pending_event_waiters) {
+            try { waiter->promise.set_value(failure("daemon stopped")); } catch (...) {}
+        }
         for (const auto& cancel : cancellations) cancel();
         // No model lock across filesystem work or the worker join. The worker
         // attempts pending data once, including an immediate final retry.
@@ -2561,47 +2807,91 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             const auto deadline = args.contains("timeoutMs")
                 ? Clock::now() + std::chrono::milliseconds(args.at("timeoutMs").get<int>())
                 : Clock::time_point::max();
+            struct PreparedBatchOp {
+                std::string cmd;
+                std::optional<Json> early_error;
+                bool charge_peer_op = false;
+            };
+            std::vector<PreparedBatchOp> prepared;
+            prepared.reserve(ops.size());
+            std::size_t peer_ops_needed = 0;
+            const bool is_rate_limited_peer = resolved.state == TokenState::live &&
+                (resolved.origin == PeerOrigin::pane || resolved.origin == PeerOrigin::external);
+            for (const auto& op : ops) {
+                PreparedBatchOp item;
+                const auto sub_validation = validate_request(op);
+                if (!sub_validation) {
+                    Json invalid_op = failure(sub_validation.error().message);
+                    invalid_op["code"] = sub_validation.error().code ? sub_validation.error().code : -32602;
+                    item.early_error = std::move(invalid_op);
+                    prepared.push_back(std::move(item));
+                    continue;
+                }
+                item.cmd = *sub_validation;
+                if (item.cmd == "batch") {
+                    item.early_error = failure("nested batch is not allowed");
+                    prepared.push_back(std::move(item));
+                    continue;
+                }
+                const auto& sub_args = detail::object_or_empty(op, "args");
+                const bool sub_blocking = item.cmd == "msg.wait" || item.cmd == "session.wait" ||
+                    item.cmd == "shellstead.wait" || detail::bool_or_false(sub_args, "block") ||
+                    (item.cmd == "msg.read" && detail::bool_or_false(sub_args, "wait"));
+                if (sub_blocking) {
+                    item.early_error = failure("batch only supports non-blocking commands", "blocking_not_allowed");
+                    prepared.push_back(std::move(item));
+                    continue;
+                }
+                if (auto denied = check_origin_gate(item.cmd, resolved)) {
+                    item.early_error = std::move(*denied);
+                    prepared.push_back(std::move(item));
+                    continue;
+                }
+                if (is_rate_limited_peer) {
+                    const bool is_special_peer = item.cmd == "peer" &&
+                        (sub_args.value("action", std::string{}) == "join" ||
+                         sub_args.value("action", std::string{}) == "heartbeat");
+                    if (!is_special_peer) {
+                        item.charge_peer_op = true;
+                        ++peer_ops_needed;
+                    }
+                }
+                prepared.push_back(std::move(item));
+            }
+            if (is_rate_limited_peer && peer_ops_needed > 0 &&
+                !rate_limiter.allow_peer_ops(resolved.pane_id, resolved.origin == PeerOrigin::external,
+                                             peer_ops_needed, steady_now_ms())) {
+                return failure("peer rate limit exceeded for batch", error_code::rate_limited);
+            }
             Json results = Json::array();
             std::size_t succeeded = 0;
             std::size_t failed = 0;
-            for (const auto& op : ops) {
+            for (std::size_t i = 0; i < ops.size(); ++i) {
                 if (Clock::now() >= deadline) {
                     results.push_back(failure("batch timeout exceeded", "timeout"));
                     ++failed;
                     break;
                 }
-                const auto& sub_cmd = op.at("cmd").get_ref<const std::string&>();
-                if (sub_cmd == "batch") {
-                    results.push_back(failure("nested batch is not allowed"));
+                auto& item = prepared.at(i);
+                if (item.early_error) {
+                    results.push_back(std::move(*item.early_error));
                     ++failed;
                     if (stop_on_error) break;
                     continue;
                 }
+                const auto& op = ops.at(i);
                 const auto& sub_args = detail::object_or_empty(op, "args");
-                const bool sub_blocking = sub_cmd == "msg.wait" || sub_cmd == "session.wait" ||
-                    sub_cmd == "shellstead.wait" || sub_args.value("block", false) ||
-                    (sub_cmd == "msg.read" && sub_args.value("wait", false));
-                if (sub_blocking) {
-                    results.push_back(failure("batch only supports non-blocking commands", "blocking_not_allowed"));
-                    ++failed;
-                    if (stop_on_error) break;
-                    continue;
-                }
-                if (auto denied = check_origin_gate(sub_cmd, resolved)) {
-                    results.push_back(std::move(*denied));
-                    ++failed;
-                    if (stop_on_error) break;
-                    continue;
-                }
-                if (auto limited = check_rate_limit(sub_cmd, sub_args, resolved, steady_now_ms())) {
-                    results.push_back(std::move(*limited));
-                    ++failed;
-                    if (stop_on_error) break;
-                    continue;
+                if (!item.charge_peer_op) {
+                    if (auto limited = check_rate_limit(item.cmd, sub_args, resolved, steady_now_ms())) {
+                        results.push_back(std::move(*limited));
+                        ++failed;
+                        if (stop_on_error) break;
+                        continue;
+                    }
                 }
                 ControlReply sub_reply = failure("batch op failed");
                 try {
-                    sub_reply = dispatch_locked(op, Preprocessed{}, nullptr, &resolved, deferred_cancellations);
+                    sub_reply = dispatch_locked(op, Preprocessed{}, &item.cmd, &resolved, deferred_cancellations);
                 } catch (const std::exception& error) {
                     sub_reply = failure(error.what());
                 }
@@ -2750,7 +3040,27 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             }
             const int limit = args.value("limit", 100);
             if (limit < 1 || limit > 1000) return failure("event limit must be between 1 and 1000");
-            return events.read(cursor, kinds, static_cast<std::size_t>(limit));
+            auto immediate = events.read(cursor, kinds, static_cast<std::size_t>(limit));
+            const int wait_ms = std::clamp(args.value("waitMs", 0), 0, 30000);
+            if (wait_ms > 0 && cursor.has_value() && immediate.value("ok", false) &&
+                immediate.at("result").at("events").at("items").empty()) {
+                if (stopping) return immediate;
+                if (event_waiters.size() >= 64) return failure("event waiter limit reached", error_code::busy);
+                auto waiter = std::make_shared<EventWaiter>();
+                waiter->cursor = cursor;
+                waiter->kinds = std::move(kinds);
+                waiter->limit = static_cast<std::size_t>(limit);
+                waiter->deadline = Clock::now() + std::chrono::milliseconds(wait_ms);
+                event_waiters[waiter->id] = waiter;
+                wake_tick();
+                return ControlReply(waiter->future, [weak = weak_from_this(), id = waiter->id] {
+                    if (const auto self = weak.lock()) {
+                        std::scoped_lock lock(self->mutex);
+                        self->event_waiters.erase(id);
+                    }
+                });
+            }
+            return immediate;
         }
         if (cmd == "shellstead.wait") {
             if (stopping) return failure("daemon is stopping");
@@ -2984,63 +3294,76 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         if (cmd == "shellstead.attach") {
             if (clients.size() >= 128) return failure("too many attached clients");
             const auto id = uuid();
-            clients[id] = {w.id, args.value("platform", ""), args.value("webengine", false)};
+            clients[id] = Client{w.id, args.value("platform", ""), args.value("webengine", false), Clock::now(), 0, {}};
             return success({{"client", id}, {"window", w.id}, {"protocol", 1}});
         }
         if (cmd == "shellstead.detach") { clients.erase(target); return success(); }
         if (cmd == "shellstead.snapshot") {
             const auto& client = args.at("client").get_ref<const std::string&>();
             const auto found = clients.find(client);
-            if (found == clients.end() || found->second.window != w.id) return failure("viewer lease expired; attach again");
-            found->second.seen = Clock::now();
+            const auto now = Clock::now();
+            if (found == clients.end() || found->second.window != w.id ||
+                now - found->second.seen > std::chrono::seconds(10)) {
+                if (found != clients.end() && now - found->second.seen > std::chrono::seconds(10)) {
+                    clients.erase(found);
+                }
+                return failure("viewer lease expired; attach again");
+            }
+            found->second.seen = now;
             const bool opted_in = args.contains("sinceRevision");
             const auto since = args.value("sinceRevision", std::uint64_t{0});
             const bool metadata = !opted_in || since == 0 || since != revision || since != found->second.metadata_revision;
-            Json payload = {{"revision", revision}, {"window", w.id}, {"frames", Json::array()}};
-            if (opted_in) payload["metadataIncluded"] = metadata;
-            if (metadata) {
-                const auto tree_snapshot = cached_tree(w);
-                payload.update({{"run", events.run()}, {"activation", w.activation}, {"ui", w.ui}, {"geometry", w.geometry}, {"windowName", w.name},
-                    {"selectedWindow", selected_window}, {"tree", *tree_snapshot}, {"selected", w.selected},
-                    {"quickVisible", quick_visible && quick_window == w.id}, {"quickPane", quick ? quick->id : ""},
-                    {"quickPrefs", quick_prefs}, {"quickStatus", quick ? status_name(quick->status) : "idle"},
-                    {"dialogs", Json::array()}, {"windows", Json::array()}, {"notifications", Json::array()}});
-                if (quick_window == w.id) {
-                    payload["quickActivationToken"] = quick_activation_token;
-                    payload["quickActivationSeq"] = quick_activation_seq;
-                }
-                for (const auto& win : windows) payload["windows"].push_back({{"id", win.id}, {"name", win.name}});
-                for (const auto& [id, j] : jobs) {
-                    if (!j->done && j->kind != JobKind::overlay && j->window == w.id) {
-                        payload["dialogs"].push_back({{"id", j->id}, {"kind", job_kind_name(j->kind)}, {"args", j->args}});
-                    }
-                }
-                for (const auto& notification : notifications) {
-                    if (notification.at("window") == w.id) payload["notifications"].push_back(notification);
-                }
-                found->second.metadata_revision = revision;
-            }
             const auto frame_format = args.value("frameFormat", std::string("cells")) == "runs"
                 ? PtySession::FrameFormat::Runs : PtySession::FrameFormat::Cells;
             const auto& frames = args.contains("frames") ? args.at("frames") : detail::empty_json_array();
             if (!frames.is_array() || frames.size() > 32) return failure("at most 32 surface frames per snapshot");
+            const int wait_ms = std::clamp(args.value("waitMs", 0), 0, 10000);
             std::vector<std::shared_ptr<Pane>> owners;
             std::vector<std::pair<std::shared_ptr<Pane>, std::uint64_t>> captures;
+            std::vector<std::pair<std::string, std::uint64_t>> requested_frames;
+            bool any_frame_changed = false;
             for (const auto& frame : frames) {
                 try {
-                    auto p = pane_id(frame.at("id").get_ref<const std::string&>());
+                    const auto& fid = frame.at("id").get_ref<const std::string&>();
+                    const auto f_since = frame.value("since", std::uint64_t{0});
+                    auto p = pane_id(fid);
+                    if (p->terminal.revision() != f_since) any_frame_changed = true;
+                    requested_frames.emplace_back(fid, f_since);
                     owners.push_back(p);
-                    captures.emplace_back(std::move(p), frame.value("since", std::uint64_t{0}));
+                    captures.emplace_back(std::move(p), f_since);
                 } catch (const std::exception&) {}
             }
+            if (wait_ms > 0 && !stopping && !metadata && !any_frame_changed) {
+                if (snapshot_waiters.size() >= 32) {
+                    return failure("viewer snapshot waiter limit reached", error_code::busy);
+                }
+                auto waiter = std::make_shared<SnapshotWaiter>();
+                waiter->client_id = client;
+                waiter->window_id = w.id;
+                waiter->opted_in = opted_in;
+                waiter->since_revision = since;
+                waiter->frame_format = frame_format;
+                waiter->requested_frames = std::move(requested_frames);
+                waiter->min_reply_at = (found->second.last_snapshot_reply == Clock::time_point{})
+                    ? now
+                    : found->second.last_snapshot_reply + std::chrono::milliseconds(8);
+                waiter->deadline = now + std::chrono::milliseconds(wait_ms);
+                snapshot_waiters[waiter->id] = waiter;
+                wake_tick();
+                return ControlReply(waiter->future, [weak = weak_from_this(), id = waiter->id] {
+                    if (const auto self = weak.lock()) {
+                        std::scoped_lock lock(self->mutex);
+                        self->snapshot_waiters.erase(id);
+                    }
+                }, /*viewer=*/true);
+            }
+            Json payload = build_snapshot_metadata_locked(w, found->second, opted_in, metadata);
+            found->second.last_snapshot_reply = now;
             if (captures.empty()) return success(std::move(payload));
-            // Metadata and pane membership belong to this admission revision.
-            // VT frames are captured later; the response never republishes model
-            // state, and a concurrent close waits for these strong owners.
             return operate(std::move(owners), "frame", [captures = std::move(captures), payload = std::move(payload), frame_format]() mutable {
-                for (const auto& [p, since] : captures) {
+                for (const auto& [p, f_since] : captures) {
                     try {
-                        auto data = p->terminal.frame(since, frame_format);
+                        auto data = p->terminal.frame(f_since, frame_format);
                         data["id"] = p->id;
                         payload["frames"].push_back(std::move(data));
                     } catch (const std::exception&) {}
@@ -4611,80 +4934,30 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
         if (cmd == "session.type" || cmd == "session.text") {
             auto p = pane(s, args, target);
             if (cmd == "session.text") {
+                const int wait_ms = std::clamp(args.value("waitMs", 0), 0, 30000);
+                if (wait_ms > 0 && !stopping && args.contains("afterRevision") && !p->exited() &&
+                    p->terminal.revision() == args.at("afterRevision").get<std::uint64_t>()) {
+                    if (text_waiters.size() >= 64) {
+                        return failure("text waiter limit reached", error_code::busy);
+                    }
+                    auto waiter = std::make_shared<TextWaiter>();
+                    waiter->pane = p;
+                    waiter->sid = s->id;
+                    waiter->axis = s->axis;
+                    waiter->args = args;
+                    waiter->after_revision = args.at("afterRevision").get<std::uint64_t>();
+                    waiter->deadline = Clock::now() + std::chrono::milliseconds(wait_ms);
+                    text_waiters[waiter->id] = waiter;
+                    wake_tick();
+                    return ControlReply(waiter->future, [weak = weak_from_this(), id = waiter->id] {
+                        if (const auto self = weak.lock()) {
+                            std::scoped_lock lock(self->mutex);
+                            self->text_waiters.erase(id);
+                        }
+                    });
+                }
                 return operate({p}, "text", [p, sid = s->id, axis = s->axis, args] {
-                    const auto rev = p->terminal.revision();
-                    const auto idle_ms = p->terminal.idle_ms();
-                    const auto status = status_name(p->status);
-                    if (args.contains("afterRevision") && args.at("afterRevision").get<std::uint64_t>() == rev) {
-                        return success({{"id", sid}, {"pane", p->role}, {"position", pane_position(axis, p->role)}, {"paneID", p->id},
-                            {"revision", rev}, {"unchanged", true}, {"idleMs", idle_ms}, {"text", ""},
-                            {"status", status}, {"paneStatus", status}});
-                    }
-                    const bool full_dump = args.value("all", false) || args.contains("lines") ||
-                        args.contains("sinceLine") || args.contains("grep");
-                    auto text = p->terminal.dump_text(full_dump);
-                    const bool trailing_newline = !text.empty() && text.back() == '\n';
-                    std::vector<std::string_view> all_lines;
-                    {
-                        std::string_view sv(text);
-                        if (trailing_newline) sv.remove_suffix(1);
-                        if (!sv.empty()) {
-                            std::size_t start = 0;
-                            while (start <= sv.size()) {
-                                const auto nl = sv.find('\n', start);
-                                if (nl == std::string_view::npos) {
-                                    all_lines.push_back(sv.substr(start));
-                                    break;
-                                }
-                                all_lines.push_back(sv.substr(start, nl - start));
-                                start = nl + 1;
-                            }
-                        }
-                    }
-                    const std::size_t total_lines = all_lines.size();
-                    std::size_t begin_line = 0;
-                    bool truncated = false;
-                    if (args.contains("lines")) {
-                        const int count = args.at("lines");
-                        if (count < 1) return failure("lines must be positive");
-                        const auto take = static_cast<std::size_t>(count);
-                        begin_line = total_lines > take ? total_lines - take : 0UZ;
-                    } else if (args.contains("sinceLine")) {
-                        const auto since = args.at("sinceLine").get<std::size_t>();
-                        if (since > total_lines) {
-                            // Scrollback shrank or reset; force a full resync and signal truncation.
-                            truncated = true;
-                            begin_line = 0UZ;
-                        } else {
-                            if (since < total_lines && total_lines >= 20000UZ) truncated = true;
-                            begin_line = since;
-                        }
-                    }
-                    const bool has_grep = args.contains("grep");
-                    const std::string grep_needle = has_grep ? args.at("grep").get<std::string>() : std::string{};
-                    if (begin_line > 0 || has_grep) {
-                        constexpr std::size_t max_grep_matches = 2000UZ;
-                        std::size_t match_count = 0;
-                        std::string filtered;
-                        for (std::size_t i = begin_line; i < total_lines; ++i) {
-                            const auto line = all_lines.at(i);
-                            if (has_grep && line.find(grep_needle) == std::string_view::npos) continue;
-                            if (has_grep && match_count >= max_grep_matches) {
-                                truncated = true;
-                                break;
-                            }
-                            if (!filtered.empty()) filtered.push_back('\n');
-                            filtered.append(line);
-                            ++match_count;
-                        }
-                        if (!filtered.empty() && trailing_newline) filtered.push_back('\n');
-                        text = std::move(filtered);
-                    }
-                    Json out = {{"id", sid}, {"pane", p->role}, {"position", pane_position(axis, p->role)}, {"paneID", p->id},
-                        {"revision", rev}, {"unchanged", false}, {"idleMs", idle_ms}, {"totalLines", total_lines},
-                        {"text", std::move(text)}, {"status", status}, {"paneStatus", status}};
-                    if (truncated) out["truncated"] = true;
-                    return success(std::move(out));
+                    return format_session_text(p, sid, axis, args);
                 });
             }
             if (args.value("guardActive", false) && p->status == PaneStatus::active) {
@@ -4802,8 +5075,95 @@ struct MuxState::Impl : std::enable_shared_from_this<Impl> {
             save_layout();
         }
         auto ready_waiters = take_ready_msg_waiters();
+        std::vector<ReadySnapshotWaiter> ready_snapshots;
+        std::vector<std::shared_ptr<TextWaiter>> ready_texts;
+        std::vector<ReadyEventWaiter> ready_events;
+        {
+            const auto now = Clock::now();
+            for (auto it = snapshot_waiters.begin(); it != snapshot_waiters.end();) {
+                auto& waiter = it->second;
+                if (now < waiter->min_reply_at && !stopping) {
+                    ++it;
+                    continue;
+                }
+                const auto client_it = clients.find(waiter->client_id);
+                const auto win_it = std::ranges::find(windows, waiter->window_id, &Window::id);
+                if (client_it == clients.end() || win_it == windows.end() || client_it->second.window != waiter->window_id) {
+                    ready_snapshots.push_back({waiter, failure("viewer lease expired; attach again"), {}, waiter->frame_format});
+                    it = snapshot_waiters.erase(it);
+                    continue;
+                }
+                const bool metadata = !waiter->opted_in || waiter->since_revision == 0 ||
+                    waiter->since_revision != revision || waiter->since_revision != client_it->second.metadata_revision;
+                bool frame_changed = false;
+                std::vector<std::pair<std::shared_ptr<Pane>, std::uint64_t>> captures;
+                for (const auto& [fid, f_since] : waiter->requested_frames) {
+                    try {
+                        auto p = pane_id(fid);
+                        if (p->terminal.revision() != f_since) frame_changed = true;
+                        captures.emplace_back(std::move(p), f_since);
+                    } catch (const std::exception&) {
+                        frame_changed = true;
+                    }
+                }
+                if (stopping || now >= waiter->deadline || metadata || frame_changed) {
+                    client_it->second.seen = now;
+                    client_it->second.last_snapshot_reply = now;
+                    Json payload = build_snapshot_metadata_locked(*win_it, client_it->second, waiter->opted_in, metadata);
+                    ready_snapshots.push_back({waiter, std::move(payload), std::move(captures), waiter->frame_format});
+                    it = snapshot_waiters.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = text_waiters.begin(); it != text_waiters.end();) {
+                auto& waiter = it->second;
+                if (stopping || now >= waiter->deadline || waiter->pane->exited() ||
+                    waiter->pane->terminal.revision() != waiter->after_revision) {
+                    ready_texts.push_back(waiter);
+                    it = text_waiters.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = event_waiters.begin(); it != event_waiters.end();) {
+                auto& waiter = it->second;
+                auto res = events.read(waiter->cursor, waiter->kinds, waiter->limit);
+                const bool has_items = res.value("ok", false) && !res.at("result").at("events").at("items").empty();
+                if (stopping || now >= waiter->deadline || has_items || !res.value("ok", false)) {
+                    ready_events.push_back({waiter, std::move(res)});
+                    it = event_waiters.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
         lock.unlock();
         notify_ready_msg_waiters(std::move(ready_waiters));
+        for (auto& rs : ready_snapshots) {
+            if (rs.payload.contains("ok") && !rs.payload.value("ok", true)) {
+                try { rs.waiter->promise.set_value(std::move(rs.payload)); } catch (...) {}
+                continue;
+            }
+            for (const auto& [p, f_since] : rs.captures) {
+                try {
+                    auto data = p->terminal.frame(f_since, rs.frame_format);
+                    data["id"] = p->id;
+                    rs.payload["frames"].push_back(std::move(data));
+                } catch (const std::exception&) {}
+            }
+            try { rs.waiter->promise.set_value(success(std::move(rs.payload))); } catch (...) {}
+        }
+        for (auto& tw : ready_texts) {
+            try {
+                tw->promise.set_value(format_session_text(tw->pane, tw->sid, tw->axis, tw->args));
+            } catch (const std::exception& error) {
+                try { tw->promise.set_value(failure(error.what())); } catch (...) {}
+            }
+        }
+        for (auto& re : ready_events) {
+            try { re.waiter->promise.set_value(std::move(re.payload)); } catch (...) {}
+        }
         for (const auto& cancel : cancellations) cancel();
     }
 };
@@ -4818,5 +5178,7 @@ Json MuxState::shutdown() { return impl_->shutdown(); }
 ControlReply MuxState::dispatch(const Json& request) { return impl_->dispatch(request, {}); }
 ControlReply MuxState::dispatch(const Json& request, const PeerCredentials& peer) { return impl_->dispatch(request, peer); }
 void MuxState::tick() { impl_->tick(); }
+void MuxState::wait_for_tick(std::chrono::milliseconds max_wait) { impl_->wait_for_tick(max_wait); }
 bool MuxState::should_stop() const { std::scoped_lock lock(impl_->mutex); return impl_->stopping; }
+std::string MuxState::run_id() const { return impl_->events.run(); }
 } // namespace shellstead

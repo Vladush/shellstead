@@ -56,7 +56,12 @@ TerminalItem::TerminalItem(QQuickItem* parent) : QQuickRhiItem(parent) {
             width() < cellSize_.width() || height() < cellSize_.height()) return;
         const QSize size(qBound(1, static_cast<int>(width()) / cellSize_.width(), 512),
                          qBound(1, static_cast<int>(height()) / cellSize_.height(), 256));
-        if (size == lastSize_) return;
+        if (!activeBridge->connected()) {
+            resizePending_ = true;
+            return;
+        }
+        if (!resizePending_ && size == lastSize_) return;
+        resizePending_ = false;
         lastSize_ = size; bridge()->command("shellstead.resize", {{"cols", size.width()}, {"rows", size.height()}}, id);
     });
     blinkTimer_.setInterval(530);
@@ -89,15 +94,28 @@ void TerminalItem::setBridge(Bridge* value) {
     if (auto* previous = bridge()) disconnect(previous, nullptr, this, nullptr);
     const QString id = lease_.paneId();
     lease_.bind(value, id);
-    frame_.clear(); lastSize_ = {};
+    frame_.clear(); lastSize_ = {}; resizePending_ = false;
     if (value) {
+        lightTheme_ = value->ui().value(QStringLiteral("theme")).toString() == QStringLiteral("light");
         connect(value, &Bridge::frameReceived, this, &TerminalItem::receive);
+        connect(value, &Bridge::connectionChanged, this, [this, value] {
+            if (value->connected() && resizePending_) scheduleResize();
+        });
+        connect(value, &Bridge::stateChanged, this, [this, value] {
+            const bool light = value->ui().value(QStringLiteral("theme")).toString() == QStringLiteral("light");
+            if (light != lightTheme_) {
+                lightTheme_ = light;
+                update();
+            }
+        });
         connect(value, &Bridge::frameReset, this, [this](const QString& resetId) {
             if (resetId.isEmpty() || resetId != lease_.paneId()) return;
             resetScrollRemainders();
-            frame_.clear(); lastSize_ = {}; selectionStart_ = selectionEnd_ = {-1, -1}; update(); scheduleResize();
+            frame_.clear(); lastSize_ = {}; resizePending_ = false; selectionStart_ = selectionEnd_ = {-1, -1}; update(); scheduleResize();
         });
         receive(id, value->cachedFrame(id));
+    } else {
+        lightTheme_ = false;
     }
     emit bridgeChanged(); scheduleResize();
 }
