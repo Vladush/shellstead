@@ -1338,6 +1338,12 @@ Mutates state: false.
         "type": "string"
       },
       "description": "Filter event kinds"
+    },
+    "waitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 30000,
+      "description": "Optional long-poll wait in milliseconds before returning unchanged state"
     }
   },
   "result": {
@@ -2847,6 +2853,12 @@ Mutates state: false.
     "window": {
       "type": "string",
       "description": "Target window ID or 'active'"
+    },
+    "waitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 30000,
+      "description": "Optional long-poll wait in milliseconds before returning unchanged state"
     }
   },
   "result": {
@@ -3902,6 +3914,12 @@ Mutates state: false.
         "runs"
       ],
       "description": "Opt-in frame encoding, supported only with snapshot-frame-runs capability. Defaults to cells."
+    },
+    "waitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 30000,
+      "description": "Optional long-poll wait in milliseconds before returning unchanged state"
     }
   },
   "result": {

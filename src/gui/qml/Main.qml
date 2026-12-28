@@ -932,7 +932,11 @@ ApplicationWindow {
     function hasOpenDialog() {
         return controller.dialogs.length > 0 || prompt.opened ||
                aboutDialog.opened || workspaceDialog.opened ||
-               renameDialog.opened || closeUnreadDialog.opened
+               renameDialog.opened || closeUnreadDialog.opened ||
+               toolbarOverflowMenu.opened || workspacesHeaderMenu.opened ||
+               workspaceMenu.opened || swarmLayoutMenu.opened ||
+               sessionMenu.opened || sessionSwarmLayoutMenu.opened ||
+               moveWorkspaceMenu.opened || externalPeerMenu.opened
     }
     function requestTerminalFocus(item) {
         if (app.dashboardVisible || app.hasOpenDialog()) return false
@@ -2260,6 +2264,16 @@ ApplicationWindow {
                 sourceComponent: Item {
                     id: dashboardRoot
                     readonly property var workspaceGroups: app.dashboardGroupsFor(controller.dashboard)
+                    function workspaceGroupById(wsId) {
+                        const groups = dashboardRoot.workspaceGroups || []
+                        for (let i = 0; i < groups.length; ++i) {
+                            if (groups[i] && groups[i].workspaceID === wsId) return groups[i]
+                        }
+                        return ({ workspaceID: wsId || "", workspaceName: wsId || "", workspaceTint: "", workspaceFlagged: false, shells: 0, panels: 0, items: [] })
+                    }
+                    ListModel { id: dashboardWorkspaceModel }
+                    onWorkspaceGroupsChanged: app.syncIdListModel(dashboardWorkspaceModel, (workspaceGroups || []).map(g => g.workspaceID), "workspaceID")
+                    Component.onCompleted: app.syncIdListModel(dashboardWorkspaceModel, (workspaceGroups || []).map(g => g.workspaceID), "workspaceID")
                     ScrollView {
                         id: dashboardScroll
                         objectName: "dashboardScroll"
@@ -2271,11 +2285,21 @@ ApplicationWindow {
                             width: dashboardScroll.availableWidth
                             spacing: 16
                             Repeater {
-                                model: dashboardRoot.workspaceGroups
+                                model: dashboardWorkspaceModel
                                 delegate: ColumnLayout {
                                     id: wsSection
-                                    required property var modelData
-                                    readonly property var wsGroup: modelData
+                                    required property string workspaceID
+                                    readonly property var wsGroup: dashboardRoot.workspaceGroupById(workspaceID)
+                                    function itemById(targetId) {
+                                        const list = wsSection.wsGroup.items || []
+                                        for (let i = 0; i < list.length; ++i) {
+                                            if (list[i] && list[i].id === targetId) return list[i]
+                                        }
+                                        return ({ id: targetId || "", name: "", workspaceID: wsSection.workspaceID, workspaceName: wsSection.wsGroup.workspaceName, workspaceTint: "", status: "idle", active: false, flagged: false, surfaces: [], overlays: [], companions: [] })
+                                    }
+                                    ListModel { id: wsItemsModel }
+                                    onWsGroupChanged: app.syncIdListModel(wsItemsModel, (wsGroup.items || []).map(x => x.id), "itemId")
+                                    Component.onCompleted: app.syncIdListModel(wsItemsModel, (wsGroup.items || []).map(x => x.id), "itemId")
                                     readonly property int cardCols: wsGroup.items.length <= 1 ? 1 : (wsGroup.items.length <= 4 ? 2 : (wsGroup.items.length <= 9 ? 3 : 4))
                                     readonly property int rowCount: Math.max(1, Math.ceil(wsGroup.items.length / Math.max(1, cardCols)))
                                     readonly property int singleWsHeight: Math.max(190, Math.floor((Math.max(240, dashboardScroll.height - 46) - (rowCount - 1) * 10) / rowCount))
@@ -2320,10 +2344,11 @@ ApplicationWindow {
                                         rowSpacing: 10
                                         columnSpacing: 10
                                         Repeater {
-                                            model: wsSection.wsGroup.items
+                                            model: wsItemsModel
                                             delegate: Rectangle {
                                                 id: dashTile
-                                                required property var modelData
+                                                required property string itemId
+                                                readonly property var modelData: wsSection.itemById(itemId)
                                                 readonly property bool isPanel: !!modelData.parentID
                                                 objectName: "dashboardTile-" + modelData.id
                                                 Layout.fillWidth: true
@@ -2629,6 +2654,7 @@ ApplicationWindow {
             }
         }
         Menu {
+            id: sessionSwarmLayoutMenu
             title: "Swarm layout"
             MenuItem {
                 text: "Solo (1 session)"
@@ -2950,7 +2976,17 @@ ApplicationWindow {
             if (job && job.id !== shownJob) {
                 shownJob = job.id; selectedIndex = 0; query.text = job.args.query || ""; input.text = job.args.value || ""; open()
                 if (job.kind === "pick") query.forceActiveFocus(); else if (job.args.input) input.forceActiveFocus(); else prompt.forceActiveFocus()
-            } else if (!job) { shownJob = ""; selectedIndex = 0; close() }
+            } else if (!job) {
+                // This branch also runs when nothing was shown: the binding of job
+                // is evaluated again on every state change. Only a prompt that was
+                // shown gives the focus back.
+                const wasShown = shownJob !== ""
+                shownJob = ""; selectedIndex = 0; close()
+                // After Escape the dialog is closed already, so close() gives no
+                // second onClosed. The refocus there ran while the job was still in
+                // controller.dialogs and was refused; this one runs after it is gone.
+                if (wasShown) Qt.callLater(app.focusTerminal)
+            }
         }
         onRejected: if (job) controller.answer(job.id, "", "", true)
         onClosed: Qt.callLater(app.focusTerminal)

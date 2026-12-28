@@ -2,6 +2,9 @@
 #include "test_support.hpp"
 #include <fstream>
 #include <iostream>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 int main() {
     using namespace shellstead;
@@ -26,8 +29,13 @@ int main() {
     state_dir_env.set(temp_state.c_str());
     const auto endpoint = fs_string(temp.path / "shellstead.sock");
     {
-        std::ofstream ready(endpoint + ".ready.json");
+        const auto ready_file = endpoint + ".ready.json";
+        std::ofstream ready(ready_file);
         ready << R"({"ready":true,"socket":"tcp://127.0.0.1:4567","protocol":1})" << '\n';
+        ready.close();
+#ifndef _WIN32
+        require(::chmod(ready_file.c_str(), 0600) == 0, "chmod ready.json 0600");
+#endif
     }
     {
         std::ofstream token(temp.path / "shellstead.token");

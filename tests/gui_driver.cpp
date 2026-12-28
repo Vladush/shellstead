@@ -1228,6 +1228,10 @@ int main(int argc,char**argv) {
                 const auto res = rpc("pick.result", {}, longPick).at("pick");
                 return res.value("result", "") == "picked" && res.value("id", "") == "choice-20";
             }, "D04 Enter did not pick item 20");
+            wait([&] {
+                auto* p = find("remotePrompt");
+                return !p || !p->property("visible").toBool();
+            }, "D04 picker did not close after selection");
 
             // D05: Main toolbar does not overflow at minimum 760x460 size.
             window->resize(760, 460);

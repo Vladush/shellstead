@@ -77,7 +77,11 @@ void GlobalHotkey::tryRegister() {
     if (QGuiApplication::platformName().startsWith(QStringLiteral("wayland")) || qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland") {
         platform_->portal = std::make_unique<PortalShortcut>(this);
         auto* portal = platform_->portal.get();
-        connect(portal, &PortalShortcut::registrationChanged, this, [this](bool registered) { registered_ = registered; });
+        connect(portal, &PortalShortcut::registrationChanged, this, [this](bool registered) {
+            if (registered_ == registered) return;
+            registered_ = registered;
+            emit registrationChanged(registered_);
+        });
         connect(portal, &PortalShortcut::unavailable, this, &GlobalHotkey::unavailable);
         connect(portal, &PortalShortcut::triggerDescriptionChanged, this, &GlobalHotkey::onPortalTriggerDescription);
         connect(portal, &PortalShortcut::canConfigureChanged, this, &GlobalHotkey::onPortalCanConfigure);
@@ -88,12 +92,9 @@ void GlobalHotkey::tryRegister() {
 #endif
     registerNative();
     isPortalBackend_ = false;
-    if (!registered_) {
-        ownership_->unlock();
-        emit unavailable(QStringLiteral("Native global shortcut unavailable or already in use"));
-    }
 }
 void GlobalHotkey::registerNative() {
+    const bool wasRegistered = registered_;
 #if defined(Q_OS_WIN)
     registerNativeWin32();
 #elif defined(Q_OS_MACOS)
@@ -103,29 +104,32 @@ void GlobalHotkey::registerNative() {
 #else
     registered_ = false;
 #endif
+    if (registered_ != wasRegistered) {
+        emit registrationChanged(registered_);
+    }
     if (!registered_) {
-        ownership_->unlock();
+        if (ownership_) ownership_->unlock();
         emit unavailable(QStringLiteral("Native global shortcut unavailable or already in use"));
     }
 }
 
-// Helper: parse a QKeySequence string into a Qt::Key and modifier flags.
-static bool parseKeySequence(const QString& sequence, Qt::Key* keyOut,
-                             Qt::KeyboardModifiers* modOut) {
+bool GlobalHotkey::parseKeySequence(const QString& sequence, Qt::Key* keyOut,
+                                    Qt::KeyboardModifiers* modOut) {
+    const auto fail = [&] {
+        if (keyOut) *keyOut = Qt::Key_unknown;
+        if (modOut) *modOut = Qt::NoModifier;
+        return false;
+    };
     const QKeySequence seq = QKeySequence::fromString(sequence, QKeySequence::PortableText);
-    if (seq.isEmpty()) {
-        if (keyOut) *keyOut = Qt::Key_unknown;
-        if (modOut) *modOut = Qt::NoModifier;
-        return false;
-    }
+    if (seq.isEmpty() || seq.count() > 1) return fail();
     const QKeyCombination combo = seq[0]; // NOLINT(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
-    if (combo.key() == Qt::Key_unknown) {
-        if (keyOut) *keyOut = Qt::Key_unknown;
-        if (modOut) *modOut = Qt::NoModifier;
-        return false;
-    }
-    if (keyOut) *keyOut = combo.key();
-    if (modOut) *modOut = combo.keyboardModifiers();
+    const Qt::Key key = combo.key();
+    const Qt::KeyboardModifiers mods = combo.keyboardModifiers();
+    if (key == Qt::Key_unknown) return fail();
+    const bool isFunctionKey = key >= Qt::Key_F1 && key <= Qt::Key_F35;
+    if (mods == Qt::NoModifier && !isFunctionKey) return fail();
+    if (keyOut) *keyOut = key;
+    if (modOut) *modOut = mods;
     return true;
 }
 
@@ -137,8 +141,11 @@ void GlobalHotkey::unregisterNative() {
         if (auto* app = QCoreApplication::instance()) app->removeNativeEventFilter(this);
     }
 #elif defined(Q_OS_MACOS)
-    // platform_->hotKey and handler are RAII-managed; re-registration
-    // replaces them. old handles are cleaned up when PlatformState is destroyed.
+    // Release the hot key and its handler now. A new shortcut that cannot be
+    // registered replaces neither of them, and the old key would stay active
+    // while registered_ is false and the ownership lock is released.
+    platform_->hotKey.reset();
+    platform_->handler.reset();
     registered_ = false;
 #elif defined(SHELLSTEAD_HAVE_X11)
     if (platform_->display) {
@@ -147,7 +154,10 @@ void GlobalHotkey::unregisterNative() {
         if (parseKeySequence(shortcut_, &key, &mods)) {
             KeySym keysym = 0;
             switch (key) {
-                case Qt::Key_QuoteLeft: keysym = XK_grave; break;
+                case Qt::Key_QuoteLeft:
+                case Qt::Key_AsciiTilde: keysym = XK_grave; break;
+                case Qt::Key_Space: keysym = XK_space; break;
+                case Qt::Key_Tab: keysym = XK_Tab; break;
                 default: keysym = XStringToKeysym(QKeySequence(key).toString(QKeySequence::PortableText).toLatin1().constData()); break;
             }
             if (keysym) {
@@ -223,7 +233,8 @@ void GlobalHotkey::registerNativeMacOS() {
     }
     std::optional<UInt32> keyCode;
     switch (key) {
-        case Qt::Key_QuoteLeft: keyCode = 50; break;
+        case Qt::Key_QuoteLeft:
+        case Qt::Key_AsciiTilde: keyCode = 50; break;
         case Qt::Key_F1: keyCode = 122; break;
         case Qt::Key_F2: keyCode = 120; break;
         case Qt::Key_F3: keyCode = 99; break;
@@ -269,7 +280,8 @@ void GlobalHotkey::registerNativeX11() {
     if (!parseKeySequence(shortcut_, &key, &mods)) return;
     KeySym keysym = 0;
     switch (key) {
-        case Qt::Key_QuoteLeft: keysym = XK_grave; break;
+        case Qt::Key_QuoteLeft:
+        case Qt::Key_AsciiTilde: keysym = XK_grave; break;
         case Qt::Key_F1: keysym = XK_F1; break;
         case Qt::Key_F2: keysym = XK_F2; break;
         case Qt::Key_F3: keysym = XK_F3; break;
@@ -343,6 +355,7 @@ void GlobalHotkey::setShortcut(const QString& sequence) {
     const QString normalized = sequence.isEmpty() ? QStringLiteral("Ctrl+`") : sequence;
     if (normalized == shortcut_) return;
 
+    const bool wasRegistered = registered_;
     // Unregister the prior native hotkey while keeping QLockFile ownership.
     unregisterNative();
 
@@ -350,6 +363,8 @@ void GlobalHotkey::setShortcut(const QString& sequence) {
 
     if (!isPortalBackend_) {
         registerNative();
+    } else if (wasRegistered != registered_) {
+        emit registrationChanged(registered_);
     }
 #ifdef SHELLSTEAD_HAVE_PORTAL
     else if (platform_->portal) {

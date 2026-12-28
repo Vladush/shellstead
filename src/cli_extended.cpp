@@ -3,11 +3,35 @@
 #include <CLI/CLI.hpp>
 #include <algorithm>
 #include <array>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
+#include <system_error>
+
+namespace {
+// The daemon resolves a relative path against its own working directory. The
+// caller of the CLI means its own, so --cwd is made absolute here.
+[[nodiscard]] std::string caller_cwd(const std::string& typed) {
+#ifdef _WIN32
+    // A leading slash names a path of another system: a daemon in WSL that is
+    // reached over TCP. It is absolute there and must not get a drive letter.
+    if (typed.starts_with('/')) return typed;
+#endif
+    std::error_code error;
+    auto absolute = std::filesystem::absolute(shellstead::fs_path(typed), error);
+    if (error) return typed;
+    absolute = absolute.lexically_normal();
+    // "dir/." normalises to "dir/": drop the empty last element, but keep a root.
+    if (absolute.filename().empty() && absolute.has_parent_path() && absolute != absolute.root_path()) {
+        absolute = absolute.parent_path();
+    }
+    return shellstead::fs_string(absolute);
+}
+} // namespace
 
 std::optional<int> extended_cli(int argc, char** argv) {
     if (argc < 2) return {};
@@ -197,7 +221,7 @@ std::optional<int> extended_cli(int argc, char** argv) {
         shellstead::Json args = shellstead::Json::object();
         if (!window.empty()) args["window"] = window;
         if (!name.empty()) args["name"] = name;
-        if (!cwd.empty()) args["cwd"] = cwd;
+        if (!cwd.empty()) args["cwd"] = caller_cwd(cwd);
         if (!launch.empty()) args["command"] = launch;
         if (!workspace.empty()) args["workspace"] = workspace;
         if (!pane.empty()) args["pane"] = pane;

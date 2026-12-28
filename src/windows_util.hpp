@@ -132,7 +132,6 @@ private:
         if (has_ext) {
             const auto candidate = base / wexe;
             if (check(candidate)) return candidate.wstring();
-            return {};
         }
         for (const auto* ext : {L".exe", L".com", L".bat", L".cmd"}) {
             const auto candidate = base / (wexe + ext);
@@ -140,6 +139,12 @@ private:
         }
         return {};
     };
+    std::array<wchar_t, 32768> mod_path{};
+    const DWORD mod_len = GetModuleFileNameW(nullptr, mod_path.data(), static_cast<DWORD>(mod_path.size()));
+    if (mod_len > 0 && mod_len < mod_path.size()) {
+        const auto mod_dir = std::filesystem::path(std::wstring_view(mod_path.data(), mod_len)).parent_path();
+        if (auto hit = probe_dir(mod_dir.native()); !hit.empty()) return hit;
+    }
     std::array<wchar_t, 32768> sysdir{};
     const DWORD syslen = GetSystemDirectoryW(sysdir.data(), static_cast<DWORD>(sysdir.size()));
     if (syslen > 0 && syslen < sysdir.size()) {
@@ -152,8 +157,12 @@ private:
         if (copied > 0 && copied < path_len) {
             path_buf.resize(copied);
             for (const auto part : std::views::split(std::wstring_view(path_buf), L';')) {
-                const std::wstring_view dir(part);
-                if (dir == L"." || dir == L".\\" || dir == L"./") continue;
+                std::wstring_view dir(part);
+                while (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"') {
+                    dir.remove_prefix(1);
+                    dir.remove_suffix(1);
+                }
+                if (dir.empty() || !std::filesystem::path(dir).is_absolute()) continue;
                 if (auto hit = probe_dir(dir); !hit.empty()) return hit;
             }
         }

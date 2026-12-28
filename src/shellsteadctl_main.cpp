@@ -1,8 +1,10 @@
 #include "shellstead/ipc.hpp"
 #include "shellstead/mcp_server.hpp"
+#include "shellstead/protocol_schema.hpp"
 #include "shellstead/signal_flag.hpp"
 #include "shellstead/token_registry.hpp"
 #include <CLI/CLI.hpp>
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <iostream>
@@ -398,12 +400,19 @@ int main(int argc, char** argv) {
             }
         }
         if (!args.empty()) request["args"] = args;
-        const bool blocked_wait = command == "session.wait" || command == "msg.wait" ||
-            (command == "msg.read" && msg_wait_flag);
+        const int req_timeout = shellstead::command_timeout_seconds(command, args);
         if (command != "events.read" || one_read) {
-            auto [response, raw] = options.send(request, blocked_wait ? 0 : 5);
+            auto [response, raw] = options.send(request, req_timeout);
             return print_response(options, response, raw, command);
         }
+        bool long_poll = false;
+        try {
+            const auto [ver_resp, ver_raw] = options.send({{"cmd", "version"}}, 5);
+            if (ver_resp.value("ok", false) && ver_resp.contains("result")) {
+                const auto caps = ver_resp.at("result").value("capabilities", shellstead::Json::array());
+                long_poll = std::ranges::contains(caps, "long-poll");
+            }
+        } catch (...) {}
         shellstead::install_termination_handlers();
         std::stop_source cancel_source;
         std::jthread signal_watcher([&](std::stop_token watcher_stop) {
@@ -418,7 +427,7 @@ int main(int argc, char** argv) {
         while (!shellstead::termination_requested() && std::cout.good()) {
             std::pair<shellstead::Json, std::string> reply;
             try {
-                reply = options.send(request, 5, cancel_source.get_token());
+                reply = options.send(request, long_poll ? 8 : 5, cancel_source.get_token());
             } catch (const std::exception&) {
                 if (shellstead::termination_requested()) break;
                 throw;
@@ -438,9 +447,12 @@ int main(int argc, char** argv) {
             }
             args["run"] = batch.at("run");
             args["after"] = std::to_string(batch.at("next").get<std::uint64_t>());
+            if (long_poll) args["waitMs"] = 3000;
             request["args"] = args;
-            for (int i = 0; i < 4 && !shellstead::termination_requested(); ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            if (!long_poll) {
+                for (int i = 0; i < 4 && !shellstead::termination_requested(); ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                }
             }
         }
         return 0;

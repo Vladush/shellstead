@@ -1,0 +1,155 @@
+{
+  "qt_version": "6.8.3",
+  "chromium_version": "122.0.6261.171",
+  "source": "https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtwebengine-everywhere-src-6.8.3.tar.xz",
+  "source_sha256": "df4e19ba2b3a540551b6f998d62597377ffa688c1cff564589b7da2e2bf87337",
+  "source_sha256_matches_server": true,
+  "tool": "chromium/tools/licenses/licenses.py credits (no GN target)",
+  "third_party_dirs": 726,
+  "extra_dirs": 109,
+  "dirs_without_metadata": 196,
+  "dirs_with_metadata_errors": [
+    "native_client",
+    "third_party/angle/src/common/base",
+    "third_party/angle/third_party/EGL-Registry",
+    "third_party/angle/third_party/OpenCL-Docs",
+    "third_party/angle/third_party/OpenCL-ICD-Loader",
+    "third_party/angle/third_party/OpenGL-Registry",
+    "third_party/angle/third_party/astc-encoder",
+    "third_party/angle/third_party/bazel/desugar",
+    "third_party/angle/third_party/cpu_features",
+    "third_party/catapult/common/py_trace_event/third_party/protobuf",
+    "third_party/catapult/common/py_vulcanize",
+    "third_party/catapult/common/py_vulcanize/third_party/rjsmin",
+    "third_party/catapult/third_party/beautifulsoup4",
+    "third_party/catapult/tracing/third_party/jszip",
+    "third_party/catapult/tracing/third_party/symbols",
+    "third_party/crashpad/crashpad/third_party/lss",
+    "third_party/crashpad/crashpad/third_party/zlib",
+    "third_party/devtools-frontend/src/third_party/i18n",
+    "third_party/fuchsia-sdk",
+    "third_party/openscreen/src/third_party/googleurl",
+    "third_party/openscreen/src/third_party/quiche",
+    "third_party/openscreen/src/third_party/valijson",
+    "third_party/openxr",
+    "third_party/pdfium/third_party/agg23",
+    "third_party/pdfium/third_party/base/numerics",
+    "third_party/pdfium/third_party/fuchsia-sdk",
+    "third_party/pdfium/third_party/lcms",
+    "third_party/pdfium/third_party/libopenjpeg",
+    "third_party/pdfium/third_party/libtiff",
+    "third_party/rust/autocfg/v1",
+    "third_party/rust/bitflags/v1",
+    "third_party/rust/cfg_if/v1",
+    "third_party/rust/cxx/v1",
+    "third_party/rust/cxxbridge_flags/v1",
+    "third_party/rust/cxxbridge_macro/v1",
+    "third_party/rust/font_types/v0_4",
+    "third_party/rust/heck/v0_4",
+    "third_party/rust/itoa/v1",
+    "third_party/rust/lazy_static/v1",
+    "third_party/rust/libc/v0_2",
+    "third_party/rust/memchr/v2",
+    "third_party/rust/memoffset/v0_6",
+    "third_party/rust/nom/v7",
+    "third_party/rust/proc_macro2/v1",
+    "third_party/rust/qr_code/v2",
+    "third_party/rust/quote/v1",
+    "third_party/rust/read_fonts/v0_15",
+    "third_party/rust/rustversion/v1",
+    "third_party/rust/ryu/v1",
+    "third_party/rust/serde/v1",
+    "third_party/rust/serde_derive/v1",
+    "third_party/rust/serde_json_lenient/v0_1",
+    "third_party/rust/skrifa/v0_15",
+    "third_party/rust/static_assertions/v1",
+    "third_party/rust/strum/v0_25",
+    "third_party/rust/strum_macros/v0_25",
+    "third_party/rust/syn/v2",
+    "third_party/rust/tinyvec/v1",
+    "third_party/rust/unicode_ident/v1",
+    "third_party/rust/unicode_linebreak/v0_1",
+    "third_party/screen-ai",
+    "third_party/skia/modules/skcms",
+    "third_party/swiftshader/third_party/SPIRV-Headers",
+    "third_party/swiftshader/third_party/SPIRV-Tools",
+    "third_party/webrtc/modules/third_party/fft",
+    "third_party/webrtc/modules/third_party/g711",
+    "third_party/webrtc/modules/third_party/g722",
+    "third_party/webrtc/rtc_base/third_party/base64",
+    "tools/valgrind/asan/third_party",
+    "v8/third_party/cpu_features"
+  ],
+  "license_files": 368,
+  "entries": 256,
+  "entries_from_tool": 248,
+  "entries_added": [
+    {
+      "name": "Anti-Grain Geometry",
+      "folder": "third_party/pdfium/third_party/agg23",
+      "text_from": [
+        "third_party/pdfium/third_party/agg23/agg_basics.h"
+      ],
+      "from_source_header": true
+    },
+    {
+      "name": "Little CMS",
+      "folder": "third_party/pdfium/third_party/lcms",
+      "text_from": [
+        "third_party/pdfium/third_party/lcms/include/lcms2.h"
+      ],
+      "from_source_header": true
+    },
+    {
+      "name": "OpenJPEG",
+      "folder": "third_party/pdfium/third_party/libopenjpeg",
+      "text_from": [
+        "third_party/pdfium/third_party/libopenjpeg/openjpeg.h"
+      ],
+      "from_source_header": true
+    },
+    {
+      "name": "LibTIFF",
+      "folder": "third_party/pdfium/third_party/libtiff",
+      "text_from": [
+        "third_party/pdfium/third_party/libtiff/tiffio.h"
+      ],
+      "from_source_header": true
+    },
+    {
+      "name": "fft",
+      "folder": "third_party/webrtc/modules/third_party/fft",
+      "text_from": [
+        "third_party/webrtc/modules/third_party/fft/LICENSE"
+      ],
+      "from_source_header": false
+    },
+    {
+      "name": "In line A-law and u-law conversion routines",
+      "folder": "third_party/webrtc/modules/third_party/g711",
+      "text_from": [
+        "third_party/webrtc/modules/third_party/g711/LICENSE"
+      ],
+      "from_source_header": false
+    },
+    {
+      "name": "The ITU G.722 codec, encode and decode part.",
+      "folder": "third_party/webrtc/modules/third_party/g722",
+      "text_from": [
+        "third_party/webrtc/modules/third_party/g722/LICENSE"
+      ],
+      "from_source_header": false
+    },
+    {
+      "name": "A simple base64 encoder and decoder",
+      "folder": "third_party/webrtc/rtc_base/third_party/base64",
+      "text_from": [
+        "third_party/webrtc/rtc_base/third_party/base64/LICENSE"
+      ],
+      "from_source_header": false
+    }
+  ],
+  "entries_without_text": 3,
+  "page_bytes": 1902006,
+  "page_sha256": "0f6c4b4ac642300209fa9eab63eae86d8075acfdd1bf169fb4584784602e185e"
+}

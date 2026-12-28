@@ -315,6 +315,59 @@ inline bool schema_matches_impl(const Json& value, const Json& schema, int depth
     return detail::schema_matches_impl(value, schema, depth, depth_exceeded) && !depth_exceeded;
 }
 
+[[nodiscard]] inline std::string canonical_command_name(std::string_view raw) {
+    const auto& commands = command_registry().at("commands");
+    if (commands.contains(std::string(raw))) {
+        return std::string(raw);
+    }
+    for (auto it = commands.begin(); it != commands.end(); ++it) {
+        const Json& aliases = detail::array_or_empty(it.value(), "aliases");
+        if (std::ranges::any_of(aliases, [&](const Json& alias) {
+                return alias.is_string() && alias.get_ref<const std::string&>() == raw;
+            })) {
+            return it.key();
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] inline int command_timeout_seconds(std::string_view canonical_cmd, const Json& args) noexcept {
+    if (detail::bool_or_false(args, "block") ||
+        canonical_cmd == "session.wait" || canonical_cmd == "shellstead.wait" ||
+        canonical_cmd == "msg.wait" ||
+        (canonical_cmd == "msg.read" && detail::bool_or_false(args, "wait"))) {
+        return 0;
+    }
+    if (canonical_cmd == "batch") {
+        int timeout_ms = 60000;
+        if (const auto it = args.find("timeoutMs"); it != args.end() && it->is_number_integer()) {
+            timeout_ms = it->get<int>();
+        }
+        return std::clamp((timeout_ms + 999) / 1000 + 5, 10, 120);
+    }
+    if (canonical_cmd == "session.close" || canonical_cmd == "session.close.batch" ||
+        canonical_cmd == "workspace.close" || canonical_cmd == "window.close" ||
+        canonical_cmd == "restore.capture" || canonical_cmd == "shellstead.shutdown") {
+        return 15;
+    }
+    if (const auto it = args.find("waitMs"); it != args.end() && it->is_number_integer()) {
+        const int wait_ms = it->get<int>();
+        if (wait_ms > 0) {
+            return std::clamp((wait_ms + 999) / 1000 + 5, 5, 60);
+        }
+    }
+    return 5;
+}
+
+[[nodiscard]] inline bool is_strictly_read_only_request(std::string_view canonical_cmd, const Json& args) {
+    const auto& commands = command_registry().at("commands");
+    const auto it = commands.find(std::string(canonical_cmd));
+    if (it == commands.end()) return false;
+    if (detail::bool_or_false(it.value(), "mutates")) return false;
+    if (canonical_cmd == "msg.read" && detail::bool_or_false(args, "ack")) return false;
+    return true;
+}
+
 [[nodiscard]] inline ValidationResult validate_request(const Json& request) {
     if (!request.is_object()) {
         return detail::validation_error("invalid request: expected object with string cmd", -32600);
@@ -337,20 +390,7 @@ inline bool schema_matches_impl(const Json& value, const Json& schema, int depth
     }
     const std::string& raw = cmd_it->get_ref<const std::string&>();
     const auto& commands = command_registry().at("commands");
-    std::string canonical;
-    if (commands.contains(raw)) {
-        canonical = raw;
-    } else {
-        for (auto it = commands.begin(); it != commands.end(); ++it) {
-            const Json& aliases = detail::array_or_empty(it.value(), "aliases");
-            if (std::ranges::any_of(aliases, [&](const Json& alias) {
-                    return alias.is_string() && alias.get_ref<const std::string&>() == raw;
-                })) {
-                canonical = it.key();
-                break;
-            }
-        }
-    }
+    std::string canonical = canonical_command_name(raw);
     if (canonical.empty()) {
         return detail::validation_error("unsupported command: " + raw, -32601);
     }

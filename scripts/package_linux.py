@@ -463,11 +463,19 @@ def main():
         catalog_file.write_bytes(gzip.compress(ET.tostring(catalog, encoding="utf-8", xml_declaration=True), mtime=0))
 
         doc = root / "usr/share/doc/shellstead"
+        excluded_notices = ("qtwebengine", "qtwebchannel", "qtpositioning")
         copy_tree_normalized(
             notices,
             doc / "third-party",
-            ignore_names=("qtwebengine", "qtwebchannel", "qtpositioning"),
+            ignore_names=excluded_notices,
         )
+        sources_path = doc / "third-party" / "sources.json"
+        if sources_path.is_file():
+            excluded_entries = set(excluded_notices) | {"qtwebengine-runtime-attributions"}
+            sources = json.loads(sources_path.read_text(encoding="utf-8"))
+            if isinstance(sources, list):
+                sources = [item for item in sources if not (isinstance(item, dict) and item.get("name") in excluded_entries)]
+                sources_path.write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8", newline="\n")
         if is_system_libdir:
             copy_file(REPO / "LICENSE", doc / "LICENSE")
             (doc / "copyright").write_text(

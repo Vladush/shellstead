@@ -391,6 +391,104 @@ void missing_saved_cwd_falls_back_per_session() {
     std::cout << "PASS: missing saved cwd falls back per session\n";
 }
 
+Json restored_sessions(shellstead::MuxState& state) {
+    return call(state, {{"cmd", "tree"}}).at("result").at("tree").at("workspaces").at(0).at("sessions");
+}
+
+void fallback_keeps_the_saved_cwd_in_the_layout() {
+    TemporaryDirectory temporary;
+    const auto default_dir = temporary.path / "default";
+    const auto absent_dir = temporary.path / "unmounted-drive";
+    require(std::filesystem::create_directory(default_dir), "create default dir");
+    write(temporary.path / "layout.json", layout(absent_dir).dump(2) + "\n");
+    auto options = options_for(temporary);
+    options.cwd = shellstead::fs_string(default_dir);
+    {
+        shellstead::MuxState state(options);
+        state.start();
+        require(restored_sessions(state).at(0).at("cwd").get<std::string>() == shellstead::fs_string(default_dir),
+                "session without its directory runs in the default cwd");
+        require(state.shutdown().at("error").get<std::string>().empty(), "shutdown after cwd fallback");
+    }
+    // One start without the directory must not replace it in the saved layout.
+    auto after_fallback = Json::parse(read(temporary.path / "layout.json"));
+    require(first_session(after_fallback).at("cwd").get<std::string>() == shellstead::fs_string(absent_dir),
+            "the saved cwd must survive a start that fell back");
+    // When the directory is back, the next start uses it again.
+    require(std::filesystem::create_directory(absent_dir), "bring the directory back");
+    shellstead::MuxState state(options);
+    state.start();
+    require(restored_sessions(state).at(0).at("cwd").get<std::string>() == shellstead::fs_string(absent_dir),
+            "the saved cwd is used again when it exists");
+    require(state.shutdown().at("error").get<std::string>().empty(), "shutdown after the directory came back");
+    std::cout << "PASS: a cwd fallback keeps the saved directory in the layout\n";
+}
+
+void fallback_does_not_run_the_saved_command() {
+    TemporaryDirectory temporary;
+    const auto keep_dir = temporary.path / "keep";
+    const auto default_dir = temporary.path / "default";
+    require(std::filesystem::create_directory(keep_dir), "create keep dir");
+    require(std::filesystem::create_directory(default_dir), "create default dir");
+    auto saved = layout(keep_dir, 2);
+    saved["restoreMode"] = "commands";
+    auto& list = saved.at("windows").at(0).at("workspaces").at(0).at("sessions");
+    // The same text works in /bin/sh and in cmd.exe; the file lands in the cwd.
+    list.at(0)["command"] = "echo ran>marker";
+    list.at(1)["command"] = "echo ran>marker";
+    list.at(1)["cwd"] = shellstead::fs_string(temporary.path / "deleted-worktree");
+    write(temporary.path / "layout.json", saved.dump(2) + "\n");
+    auto options = options_for(temporary);
+    options.cwd = shellstead::fs_string(default_dir);
+    shellstead::MuxState state(options);
+    state.start();
+    // The control: the command of the session whose directory exists does run.
+    eventually([&] { return std::filesystem::exists(keep_dir / "marker"); },
+               "the saved command runs in its own directory");
+    // The other one was saved for a directory that is gone. It must not run in
+    // the default directory instead.
+    std::this_thread::sleep_for(300ms);
+    require(!std::filesystem::exists(default_dir / "marker"),
+            "a saved command must not run in the fallback directory");
+    require(state.shutdown().at("error").get<std::string>().empty(), "shutdown after the command test");
+    std::cout << "PASS: a cwd fallback starts a plain shell, not the saved command\n";
+}
+
+#ifndef _WIN32
+void saved_cwd_that_cannot_be_entered_falls_back() {
+    if (::geteuid() == 0) {
+        std::cout << "SKIP: root can enter any directory\n";
+        return;
+    }
+    TemporaryDirectory temporary;
+    const auto locked_dir = temporary.path / "locked";
+    const auto default_dir = temporary.path / "default";
+    require(std::filesystem::create_directory(locked_dir), "create locked dir");
+    require(std::filesystem::create_directory(default_dir), "create default dir");
+    std::filesystem::permissions(locked_dir, std::filesystem::perms::none);
+    const shellstead::ScopeExit unlock([&]() noexcept {
+        std::error_code ec;
+        std::filesystem::permissions(locked_dir, std::filesystem::perms::owner_all, ec);
+    });
+    write(temporary.path / "layout.json", layout(locked_dir).dump(2) + "\n");
+    auto options = options_for(temporary);
+    options.cwd = shellstead::fs_string(default_dir);
+    {
+        // The directory exists, so only the child notices that it cannot enter
+        // it. Before, this stopped the daemon on every start.
+        shellstead::MuxState state(options);
+        state.start();
+        require(restored_sessions(state).at(0).at("cwd").get<std::string>() == shellstead::fs_string(default_dir),
+                "session that cannot enter its cwd runs in the default cwd");
+        require(state.shutdown().at("error").get<std::string>().empty(), "shutdown after the locked cwd");
+    }
+    auto after_fallback = Json::parse(read(temporary.path / "layout.json"));
+    require(first_session(after_fallback).at("cwd").get<std::string>() == shellstead::fs_string(locked_dir),
+            "the saved cwd must survive a start that could not enter it");
+    std::cout << "PASS: a saved cwd that cannot be entered falls back per session\n";
+}
+#endif
+
 void relative_cwd_stored_as_absolute() {
     TemporaryDirectory temporary;
     auto options = options_for(temporary);
@@ -420,6 +518,11 @@ int main() {
         late_spawn_rollback();
         fallback_cwd_validation();
         missing_saved_cwd_falls_back_per_session();
+        fallback_keeps_the_saved_cwd_in_the_layout();
+        fallback_does_not_run_the_saved_command();
+#ifndef _WIN32
+        saved_cwd_that_cannot_be_entered_falls_back();
+#endif
         relative_cwd_stored_as_absolute();
         initial_save_failure();
         restore_mode_roundtrip();

@@ -251,6 +251,14 @@ int main(int argc, char **argv) {
     const bool needs_tcp_endpoint = tcp_only && !endpoint.starts_with("tcp://");
     if ((needs_tcp_endpoint || !available()) && !no_start &&
         !socket_path.starts_with("tcp://")) {
+      // Remove any stale ready file and reset endpoint before starting a fresh
+      // daemon so the poll loop never probes a dead port while waiting.
+      std::error_code rm_ec;
+      std::filesystem::remove(shellstead::fs_path(ready_file), rm_ec);
+      if (tcp_only) {
+        endpoint = socket_path;
+        token.clear();
+      }
       auto executable =
           QCoreApplication::applicationDirPath() + "/shellstead-muxd";
 #ifdef Q_OS_WIN
@@ -346,11 +354,13 @@ int main(int argc, char **argv) {
     }
     const QString guiLayoutPath =
         shellstead::default_gui_layout_path(socket_path, token_file);
+    const std::string bridgeReadyFile =
+        (tcp_only && !socket_path.starts_with("tcp://")) ? ready_file : std::string{};
     Bridge bridge(endpoint, token, window, webenginePlugin.available,
                   webenginePlugin.overlayUrl, webenginePlugin.summary,
                   webenginePlugin.webEngineVersion,
                   webenginePlugin.versionMismatch, webenginePlugin.failed,
-                  guiLayoutPath, tcp_only ? ready_file : std::string{},
+                  guiLayoutPath, bridgeReadyFile,
                   token_file);
     if (no_animations || quit_after > 0) {
       bridge.setAnimationsEnabled(false);

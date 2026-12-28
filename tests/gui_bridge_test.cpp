@@ -12,14 +12,27 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QSignalSpy>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <ranges>
+#include <thread>
 #include <utility>
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <cerrno>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace {
 using namespace shellstead;
@@ -27,12 +40,14 @@ using shellstead::test::require;
 struct Peer {
     std::mutex mutex;
     std::condition_variable gate;
-    bool hold_next = false, entered = false, released = true;
+    bool hold_next = false, hold_next_command = false, entered = false, released = true;
     bool capable = false, fail_next = false, invalid = false, saw_runs_format = false;
     bool reject_next_command = false, saw_unexpected_window_arg = false;
+    bool reject_saved_window_on_attach = false;
     int versions = 0, attaches = 0, legacy_polls = 0, bootstrap_polls = 0, unchanged_polls = 0;
     int polls = 0, new_windows = 0, shutdowns = 0;
-    std::uint64_t revision = 5, offered = 0;
+    std::uint64_t revision = 5, offered = 0, activation = 42;
+    std::string run_id = "run-1";
     std::vector<std::string> panes{"pane"};
     std::vector<std::pair<std::string, int>> scrolls;
     std::vector<Json> wheels;
@@ -54,6 +69,9 @@ struct Peer {
             return success({{"route", "viewport"}, {"rows", 0}});
         }
         if (command == "shellstead.attach") {
+            if (reject_saved_window_on_attach && args.contains("window") && args.at("window") == "window") {
+                return failure("window not found");
+            }
             ++attaches; offered = 0; return success({{"client", "lease-" + std::to_string(attaches)}, {"window", "window"}, {"protocol", 1}});
         }
         if (command == "shellstead.detach") return success();
@@ -65,6 +83,9 @@ struct Peer {
         if (command == "window.select") {
             if (args.value("window", "") != "window") { invalid = true; return failure("expected injected window"); }
             if (reject_next_command) { reject_next_command = false; return failure("transient command error"); }
+            if (hold_next_command) {
+                hold_next_command = false; entered = true; gate.notify_all(); gate.wait(lock, [&] { return released; });
+            }
             return success();
         }
         if (command == "shellstead.scroll") {
@@ -85,7 +106,7 @@ struct Peer {
         if (capable && args.value("frameFormat", "") == "runs") saw_runs_format = true;
         const bool opt_in = args.contains("sinceRevision");
         const bool metadata = !opt_in || args.at("sinceRevision") != revision || offered != revision;
-        Json data = {{"revision", revision}, {"window", "window"}, {"frames", Json::array()}};
+        Json data = {{"revision", revision}, {"run", run_id}, {"window", "window"}, {"frames", Json::array()}};
         if (opt_in) {
             data.emplace("metadataIncluded", metadata);
             if (args.at("sinceRevision") == 0) ++bootstrap_polls;
@@ -96,7 +117,7 @@ struct Peer {
             Json surfaces = Json::array(); for (const auto& id : panes) surfaces.push_back({{"paneID", id}});
             const Json session = {{"id", "session"}, {"active", true}, {"companions", Json::array()}, {"surfaces", surfaces}};
             const Json workspace = {{"id", "workspace"}, {"sessions", Json::array({session})}};
-            data.update({{"activation", 0}, {"ui", {{"fontSize", revision + 10}}}, {"geometry", Json::object()}, {"windowName", "fixture"},
+            data.update({{"activation", activation}, {"ui", {{"fontSize", revision + 10}}}, {"geometry", Json::object()}, {"windowName", "fixture"},
                 {"tree", {{"workspaces", Json::array({workspace})}}},
                 {"dialogs", Json::array({{{"id", "dialog"}, {"kind", "ask"}, {"args", {{"title", "retain me"}}}}})},
                 {"quickPane", "quick"}, {"quickVisible", true}, {"notifications", Json::array()}});
@@ -149,20 +170,21 @@ void run(bool capable) {
     require(bridge.diagnostics().value("cacheEntries").toInt() == 1, "one subscribed pane cached");
     peer.inspect([](auto& p) { ++p.revision; });
     wait([&] { return bridge.ui().value("fontSize").toInt() == 16; }, "metadata revision applied");
-    // A reconnect must negotiate again, including when the endpoint's peer changes capability.
-    peer.inspect([&](auto& p) { p.fail_next = true; });
-    wait([&] { return !bridge.connected(); }, "disconnect applied");
-    require(bridge.cachedFrame("pane").isEmpty(), "disconnect retires previous epoch cache");
-    require(!bridge.supportsSemanticWheel(), "disconnect must clear semantic-wheel capability");
-    bridge.command(QStringLiteral("shellstead.wheel"),
-        {{"rows", -1}, {"x", 1}, {"y", 1}, {"cellWidth", 8}, {"cellHeight", 16}, {"mods", 0}},
-        QStringLiteral("pane-transient"));
-    const auto wheels_before_reconnect = peer.inspect([](const auto& p) { return p.wheels.size(); });
-    peer.inspect([&](auto& p) { p.capable = !capable; });
-    wait([&] { return bridge.connected() && peer.inspect([](auto& p) { return p.attaches >= 2; }); }, "reconnect bootstrap");
+    // A transient snapshot error must NOT clear cached frames or emit frameReset.
+    // Reattach still negotiates again (including capability changes) and clears stale window IDs.
+    QSignalSpy resets(&bridge, &Bridge::frameReset);
+    QSignalSpy activations(&bridge, &Bridge::windowActivationRequested);
+    peer.inspect([&](auto& p) {
+        p.capable = !capable;
+        p.fail_next = true;
+        p.reject_saved_window_on_attach = true;
+    });
+    wait([&] { return peer.inspect([](auto& p) { return p.attaches >= 2; }); }, "reconnect bootstrap");
+    require(resets.empty(), "transient snapshot error must emit 0 frameReset signals");
+    require(!bridge.cachedFrame("pane").isEmpty(), "transient snapshot error must retain cached frame");
+    require(activations.empty(), "initial snapshot and reconnect must not emit spurious windowActivationRequested");
     wait([&] { return bridge.supportsSemanticWheel() == !capable; }, "reconnect renegotiates semantic-wheel capability");
-    require(peer.inspect([](const auto& p) { return p.wheels.size(); }) == wheels_before_reconnect,
-            "queued transient wheel must be dropped across disconnect");
+    peer.inspect([](auto& p) { p.reject_saved_window_on_attach = false; });
     wait([&] { return peer.inspect([&](auto& p) { return !capable ? p.unchanged_polls >= 3 : p.legacy_polls >= 3; }); }, "renegotiated polling");
     peer.inspect([&](auto& p) {
         require(!p.invalid && p.versions == 2 && p.attaches == 2, "each attach negotiates without unknown arguments");
@@ -170,7 +192,16 @@ void run(bool capable) {
         require(p.bootstrap_polls >= 1, "capable attach resets metadata cursor to zero");
     });
     require(bridge.ui().value("fontSize").toInt() == 16 && bridge.dialogs().size() == 1, "same-revision reconnect restores GUI metadata");
-    wait([&] { return !bridge.cachedFrame("pane").isEmpty(); }, "reattach forces fresh full frame");
+    // A daemon run ID change must reset frame cache exactly once per surface
+    // and re-baseline the activation counter without stealing focus.
+    peer.inspect([](auto& p) { p.run_id = "run-2"; ++p.revision; p.activation = 43; });
+    wait([&] { return resets.count() >= 1 && bridge.runId() == QStringLiteral("run-2"); }, "run change resets frame cache");
+    require(resets.count() == 1, "run change emits exactly one frameReset per surface");
+    require(activations.empty(), "run change re-baselines activation counter without spurious focus steal");
+    peer.inspect([](auto& p) { ++p.revision; p.activation = 44; });
+    wait([&] { return activations.count() >= 1; }, "activation increment fires within the same run");
+    require(activations.count() == 1, "activation increment emits exactly one windowActivationRequested");
+    wait([&] { return !bridge.cachedFrame("pane").isEmpty(); }, "new run delivers fresh full frame");
     bridge.removeSurface("pane");
     require(bridge.cachedFrame("pane").isEmpty(), "last unsubscribe immediately retires cache");
     if (capable) {
@@ -259,8 +290,11 @@ void run(bool capable) {
                 finishedSpy.last().at(1).toMap().value(QStringLiteral("result")).toMap().value(QStringLiteral("id")).toString() == QStringLiteral("window-2"),
             "window.new executed without window arg injection");
 
-        peer.inspect([](auto& p) { p.hold_next = true; p.entered = false; p.released = false; });
-        wait([&] { return peer.inspect([](const auto& p) { return p.entered; }); }, "hold snapshot before scroll coalescing");
+        // Hold the command lane directly (holding a snapshot no longer blocks commands
+        // now that Bridge uses two dedicated persistent connections).
+        peer.inspect([](auto& p) { p.hold_next_command = true; p.entered = false; p.released = false; });
+        bridge.command(QStringLiteral("window.select"), {}, QStringLiteral("window"));
+        wait([&] { return peer.inspect([](const auto& p) { return p.entered; }); }, "hold command lane before scroll coalescing");
         bridge.command(QStringLiteral("shellstead.scroll"), {{"rows", 2}}, QStringLiteral("pane-1"));
         bridge.command(QStringLiteral("shellstead.scroll"), {{"rows", 3}}, QStringLiteral("pane-1"));
         bridge.command(QStringLiteral("shellstead.scroll"), {{"rows", -1}}, QStringLiteral("pane-2"));
@@ -275,8 +309,9 @@ void run(bool capable) {
 
         const auto wheel_count = peer.inspect([](const auto& p) { return p.wheels.size(); });
         const auto scroll_count = peer.inspect([](const auto& p) { return p.scrolls.size(); });
-        peer.inspect([](auto& p) { p.hold_next = true; p.entered = false; p.released = false; });
-        wait([&] { return peer.inspect([](const auto& p) { return p.entered; }); }, "hold snapshot before wheel coalescing");
+        peer.inspect([](auto& p) { p.hold_next_command = true; p.entered = false; p.released = false; });
+        bridge.command(QStringLiteral("window.select"), {}, QStringLiteral("window"));
+        wait([&] { return peer.inspect([](const auto& p) { return p.entered; }); }, "hold command lane before wheel coalescing");
         auto wheel = [&](const char* target, int rows, double x, double y, int mods = 0) {
             bridge.command(QStringLiteral("shellstead.wheel"),
                 {{QStringLiteral("rows"), rows}, {QStringLiteral("x"), x}, {QStringLiteral("y"), y},
@@ -319,8 +354,12 @@ void run(bool capable) {
 
         // Geometry-free wheel commands may coalesce; partial/invalid geometry must not.
         const auto geometry_start = peer.inspect([](const auto& p) { return p.wheels.size(); });
+        peer.inspect([](auto& p) { p.hold_next_command = true; p.entered = false; p.released = false; });
+        bridge.command(QStringLiteral("window.select"), {}, QStringLiteral("window"));
+        wait([&] { return peer.inspect([](const auto& p) { return p.entered; }); }, "hold command lane before geometry-free wheel coalescing");
         bridge.command(QStringLiteral("shellstead.wheel"), {{"rows", -1}, {"mods", 0}}, QStringLiteral("pane-6"));
         bridge.command(QStringLiteral("shellstead.wheel"), {{"rows", -2}, {"mods", 0}}, QStringLiteral("pane-6"));
+        peer.release();
         require(QTest::qWaitFor([&] { return peer.inspect([&](const auto& p) { return p.wheels.size() >= geometry_start + 1; }); }, 5000),
             "geometry-free wheel dispatched");
         peer.inspect([&](const auto& p) {
@@ -771,9 +810,9 @@ void test_gui_layout_store() {
         wait([&] { return !dbridge.cachedFrame(QStringLiteral("pane")).isEmpty(); }, "disconnect test frame cached");
         dserver.stop();
         wait([&] { return !dbridge.connected(); }, "bridge did not transition to disconnected when server stopped");
-        require(dbridge.cachedFrame(QStringLiteral("pane")).isEmpty(), "disconnect did not clear cached frames");
+        require(!dbridge.cachedFrame(QStringLiteral("pane")).isEmpty(), "disconnect must retain cached frames until a new run");
     }
-    std::cout << "PASS: GUI layout store roundtrip, sanitization, corrupt-file fallback, and disconnect reset verified\n";
+    std::cout << "PASS: GUI layout store roundtrip, sanitization, corrupt-file fallback, and disconnect frame retention verified\n";
 }
 
 void test_quick_visor_bridge() {
@@ -1126,9 +1165,260 @@ void test_step5_metadata_and_chips() {
 
     std::cout << "PASS: Step 5/6 scalar chip/unread bindings, titleMode migration, externalPeers restore, and runId reset verified\n";
 }
+
+void test_long_poll_and_connection_reuse() {
+    auto make_snapshot = [](std::uint64_t rev, bool metadata) -> Json {
+        Json data = {
+            {"revision", rev},
+            {"run", "lp-run"},
+            {"window", "w1"},
+            {"metadataIncluded", metadata},
+            {"frames", Json::array()}
+        };
+        if (metadata) {
+            const Json session = {{"id", "s1"}, {"name", "shell"}, {"active", true},
+                {"companions", Json::array()},
+                {"surfaces", Json::array({{{"paneID", "p1"}, {"kind", "primary"}, {"visible", true}}})}};
+            data.update({
+                {"activation", 0},
+                {"ui", {{"fontSize", rev + 10}}},
+                {"geometry", Json::object()},
+                {"windowName", "long-poll"},
+                {"tree", {{"workspaces", Json::array({{{"id", "ws1"}, {"sessions", Json::array({session})}}})}}},
+                {"dialogs", Json::array()},
+                {"notifications", Json::array()}
+            });
+        }
+        return success(std::move(data));
+    };
+
+    // 1. Long-poll idle efficiency, immediate wakeup on revision bump, and fast teardown.
+    {
+        QTemporaryDir dir;
+        require(dir.isValid(), "long-poll temp dir");
+        struct WaitEntry {
+            std::uint64_t since = 0;
+            std::shared_ptr<std::promise<Json>> promise;
+            std::atomic<bool> done{false};
+            std::chrono::steady_clock::time_point deadline;
+        };
+        std::mutex state_mutex;
+        std::uint64_t revision = 1;
+        int snapshot_count = 0;
+        bool stopping = false;
+        std::vector<std::shared_ptr<WaitEntry>> pending;
+        auto fulfill_entry = [&](const std::shared_ptr<WaitEntry>& entry, std::uint64_t rev, bool meta) {
+            if (!entry->done.exchange(true)) {
+                try { entry->promise->set_value(make_snapshot(rev, meta)); } catch (...) {}
+            }
+        };
+        std::jthread timer([&](std::stop_token stop) {
+            while (!stop.stop_requested()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                const auto now = std::chrono::steady_clock::now();
+                std::vector<std::shared_ptr<WaitEntry>> due;
+                std::uint64_t rev = 0;
+                {
+                    std::scoped_lock lock(state_mutex);
+                    rev = revision;
+                    for (auto it = pending.begin(); it != pending.end();) {
+                        if (stopping || (*it)->done.load() || (*it)->since != rev || now >= (*it)->deadline) {
+                            due.push_back(*it);
+                            it = pending.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
+                }
+                for (const auto& e : due) {
+                    fulfill_entry(e, rev, e->since != rev);
+                }
+            }
+        });
+        auto wake_all = [&](bool stop_flag) {
+            std::vector<std::shared_ptr<WaitEntry>> ready;
+            std::uint64_t rev = 0;
+            {
+                std::scoped_lock lock(state_mutex);
+                if (stop_flag) stopping = true;
+                rev = revision;
+                ready.swap(pending);
+            }
+            for (const auto& e : ready) {
+                fulfill_entry(e, rev, e->since != rev);
+            }
+        };
+
+        ServerOptions options;
+        options.socket_path = (dir.path() + "/lp.sock").toStdString();
+        options.token_path = (dir.path() + "/token").toStdString();
+        options.unix_enabled = false;
+        options.tcp_port = std::uint16_t{0};
+        ControlServer server(options, [&](const Json& req) -> ControlReply {
+            const auto cmd = req.at("cmd").get<std::string>();
+            const auto args = req.value("args", Json::object());
+            if (cmd == "version") {
+                return success({{"capabilities", Json::array({"snapshot-metadata-cursor", "snapshot-frame-runs", "long-poll"})}});
+            }
+            if (cmd == "shellstead.attach") {
+                return success({{"client", "lp-1"}, {"window", "w1"}, {"protocol", 1}});
+            }
+            if (cmd == "shellstead.detach") return success();
+            if (cmd != "shellstead.snapshot") return failure("unexpected command: " + cmd);
+            const auto wait_ms = args.value("waitMs", 0);
+            const bool has_since = args.contains("sinceRevision");
+            const auto since = args.value("sinceRevision", std::uint64_t{0});
+            std::scoped_lock lock(state_mutex);
+            ++snapshot_count;
+            if (has_since && since == revision && wait_ms > 0 && !stopping) {
+                auto entry = std::make_shared<WaitEntry>();
+                entry->since = since;
+                entry->promise = std::make_shared<std::promise<Json>>();
+                entry->deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+                auto fut = entry->promise->get_future().share();
+                pending.push_back(entry);
+                return ControlReply(std::move(fut), [entry, &fulfill_entry] {
+                    fulfill_entry(entry, entry->since, false);
+                }, /*viewer=*/true);
+            }
+            return make_snapshot(revision, !has_since || since != revision);
+        });
+        server.start();
+        const shellstead::test::ScopeExit cleanup([&] {
+            wake_all(true);
+            timer.request_stop();
+            timer.join();
+            server.stop();
+        });
+
+        auto bridge = std::make_unique<Bridge>(
+            "tcp://127.0.0.1:" + std::to_string(server.tcp_port()),
+            read_token(options.token_path), "w1");
+        auto wait = [](auto check, const char* msg) { require(QTest::qWaitFor(check, 5000), msg); };
+        wait([&] { return bridge->connected() && bridge->ui().value("fontSize").toInt() == 11; }, "long-poll bootstrap");
+
+        int before_idle = 0;
+        {
+            std::scoped_lock lock(state_mutex);
+            before_idle = snapshot_count;
+        }
+        QTest::qWait(1500);
+        int during_idle = 0;
+        {
+            std::scoped_lock lock(state_mutex);
+            during_idle = snapshot_count - before_idle;
+        }
+        require(during_idle <= 2, "long-poll idle snapshot count over 1.5s must be <= 2");
+
+        const auto bump_start = std::chrono::steady_clock::now();
+        {
+            std::scoped_lock lock(state_mutex);
+            ++revision;
+        }
+        wake_all(false);
+        wait([&] { return bridge->ui().value("fontSize").toInt() == 12; }, "long-poll wakes on revision bump");
+        const auto wake_elapsed = std::chrono::steady_clock::now() - bump_start;
+        require(wake_elapsed < std::chrono::milliseconds(500), "long-poll wakeup must complete in < 500ms");
+
+        // Ensure another 3000ms long-poll is in flight, then destroy Bridge promptly.
+        QTest::qWait(50);
+        const auto destroy_start = std::chrono::steady_clock::now();
+        bridge.reset();
+        require(std::chrono::steady_clock::now() - destroy_start < std::chrono::milliseconds(1000),
+                "Bridge teardown during in-flight long-poll must finish in < 1s");
+    }
+
+#ifndef _WIN32
+    // 2. Verify 100+ snapshots under continuous revision updates reuse <= 2 accepted TCP connections.
+    {
+        UniqueFd listener(::socket(AF_INET, SOCK_STREAM, 0));
+        require(bool(listener), "conn reuse listener");
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        require(::bind(listener.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "bind reuse listener"); // NOLINT
+        require(::listen(listener.get(), 8) == 0, "listen reuse listener");
+        socklen_t len = sizeof(addr);
+        require(::getsockname(listener.get(), reinterpret_cast<sockaddr*>(&addr), &len) == 0, "getsockname reuse listener"); // NOLINT
+        const auto port = ntohs(addr.sin_port);
+
+        std::atomic<int> accepted{0};
+        std::atomic<int> snapshots{0};
+        std::atomic<bool> done{false};
+        std::jthread server_thread([&](std::stop_token stop) {
+            std::vector<std::jthread> workers;
+            while (!stop.stop_requested() && !done.load()) {
+                pollfd lpfd{listener.get(), POLLIN, 0};
+                const int lrc = ::poll(&lpfd, 1, 25);
+                if (lrc <= 0) continue;
+                UniqueFd c(::accept(listener.get(), nullptr, nullptr));
+                if (!c) continue;
+                accepted.fetch_add(1, std::memory_order_relaxed);
+                workers.emplace_back([&, fd = std::move(c)](std::stop_token wstop) mutable {
+                    std::string buf;
+                    std::array<char, 4096> tmp{};
+                    std::uint64_t rev = 1;
+#ifdef MSG_NOSIGNAL
+                    constexpr int send_flags = MSG_NOSIGNAL;
+#else
+                    constexpr int send_flags = 0;
+#endif
+                    while (!wstop.stop_requested() && !done.load()) {
+                        pollfd cpfd{fd.get(), POLLIN, 0};
+                        const int crc = ::poll(&cpfd, 1, 25);
+                        if (crc == 0) continue;
+                        if (crc < 0) {
+                            if (errno == EINTR) continue;
+                            break;
+                        }
+                        const auto n = ::recv(fd.get(), tmp.data(), tmp.size(), 0);
+                        if (n <= 0) break;
+                        buf.append(tmp.data(), static_cast<std::size_t>(n));
+                        for (auto nl = buf.find('\n'); nl != std::string::npos; nl = buf.find('\n')) {
+                            const std::string line = buf.substr(0, nl);
+                            buf.erase(0, nl + 1);
+                            const auto req = parse_json_bounded(line);
+                            const auto cmd = req.at("cmd").get<std::string>();
+                            Json reply;
+                            if (cmd == "version") {
+                                reply = success({{"capabilities", Json::array({"snapshot-metadata-cursor", "snapshot-frame-runs", "long-poll"})}});
+                            } else if (cmd == "shellstead.attach") {
+                                reply = success({{"client", "reuse-1"}, {"window", "w1"}, {"protocol", 1}});
+                            } else if (cmd == "shellstead.detach") {
+                                reply = success();
+                            } else if (cmd == "shellstead.snapshot") {
+                                snapshots.fetch_add(1, std::memory_order_relaxed);
+                                ++rev;
+                                reply = make_snapshot(rev, true);
+                            } else {
+                                reply = failure("unexpected command: " + cmd);
+                            }
+                            const std::string wire = reply.dump() + '\n';
+                            (void)::send(fd.get(), wire.data(), wire.size(), send_flags);
+                        }
+                    }
+                });
+            }
+        });
+        const shellstead::test::ScopeExit stop_raw([&] {
+            done.store(true);
+            server_thread.request_stop();
+            server_thread.join();
+        });
+
+        Bridge bridge("tcp://127.0.0.1:" + std::to_string(port), std::string{}, "w1");
+        require(QTest::qWaitFor([&] { return snapshots.load() >= 110; }, 10000),
+                "expected 100+ snapshots over persistent TCP connection");
+        require(accepted.load() <= 2, "100+ snapshots must reuse <= 2 accepted TCP connections");
+    }
+#endif
+
+    std::cout << "PASS: long-poll idle efficiency, wakeup latency, teardown speed, and persistent TCP reuse verified\n";
+}
 }
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); test_webengine_status_and_overrides(); test_gui_layout_store(); test_quick_visor_bridge(); test_step5_metadata_and_chips(); }
+    try { run(false); run(true); test_window_activation(); test_dashboard_companions(); test_webengine_status_and_overrides(); test_gui_layout_store(); test_quick_visor_bridge(); test_step5_metadata_and_chips(); test_long_poll_and_connection_reuse(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
