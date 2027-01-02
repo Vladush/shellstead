@@ -35,7 +35,7 @@ checks across all 29 Linux production translation units, and the real Qt GUI
 exercise/reconnect smoke under Xvfb/software OpenGL with WebEngine disabled.
 Sanitizer, hardware GPU and packaging results above are earlier dated evidence,
 not reruns of those checks. Passing the suites did not catch the five
-[confirmed open defects](#confirmed-open-defects--2026-11-16) below.
+[confirmed open defects](#confirmed-defects-resolved-on-2026-12-01) below.
 
 **2026-12-16 update:** semantic wheel routing landed (`shellstead.wheel` plus the
 `semantic-wheel` capability). The daemon routes each wheel gesture at apply time

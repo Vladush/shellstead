@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/Vladush/shellstead?include_prereleases)](https://github.com/Vladush/shellstead/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-C++23 terminal multiplexer and native Qt 6.8+ QRhi GUI built around a detached PTY daemon (`shellstead-muxd`), Ghostty VT rendering, POSIX `forkpty` / Windows ConPTY, a generated 94-command control CLI (`shellsteadctl`), and an integrated MCP server.
+C++23 terminal multiplexer and native Qt 6.8+ QRhi GUI built around a detached PTY daemon (`shellstead-muxd`), Ghostty VT rendering, POSIX `forkpty` / Windows ConPTY, a generated 104-command control CLI (`shellsteadctl`), and an integrated MCP server.
 
 Closing GUI windows leaves `shellstead-muxd` and its running shells alive; reopening the GUI reattaches cleanly to live processes, while closing/restarting restores workspaces, splits, themes, fonts, window geometry, and swarm panel layouts.
 
@@ -17,12 +17,13 @@ Closing GUI windows leaves `shellstead-muxd` and its running shells alive; reope
 - **Detached Daemon & Live Reconnect:** `shellstead-muxd` owns all PTYs and Ghostty VT grids independently of GUI windows (`AF_UNIX` by default, or authenticated loopback TCP with 256-bit token).
 - **Qt Quick / QRhi Terminal Surface:** GPU-accelerated rendering via LRU `GlyphAtlas` and compact frame runs, plus workspace/session/companion sidebar, 4-state agent indicators (`idle`, `active`, `blocked`, `completed`), splits, scratch panes, and floating Quick Terminal.
 - **Swarm & Interactive Dashboard:** Promote companions to lead, switch between Solo / Main + Stack / Grid / Columns / Rows layouts, resize tiles independently, or inspect up to 16 live panes in Dashboard view.
-- **Control CLI & MCP Server:** 94-command schema-validated CLI (`shellsteadctl`, including `batch` NDJSON streaming), blocking `pick` / `ask` / `msg.wait` primitives, compact `tree` and `session.text` revision-delta polling, native text/markdown/image/process overlays, optional runtime-loaded Qt WebEngine HTML/URL overlays, and a built-in stdio MCP server (`shellsteadctl mcp --profile compact --compact-replies`) that lets sandboxed agents talk to `shellstead-muxd` without `BypassSandbox` or shell-quoting workarounds.
+- **Control CLI & MCP Server:** 104-command schema-validated CLI (`shellsteadctl`, including `batch` NDJSON streaming), blocking `pick` / `ask` / `msg.wait` / `session.wait` primitives, `long-poll` (`waitMs`) on `session.text` / `events.read` / `shellstead.snapshot`, compact `tree` and revision-delta polling, native text/markdown/image/process overlays, optional runtime-loaded Qt WebEngine HTML/URL overlays, per-pane HMAC token identity with rate limiting, and a built-in stdio MCP server (`--profile full|compact|minimal`, `--compact-replies`, `--external-peer`) that lets sandboxed and IDE/GUI agents talk to `shellstead-muxd` without `BypassSandbox` or shell-quoting workarounds.
 - **Coding Agent Integrations:** Fail-open lifecycle hooks and MCP setup (`shellsteadctl agent install`) for Antigravity, Claude Code, Codex, Pi, and OpenCode, plus direct swarm participation for Mistral Vibe and any other MCP-capable or TUI worker.
 
 ## Build from Source
 
 Requirements:
+
 - **Core / Headless (`shellstead-muxd`, `shellsteadctl`, `shellstead-headless`):** CMake 3.28+, C++23 compiler (GCC 14+/Clang 18+/MSVC), Git, Zig 0.17.x (`0.17.1` tested), Python 3.11+.
 - **Native GUI (`-DSHELLSTEAD_BUILD_GUI=ON`):** Qt **6.8 or newer** (`Core`, `Gui`, `Widgets`, `Quick`, `QuickControls2`, `ShaderTools`, and matching private Gui headers; `DBus` + optional `X11` on Linux; `Test` for `gui-driver`). Pass `-DSHELLSTEAD_WEBENGINE=OFF` to omit the optional `shellstead-webengine` plugin.
 
@@ -55,9 +56,10 @@ New-Item -ItemType Directory -Force $state | Out-Null
 .\build\Release\shellstead.exe --socket (Join-Path $state 'shellstead.sock')
 ```
 
-Closing a window (`X`, **Quit**, `Ctrl+Shift+Q`, or tray **Quit Window (Keep Sessions)**) detaches only that window; use tray **Stop Daemon & Exit** or `shellsteadctl daemon stop` to stop the daemon too. Running an uninstalled build from `build/` suppresses Qt's `qt.qpa.services` host-portal warning and prints one note that `io.github.vladush.Shellstead.desktop` is not installed (in-window `Ctrl+\`` still works; installing the desktop entry enables the global hotkey).
+Closing a window (`X`, **Quit**, `Ctrl+Shift+Q`, or tray **Quit Window (Keep Sessions)**) detaches only that window; use tray **Stop Daemon & Exit** or `shellsteadctl daemon stop` to stop the daemon too. Running an uninstalled build from `build/` suppresses Qt's `qt.qpa.services` host-portal warning and prints one note that `io.github.vladush.Shellstead.desktop` is not installed (in-window `` Ctrl+` `` still works; installing the desktop entry enables the global hotkey).
 
 Runtime options:
+
 - `--no-start` — attach without launching a daemon.
 - `--no-webengine` / `--webengine off|auto|PATH` — control optional `shellstead-webengine` plugin loading.
 - `--graphics auto|vulkan|opengl|metal|d3d11|d3d12` — choose QRhi backend (Qt software scenegraph is unsupported).
@@ -68,6 +70,7 @@ Runtime options:
 ## Packages & Releases
 
 GitHub Actions ([CI](.github/workflows/ci.yml) and [tag releases](.github/workflows/release.yml)) build and smoke-test:
+
 - Linux amd64: `shellstead_<ver>-<rev>_amd64.deb` plus optional `shellstead-webengine_<ver>-<rev>_amd64.deb`
 - macOS arm64: `shellstead-<ver>-<rev>-macos-arm64.dmg` and `shellstead-<ver>-<rev>-macos-arm64.zip`
 - Windows x64: `shellstead-<ver>-<rev>-windows-x64-setup.exe` and `shellstead-<ver>-<rev>-windows-x64-portable.zip`
@@ -86,7 +89,7 @@ See [Linux installation & package reproduction](docs/installation-linux.md) for 
 
 ## Control CLI & Agent Hooks
 
-Spawned shells receive `SHELLSTEAD_SOCKET`, `SHELLSTEAD_STATE_DIR`, `SHELLSTEAD_SESSION_ID`, and `SHELLSTEAD_PANE_ID`:
+Spawned shells receive `SHELLSTEAD_SOCKET`, `SHELLSTEAD_STATE_DIR`, `SHELLSTEAD_SESSION_ID`, `SHELLSTEAD_PANE_ID`, and `SHELLSTEAD_PANE_TOKEN_FILE`:
 
 ```sh
 shellsteadctl tree --json
@@ -113,17 +116,22 @@ shellsteadctl agent install --agent all --dry-run
 shellsteadctl agent install --agent all
 ```
 
-Unlike CLI-only socket wrappers, Shellstead's stdio MCP server (`shellsteadctl mcp --profile compact --compact-replies`) runs directly between the agent client and `shellstead-muxd`. Sandboxed agents such as Antigravity can inspect panes, send and wait on inbox messages (`msg.send`, `msg.read`, `msg.wait`, `msg.broadcast`), and dispatch work without setting `BypassSandbox` or escaping payloads through a shell. Because coordination uses standard stdio MCP alongside guarded PTY dispatch (`session.type` with `bracketed` and `guardActive`, or `send_and_read`), mixed swarms work out of the box across OpenCode, Mistral Vibe, Antigravity, Claude Code, Codex, Pi, and other third-party CLI/TUI workers without requiring agent-specific wake hooks.
+Unlike CLI-only socket wrappers, Shellstead's stdio MCP server (`shellsteadctl mcp --profile compact --compact-replies`) runs directly between the agent client and `shellstead-muxd`. Sandboxed agents such as Antigravity can inspect panes, send and wait on inbox messages (`msg.send`, `msg.read`, `msg.wait`, `msg.broadcast`), and dispatch work without setting `BypassSandbox` or escaping payloads through a shell.
 
-See [hook details](docs/hooks.md) and [protocol specification](docs/protocol.md).
+- **Agents outside terminal panes:** IDE/GUI clients (Antigravity, Cursor, Claude Desktop) and bridge processes can join with `--external-peer` using a leased `ext:<uuid>` inbox restricted to read/messaging commands (no `session.type` or daemon lifecycle access).
+- **Waking pull-only CLIs:** Guarded `session.type` (`bracketed: true`, `guardActive: true`), `send_and_read`, `session.wait`, and `long-poll` (`waitMs`) wake terminal agents without native auto-wake hooks (such as Codex, Grok, or other TUI tools) and wait on status/revision changes instead of sleep-polling.
+- **Human-in-the-loop prompts:** Any agent can trigger native blocking `ask` / `pick` dialogs, `notify`, `session.hud`, or overlays for approval and selection workflows.
+
+See [multi-agent and remote workflows](docs/multi-agent-workflows.md), [hook details](docs/hooks.md), and [protocol specification](docs/protocol.md).
 
 ## Keyboard & Restore Modes
 
-- **Shortcuts:** `Ctrl+Shift+T` new session, `Ctrl+Shift+P` add companion panel, `Ctrl+Shift+D` split right, `Ctrl+Shift+E` split down, `Ctrl+Shift+O` focus other pane, `Ctrl+Shift+B` toggle sidebar, `Ctrl+Shift+M` toggle dashboard, `Ctrl+J` scratch (`Command+J` on macOS), `Ctrl+\`` Quick Terminal, `Ctrl++`/`-`/`0` font size, `Ctrl+Shift+Q` quit window.
+- **Shortcuts:** `Ctrl+Shift+T` new session, `Ctrl+Shift+P` add companion panel, `Ctrl+Shift+D` split right, `Ctrl+Shift+E` split down, `Ctrl+Shift+O` focus other pane, `Ctrl+Shift+B` toggle sidebar, `Ctrl+Shift+M` toggle dashboard, `Ctrl+J` scratch (`Command+J` on macOS), `` Ctrl+` `` Quick Terminal, `Ctrl++`/`-`/`0` font size, `Ctrl+Shift+Q` quit window.
 - **Restore Modes:** **Live** reconnects to surviving daemon PTYs; **Layout** (`--restore-mode layout`) recreates workspaces, sessions, splits, selection, theme, font, window geometry, and swarm panel layouts with fresh shells; **Commands** (`--restore-mode commands`) also reruns recorded startup commands.
 
 ## Documentation & Architecture
 
+- [Multi-agent & remote workflows](docs/multi-agent-workflows.md) (external peers, guarded wake, HITL prompts, SSH forwarding, gateway-pane meshes)
 - [Architecture overview](docs/architecture.md) & [Decisions (ADRs)](docs/decisions.md)
 - [32-Diagram Architecture Atlas](docs/architecture/README.md) ([interactive offline HTML atlas](docs/architecture/atlas.html))
 - [Validation record](docs/validation.md) & [Open release gates](docs/remaining-work.md)

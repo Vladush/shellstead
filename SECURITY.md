@@ -5,6 +5,7 @@
 If you discover a security vulnerability in Shellstead, please do **not** open a public issue.
 
 Use one of the following private channels:
+
 - **GitHub Security Advisories:** <https://github.com/Vladush/shellstead/security/advisories/new>
 - **Email:** `contact.github.submerge594@slmails.com`
 

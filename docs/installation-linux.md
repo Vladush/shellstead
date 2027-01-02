@@ -111,11 +111,11 @@ exit ends live processes; saved layouts can start fresh shells on a later launch
 - To compare the X11 path on a Wayland desktop with Xwayland installed, use
   `QT_QPA_PLATFORM=xcb shellstead`. Native Wayland plugins are included in the package.
 - On Wayland and Xwayland, shellstead registers the Quick Terminal shortcut
-  (`Ctrl+\`` preferred trigger) through `org.freedesktop.portal.GlobalShortcuts`
+  (`` Ctrl+` `` preferred trigger) through `org.freedesktop.portal.GlobalShortcuts`
   over D-Bus using an exclusive lock so only one GUI instance holds the global
   binding at a time, and applies `XDG_ACTIVATION_TOKEN` when raising the Quick
   window; compositors that withhold or remap the binding still support the
-  in-window `Ctrl+\`` shortcut. When launching an uninstalled build directly from
+  in-window `` Ctrl+` `` shortcut. When launching an uninstalled build directly from
   a build directory without `io.github.vladush.Shellstead.desktop` installed in
   `/usr/share/applications` or `~/.local/share/applications`, Shellstead
   suppresses Qt's host-portal warning and logs a single note that the desktop

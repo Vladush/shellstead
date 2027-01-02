@@ -31,6 +31,11 @@ status-hook installer entry—such as Mistral Vibe or other MCP-capable and TUI-
 agents—can still join Shellstead swarms by registering the stdio MCP server for structured
 messaging (`msg.send`, `msg.read`, `msg.wait`, `msg.broadcast`) and receiving prompts via
 guarded `session.type` (`bracketed: true`, `guardActive: true`) or `send_and_read`.
+IDE/GUI agents running outside a terminal pane can join via `--external-peer` under the
+daemon's read/messaging allowlist (no PTY input or daemon lifecycle commands), and spawned
+panes authenticate fail-closed with `SHELLSTEAD_PANE_TOKEN_FILE`. See
+[multi-agent-workflows.md](multi-agent-workflows.md) for details, HITL prompts, and remote
+or gateway-pane setups.
 
 Shared helpers live in `.config/shellstead/hooks/`. Python invokes `shellsteadctl` with an
 argument vector and no shell, inherits SHELLSTEAD socket/token resolution, and returns

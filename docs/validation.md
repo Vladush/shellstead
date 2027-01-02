@@ -281,7 +281,6 @@ runtime tests, or sanitizers. Legacy suites and core tests used authenticated TC
 explicitly because the runner restricts AF_UNIX. No user machine was installed,
 no real agent settings were modified, and no remote repository was published.
 
-
 ## Runtime creation reservations — 2026-11-11
 
 The headless Linux suite passes **26/26 in 25.26 s** after adding `mux-creation`.
@@ -299,7 +298,6 @@ the wire protocol. `before_spawn` can now run concurrently on two creation worke
 Earlier regression suites remain green; this slice covers Linux headless
 execution only.
 
-
 ## Runtime scratch replacement and GUI smoke — 2026-11-12
 
 A gated test reproduced disappearance of the old scratch during replacement.
@@ -315,7 +313,6 @@ TCP, including input, pane controls, modal dialogs, dashboard and live shell/ses
 preservation. This is real Qt input/rendering with software graphics, not physical
 GPU or Wayland evidence. WebEngine was OFF. Native Windows/macOS, sanitizers and
 prolonged resource stress are covered in later sections and [remaining-work.md](remaining-work.md).
-
 
 ## Snapshot cursor and GUI cache validation — 2026-11-12
 
@@ -361,7 +358,6 @@ was below 1.91 ms. Tail differences are small absolute values from a single run,
 not statistical evidence of equal latency. Sustained-output snapshot p95 remains
 about 33–34 ms: frame work still dominates, so the 120 Hz target is not established.
 These are short protocol observations, not a GPU/FPS benchmark or resource soak.
-
 
 ## Stress, sanitizers and operational limit validation — 2026-11-12
 
@@ -430,7 +426,6 @@ after each round against an initial post-warmup baseline:
 1. **Native Windows 11 ConPTY / MSVC / Direct3D:** Cross-compilation passes; native runtime execution, console handle lifecycle, and global shortcuts require a Windows host.
 2. **Native macOS forkpty / Metal / Carbon:** Native runtime, Carbon hotkeys, and Metal rendering require macOS hardware.
 3. **Physical GPU and Wayland Desktop:** All Linux GUI checks used Xvfb with software OpenGL; physical GPU presentation at 120 Hz, Wayland global shortcut portal, and multi-monitor scaling remain release gates.
-
 
 ### Reproducible bounded stress checks
 
@@ -628,7 +623,7 @@ Implemented and verified compact `"frameFormat": "runs"` (`snapshot-frame-runs` 
 | 16-pane Dashboard Wayland (`dpr=1.55`) | `127×41` panes, `16` panes (`~66 lines/s` each) | `222` (`37.00/s` over `6.000 s`) | `27.231 / 28.467 / 34.655` | `—` | `—` | `1.160 / 1.644` (`65` samples) | `16` (`58,735 B`) / `1` | `473.86 / 473.86` | `704` (`44` max) `/ 0 / 0` |
 | 16-pane Dashboard XWayland (`xcb`, `dpr=1.54`) | `100×30` panes, `16` panes (`~66 lines/s` each) | `228` (`38.00/s` over `6.001 s`) | `27.079 / 28.272 / 36.678` | `—` | `—` | `1.146 / 1.575` (`65` samples) | `16` (`57,470 B`) / `1` | `478.11 / 478.11` | `704` (`44` max) `/ 0 / 0` |
 
-  - Budget assessment: single-pane rendering meets a `120 Hz` interactive budget on both Wayland and XWayland (`0` atlas evictions/fallback hits, `<= 9 ms` p95 swap interval). Simultaneous continuous scrolling across `16` active Dashboard panes saturates around `37–38 swaps/s` (`~27 ms` median interval) while keeping `control_tree_rpc` at `~1.15–1.16 ms` median (`<= 1.64 ms` p95); `60 Hz` `16`-pane batching, idle GPU/CPU utilization, and multi-hour soaks remain open.
+- Budget assessment: single-pane rendering meets a `120 Hz` interactive budget on both Wayland and XWayland (`0` atlas evictions/fallback hits, `<= 9 ms` p95 swap interval). Simultaneous continuous scrolling across `16` active Dashboard panes saturates around `37–38 swaps/s` (`~27 ms` median interval) while keeping `control_tree_rpc` at `~1.15–1.16 ms` median (`<= 1.64 ms` p95); `60 Hz` `16`-pane batching, idle GPU/CPU utilization, and multi-hour soaks remain open.
 - **Wayland and Xvfb smoke checks (with `dbus-run-session --`):**
   - **Release Wayland (`QT_QPA_PLATFORM=wayland QSG_RHI_BACKEND=opengl`):** **4/4 passed** (`tests/gui_smoke.py` and `tests/launcher_smoke.py` on both `AF_UNIX` and `--tcp-only`).
   - **ASan+UBSan Wayland `gui_smoke.py` (`ASAN_OPTIONS=detect_leaks=1`):** **2/2 passed** (`AF_UNIX` and `--tcp-only`).
@@ -659,7 +654,7 @@ Implemented and verified compact `"frameFormat": "runs"` (`snapshot-frame-runs` 
 ## Uninstalled desktop-entry stderr filtering — 2026-11-14
 
 - **Host-portal warning suppression and secondary-window check ([`src/gui/main.cpp`](../src/gui/main.cpp), [`tests/launcher_smoke.py`](../tests/launcher_smoke.py)):**
-  - Verified on live KDE Wayland (`build-release/shellstead` with an isolated `XDG_RUNTIME_DIR` runtime directory symlinked to `wayland-0` against the real session D-Bus) that launching the primary window emits only a single `Note: desktop entry 'local.shellstead.Shellstead.desktop' is not installed; global hotkey is inactive, Ctrl+\` works while the app is focused.` line, suppressing `qt.qpa.services` (`App info not found for 'local.shellstead.Shellstead'`), while a second `--window` process emits zero stderr lines.
+  - Verified on live KDE Wayland (`build-release/shellstead` with an isolated `XDG_RUNTIME_DIR` runtime directory symlinked to `wayland-0` against the real session D-Bus) that launching the primary window emits only a single ``Note: desktop entry 'local.shellstead.Shellstead.desktop' is not installed; global hotkey is inactive, Ctrl+` works while the app is focused.`` line, suppressing `qt.qpa.services` (`App info not found for 'local.shellstead.Shellstead'`), while a second `--window` process emits zero stderr lines.
   - Updated [`tests/launcher_smoke.py`](../tests/launcher_smoke.py) to capture `--window` viewer stderr and assert both primary and secondary windows omit `App info not found` and `Could not register app ID`.
 - **`clang-tidy` Core Guidelines check:**
   - Passed with zero warnings/errors (`exit 0`, `--config-file=.clang-tidy -p build-gui --quiet`) on [`src/gui/main.cpp`](../src/gui/main.cpp).
