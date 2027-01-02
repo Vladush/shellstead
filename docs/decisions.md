@@ -337,7 +337,6 @@ monitor's poll interval without allowing long waits to consume ordinary workers.
 Queue counters are available in `version.paneOperations`; formal 60/120 Hz
 hardware presentation budgets remain open.
 
-
 ## Reserved runtime session creation — 2026-11-11
 
 Session/companion creation, new windows and recent-group reopen use `CreationQueue`
@@ -365,7 +364,6 @@ metrics are exposed through `version`.
 Split, scratch replacement, first Quick creation and command-overlay creation were
 subsequently moved onto the bounded creation queue as well.
 
-
 ## Runtime pane slots and bounded file operations — 2026-11-12
 
 All runtime pane creation now uses reservations. Split/scratch hide and parent or
@@ -388,7 +386,6 @@ Pure transient changes do not mark the layout dirty. Split visibility is persist
 including when changed through focus; scratch visibility and Quick are transient.
 Temporary GUI prompt/command logging was removed; no prompt text or commands are
 written to the former fixed debug paths by the bridge.
-
 
 ## Snapshot metadata negotiation and GUI backpressure — 2026-11-12
 
@@ -416,7 +413,6 @@ Stop-aware waits and cancellable RPC prevent shutdown waiting for a blocked GUI.
 This keeps the current transport and avoids a second full-frame merger in the
 network worker. Formal 60/120 Hz hardware budgets and native Windows/macOS execution
 remain open release gates in [remaining work](remaining-work.md).
-
 
 ## ADR-11 — Concurrent protocol validation and bounded Linux evidence
 
@@ -448,7 +444,7 @@ Sources: [validator](../include/shellstead/protocol_schema.hpp),
 ## Wayland GlobalShortcuts portal and single GUI owner — 2026-11-13
 
 Linux Wayland builds (`SHELLSTEAD_HAVE_PORTAL`, linking `Qt6::DBus`) implement the
-`Ctrl+\`` Quick Terminal shortcut via [`PortalShortcut`](../src/gui/portal_shortcut.hpp)
+`` Ctrl+` `` Quick Terminal shortcut via [`PortalShortcut`](../src/gui/portal_shortcut.hpp)
 when `QGuiApplication::platformName()` starts with `wayland` or `XDG_SESSION_TYPE` is
 `wayland`. Each active instance opens an isolated `QDBusConnection::connectToBus`
 session connection so `org.freedesktop.host.portal.Registry.Register` establishes the

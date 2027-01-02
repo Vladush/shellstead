@@ -17,6 +17,7 @@ superseded where later entries record implementation or test evidence.
 | [Native platform test guide](native-validation.md) | Reproducible Windows, macOS, and Linux test harness (`scripts/validate_native.py`) |
 | [Protocol reference](protocol.md) | Generated command, argument, result, error and event schemas |
 | [Agent hooks](hooks.md) | Installer behavior, adapters and version boundaries |
+| [Multi-agent workflows](multi-agent-workflows.md) | External peers, guarded wake, HITL prompts, SSH forwarding and gateway-pane meshes |
 | [Dependencies](dependencies.md) | Immutable source pins and dependency notices |
 
 The source-of-truth diagrams are Mermaid files in architecture/diagrams. Rendered SVGs,

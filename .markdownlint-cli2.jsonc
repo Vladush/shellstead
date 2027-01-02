@@ -1,0 +1,19 @@
+{
+  "globs": ["**/*.md"],
+  "gitignore": true,
+  "ignores": [
+    "**/node_modules/**",
+    "docs/protocol.md",
+    "docs/architecture/*.md",
+    "skills/shellstead/reference.md",
+    "CODE_OF_CONDUCT.md"
+  ],
+  "config": {
+    "default": true,
+    "MD004": false,
+    "MD013": false,
+    "MD033": false,
+    "MD041": false,
+    "MD060": false
+  }
+}
